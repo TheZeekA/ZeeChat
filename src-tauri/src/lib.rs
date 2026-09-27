@@ -1,5 +1,6 @@
 pub mod db;
 pub mod error;
+pub mod secrets;
 
 use tauri::Manager;
 
@@ -30,6 +31,9 @@ pub fn run() {
             db::list_providers,
             db::upsert_provider,
             db::delete_provider,
+            secrets::set_secret,
+            secrets::get_secret,
+            secrets::delete_secret,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
