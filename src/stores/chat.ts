@@ -65,7 +65,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     let lastPersist = 0;
     let persistTimer: ReturnType<typeof setTimeout> | undefined;
-    let created = false;
+    const inserted = new Set<string>();
 
     const upsert = (m: Message) => {
       set((s) => {
@@ -78,10 +78,11 @@ export const useChat = create<ChatState>((set, get) => {
       });
     };
 
-    const persistAssistant = async (m: Message) => {
+    // Inserts a message the first time it is seen, updates it afterwards (assistant and tool messages alike).
+    const persistMessage = async (m: Message) => {
       const snapshot = { ...m, parts: m.parts.map((p) => ({ ...p })) };
-      if (!created) {
-        created = true;
+      if (!inserted.has(m.id)) {
+        inserted.add(m.id);
         await db.appendMessage(snapshot);
       } else {
         await db.updateMessage(snapshot);
@@ -104,12 +105,12 @@ export const useChat = create<ChatState>((set, get) => {
           const now = Date.now();
           if (now - lastPersist >= PERSIST_INTERVAL_MS) {
             lastPersist = now;
-            void persistAssistant(m).catch(() => {});
+            void persistMessage(m).catch(() => {});
           } else if (!persistTimer) {
             persistTimer = setTimeout(() => {
               persistTimer = undefined;
               lastPersist = Date.now();
-              void persistAssistant(m).catch(() => {});
+              void persistMessage(m).catch(() => {});
             }, PERSIST_INTERVAL_MS);
           }
         },
@@ -121,7 +122,7 @@ export const useChat = create<ChatState>((set, get) => {
             clearTimeout(persistTimer);
             persistTimer = undefined;
           }
-          await persistAssistant(m);
+          await persistMessage(m);
         },
       });
       void useConversations.getState().touch(conv.id);

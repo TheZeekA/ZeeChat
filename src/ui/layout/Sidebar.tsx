@@ -11,7 +11,7 @@ import type { Conversation } from "../../engine/types";
 import { cn } from "../../lib/cn";
 
 export interface SidebarProps {
-  onExport?(conversation: Conversation): void;
+  onExport?(conversation: Conversation, format: "md" | "json"): void;
 }
 
 export function Sidebar({ onExport }: SidebarProps) {

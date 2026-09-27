@@ -16,7 +16,8 @@
         "width": 1200,
         "minWidth": 720,
         "minHeight": 500,
-        "height": 800
+        "height": 800,
+        "center": true
       }
     ],
     "security": {
@@ -25,13 +26,23 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "ZeeChat",
+    "shortDescription": "ChatGPT-style desktop client for local and hosted LLMs",
+    "longDescription": "ZeeChat is a native Windows chat client for Ollama, llama.cpp, OpenAI, Anthropic, Gemini and any OpenAI-compatible API, with web search, tool calling and file attachments.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
   }
 }

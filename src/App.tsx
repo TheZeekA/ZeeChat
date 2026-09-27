@@ -1,16 +1,25 @@
 import { useState } from "react";
+import { exportConversation } from "./engine/export";
+import type { Conversation } from "./engine/types";
 import { ChatView } from "./ui/chat/ChatView";
 import { Composer } from "./ui/composer/Composer";
 import { AppShell } from "./ui/layout/AppShell";
+import { SearchPalette } from "./ui/search/SearchPalette";
 import { SettingsModal } from "./ui/settings/SettingsModal";
+import { useShortcuts } from "./ui/useShortcuts";
 
 export default function App() {
+  useShortcuts();
   const [prefill, setPrefill] = useState<{ text: string; nonce: number }>();
   const composer = <Composer prefill={prefill} />;
+  const onExport = (conv: Conversation, format: "md" | "json") => {
+    void exportConversation(conv, format).catch((e) => console.error("export failed", e));
+  };
   return (
-    <AppShell>
+    <AppShell onExport={onExport}>
       <ChatView composer={composer} onSuggestion={(text) => setPrefill({ text, nonce: Date.now() })} />
       <SettingsModal />
+      <SearchPalette />
     </AppShell>
   );
 }
