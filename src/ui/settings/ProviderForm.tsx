@@ -1,0 +1,265 @@
+import { useMemo, useState } from "react";
+import { nanoid } from "nanoid";
+import { ExternalLink, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { PRESETS, type ProviderPreset } from "../../engine/providers";
+import type { ModelInfo, ProviderConfig, ProviderKind } from "../../engine/types";
+import { useProviders } from "../../stores/providers";
+import { Button } from "../common/Button";
+import { Input, Select, inputClass } from "./Field";
+import { cn } from "../../lib/cn";
+
+export interface ProviderFormProps {
+  providerId?: string;
+  onDone(): void;
+}
+
+const KIND_LABEL: Record<ProviderKind, string> = { openai: "OpenAI-compatible", ollama: "Ollama", anthropic: "Anthropic", gemini: "Gemini" };
+
+function presetFor(p: ProviderConfig | undefined): ProviderPreset {
+  if (!p) return PRESETS.find((x) => x.id === "ollama")!;
+  return PRESETS.find((x) => x.kind === p.kind && x.baseUrl === p.baseUrl) ?? PRESETS.find((x) => x.kind === p.kind) ?? PRESETS[0];
+}
+
+export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
+  const store = useProviders();
+  const existing = providerId ? store.providers.find((p) => p.id === providerId) : undefined;
+  const [presetId, setPresetId] = useState(presetFor(existing).id);
+  const preset = useMemo(() => PRESETS.find((p) => p.id === presetId) ?? PRESETS[0], [presetId]);
+  const [name, setName] = useState(existing?.name ?? preset.name);
+  const [kind, setKind] = useState<ProviderKind>(existing?.kind ?? preset.kind);
+  const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? preset.baseUrl);
+  const [apiKey, setApiKey] = useState("");
+  const [clearKey, setClearKey] = useState(false);
+  const [headers, setHeaders] = useState(existing?.headers && Object.keys(existing.headers).length ? JSON.stringify(existing.headers, null, 2) : "");
+  const [models, setModels] = useState<ModelInfo[]>(existing?.models ?? []);
+  const [newModel, setNewModel] = useState("");
+  const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [busy, setBusy] = useState<"test" | "refresh" | "save" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const id = useMemo(() => existing?.id ?? nanoid(), [existing?.id]);
+
+  const applyPreset = (pid: string) => {
+    const p = PRESETS.find((x) => x.id === pid);
+    if (!p) return;
+    setPresetId(pid);
+    setKind(p.kind);
+    setBaseUrl(p.baseUrl);
+    setName(p.name);
+    setHeaders(p.headers ? JSON.stringify(p.headers, null, 2) : "");
+    setStatus(null);
+  };
+
+  const needsKey = preset.needsKey || kind === "anthropic" || kind === "gemini";
+  const hasStoredKey = !!existing?.hasApiKey && !clearKey;
+
+  const parseHeaders = (): Record<string, string> | undefined => {
+    if (!headers.trim()) return undefined;
+    const parsed = JSON.parse(headers) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
+  };
+
+  const draft = (): ProviderConfig => ({
+    id,
+    kind,
+    name: name.trim() || preset.name,
+    baseUrl: baseUrl.trim(),
+    hasApiKey: hasStoredKey || !!apiKey.trim(),
+    enabled: existing?.enabled ?? true,
+    models,
+    headers: parseHeaders(),
+  });
+
+  const run = async (what: "test" | "refresh" | "save") => {
+    setBusy(what);
+    setError(null);
+    try {
+      if (what === "test") {
+        setStatus(await store.testConnection(draft(), apiKey.trim() || undefined));
+      } else if (what === "refresh") {
+        // Save first so refreshModels can read the key from the store.
+        await store.save(draft(), apiKey.trim() ? apiKey.trim() : clearKey ? null : undefined);
+        setApiKey("");
+        setClearKey(false);
+        const fresh = await store.refreshModels(id);
+        setModels(fresh);
+        setStatus({ ok: true, message: `Found ${fresh.length} model${fresh.length === 1 ? "" : "s"}.` });
+      } else {
+        await store.save(draft(), apiKey.trim() ? apiKey.trim() : clearKey ? null : undefined);
+        onDone();
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      if (what !== "save") setStatus({ ok: false, message: msg });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setFlag = (mid: string, key: "vision" | "tools", value: boolean) =>
+    setModels((ms) => ms.map((m) => (m.id === mid ? { ...m, [key]: value } : m)));
+
+  const addModel = () => {
+    const mid = newModel.trim();
+    if (!mid || models.some((m) => m.id === mid)) return;
+    setModels((ms) => [...ms, { id: mid, tools: true, vision: false }]);
+    setNewModel("");
+  };
+
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run("save");
+      }}
+    >
+      <div className="grid grid-cols-2 gap-4">
+        <div className="flex flex-col gap-1 text-sm">
+          <label htmlFor="pf-preset" className="font-medium">Preset</label>
+          <Select id="pf-preset" value={presetId} onChange={(e) => applyPreset(e.target.value)} disabled={!!existing}>
+            {PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="flex flex-col gap-1 text-sm">
+          <label htmlFor="pf-kind" className="font-medium">API type</label>
+          <Select id="pf-kind" value={kind} onChange={(e) => setKind(e.target.value as ProviderKind)}>
+            {(Object.keys(KIND_LABEL) as ProviderKind[]).map((k) => (
+              <option key={k} value={k}>
+                {KIND_LABEL[k]}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="flex flex-col gap-1 text-sm">
+          <label htmlFor="pf-name" className="font-medium">Name</label>
+          <Input id="pf-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Display name" />
+        </div>
+        <div className="flex flex-col gap-1 text-sm">
+          <label htmlFor="pf-url" className="font-medium">Base URL</label>
+          <Input id="pf-url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://…" spellCheck={false} />
+        </div>
+        {needsKey && (
+          <div className="col-span-2 flex flex-col gap-1 text-sm">
+            <span className="flex items-center justify-between font-medium">
+              <label htmlFor="pf-key">API key</label>
+              {preset.keyUrl && (
+                <button type="button" onClick={() => void openUrl(preset.keyUrl!)} className="flex items-center gap-1 text-xs font-normal text-link">
+                  Get a key <ExternalLink className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+            <Input
+              id="pf-key"
+              type="password"
+              autoComplete="off"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={hasStoredKey ? "•••••••• (stored — enter a new key to replace)" : "sk-…"}
+            />
+            <span className="flex items-center justify-between text-xs text-tertiary">
+              <span>Stored in Windows Credential Manager, never in plain text.</span>
+              {hasStoredKey && (
+                <button type="button" className="underline" onClick={() => setClearKey(true)}>
+                  Remove stored key
+                </button>
+              )}
+            </span>
+          </div>
+        )}
+        <details className="col-span-2 text-sm">
+          <summary className="cursor-pointer text-secondary">Extra headers (JSON)</summary>
+          <textarea
+            aria-label="Extra headers"
+            value={headers}
+            onChange={(e) => setHeaders(e.target.value)}
+            rows={3}
+            spellCheck={false}
+            placeholder={'{ "HTTP-Referer": "https://…" }'}
+            className={cn(inputClass, "mt-2 h-auto w-full py-2 font-mono text-xs")}
+          />
+        </details>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => void run("test")}>
+          {busy === "test" ? <Loader2 className="spin h-4 w-4" /> : null} Test connection
+        </Button>
+        <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => void run("refresh")}>
+          {busy === "refresh" ? <Loader2 className="spin h-4 w-4" /> : <RefreshCw className="h-4 w-4" />} Refresh models
+        </Button>
+        {status && <span className={cn("text-xs", status.ok ? "text-emerald-600" : "text-danger")}>{status.message}</span>}
+      </div>
+
+      <div className="rounded-xl border border-line">
+        <div className="flex items-center justify-between border-b border-line px-3 py-2 text-xs font-semibold text-tertiary">
+          <span>Models ({models.length})</span>
+          <span>vision · tools</span>
+        </div>
+        <div className="max-h-56 overflow-auto">
+          {models.length === 0 ? (
+            <p className="px-3 py-4 text-center text-xs text-tertiary">No models yet. Refresh models, or add an id by hand below.</p>
+          ) : (
+            <table className="w-full text-sm">
+              <tbody>
+                {models.map((m) => (
+                  <tr key={m.id} className="border-b border-line last:border-0">
+                    <td className="px-3 py-1.5">
+                      <span className="block truncate text-primary">{m.id}</span>
+                      {m.label && <span className="block truncate text-xs text-tertiary">{m.label}</span>}
+                    </td>
+                    <td className="w-10 text-center">
+                      <input type="checkbox" aria-label="vision" checked={!!m.vision} onChange={(e) => setFlag(m.id, "vision", e.target.checked)} />
+                    </td>
+                    <td className="w-10 text-center">
+                      <input type="checkbox" aria-label="tools" checked={m.tools !== false} onChange={(e) => setFlag(m.id, "tools", e.target.checked)} />
+                    </td>
+                    <td className="w-8 text-center">
+                      <button type="button" aria-label={`Remove ${m.id}`} className="text-tertiary hover:text-danger" onClick={() => setModels((ms) => ms.filter((x) => x.id !== m.id))}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+        <div className="flex items-center gap-2 border-t border-line p-2">
+          <Input
+            aria-label="Add model id"
+            value={newModel}
+            onChange={(e) => setNewModel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addModel();
+              }
+            }}
+            placeholder="Add a model id by hand, e.g. qwen2.5-7b-instruct"
+            className="h-8 flex-1 text-xs"
+          />
+          <Button variant="secondary" size="sm" onClick={addModel} disabled={!newModel.trim()}>
+            Add
+          </Button>
+        </div>
+      </div>
+
+      {error && <p className="text-xs text-danger">{error}</p>}
+
+      <div className="flex justify-end gap-2">
+        <Button variant="secondary" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button variant="primary" type="submit" disabled={busy !== null || !baseUrl.trim()}>
+          {busy === "save" ? <Loader2 className="spin h-4 w-4" /> : null} Save
+        </Button>
+      </div>
+    </form>
+  );
+}

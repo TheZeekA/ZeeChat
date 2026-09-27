@@ -6,7 +6,25 @@ pub mod http;
 pub mod search;
 pub mod secrets;
 
+use error::AppResult;
 use tauri::Manager;
+
+/// Writes UTF-8 text to `path` (used for chat exports chosen through the save dialog).
+#[tauri::command]
+fn write_text_file(path: String, contents: String) -> AppResult<()> {
+    std::fs::write(&path, contents)?;
+    Ok(())
+}
+
+/// The folder holding the database (for "Open data folder").
+#[tauri::command]
+fn app_data_dir(app: tauri::AppHandle) -> AppResult<String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| error::AppError::io(e.to_string()))?;
+    Ok(dir.to_string_lossy().to_string())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,6 +44,7 @@ pub fn run() {
             db::create_conversation,
             db::update_conversation,
             db::delete_conversation,
+            db::delete_all_conversations,
             db::list_messages,
             db::append_message,
             db::update_message,
@@ -45,6 +64,8 @@ pub fn run() {
             files::extract_bytes,
             search::web_search,
             fetch::fetch_readable,
+            write_text_file,
+            app_data_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
