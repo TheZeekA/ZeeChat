@@ -10,7 +10,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const base =
-  "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors select-none " +
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition-colors select-none " +
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong disabled:opacity-40 disabled:cursor-not-allowed";
 
 const variants: Record<Variant, string> = {

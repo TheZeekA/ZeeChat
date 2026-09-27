@@ -1,0 +1,71 @@
+// Conversation export: Markdown for reading, JSON for backup/re-import.
+
+import { save } from "@tauri-apps/plugin-dialog";
+import { db, fs } from "./ipc";
+import type { Conversation, Message, Part } from "./types";
+
+function partToMarkdown(p: Part): string {
+  switch (p.type) {
+    case "text":
+      return p.text;
+    case "reasoning":
+      return `<details><summary>Reasoning</summary>\n\n${p.text}\n\n</details>`;
+    case "image":
+      return `![${p.name ?? "image"}](data:${p.mime};base64,…)`;
+    case "file":
+      return `📎 **${p.name}** (${p.mime}, ${p.size} bytes)`;
+    case "tool_call":
+      return `> 🔧 ${p.name}(${JSON.stringify(p.args)})${p.status === "error" ? " — error" : ""}`;
+    case "tool_result":
+      return `> 📥 ${p.name}: ${p.content.length > 500 ? `${p.content.slice(0, 500)}…` : p.content}`;
+  }
+}
+
+export function exportMarkdown(conv: Conversation, messages: Message[]): string {
+  const lines: string[] = [`# ${conv.title}`, ""];
+  lines.push(`_${new Date(conv.createdAt).toLocaleString()} · ${conv.modelId}_`, "");
+  for (const m of messages) {
+    if (m.role === "tool") continue; // results are shown under the assistant's tool call
+    const who = m.role === "user" ? "User" : m.role === "assistant" ? "Assistant" : "System";
+    const body = m.parts.map(partToMarkdown).filter(Boolean).join("\n\n");
+    lines.push(`**${who}:** ${body}`, "");
+  }
+  return lines.join("\n").trimEnd() + "\n";
+}
+
+export interface ExportBundle {
+  app: "ZeeChat";
+  version: 1;
+  exportedAt: string;
+  conversations: Array<{ conversation: Conversation; messages: Message[] }>;
+}
+
+export async function buildJsonBundle(conversations: Conversation[]): Promise<ExportBundle> {
+  const out: ExportBundle["conversations"] = [];
+  for (const c of conversations) out.push({ conversation: c, messages: await db.listMessages(c.id) });
+  return { app: "ZeeChat", version: 1, exportedAt: new Date().toISOString(), conversations: out };
+}
+
+const safeName = (s: string) => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim().slice(0, 60) || "chat";
+
+/** Asks where to save, then writes. Returns the path or null if cancelled. */
+export async function saveTextAs(suggested: string, contents: string, ext: "md" | "json"): Promise<string | null> {
+  const path = await save({
+    defaultPath: suggested,
+    filters: [{ name: ext === "md" ? "Markdown" : "JSON", extensions: [ext] }],
+  });
+  if (!path) return null;
+  await fs.writeTextFile(path, contents);
+  return path;
+}
+
+export async function exportConversation(conv: Conversation, format: "md" | "json"): Promise<string | null> {
+  const messages = await db.listMessages(conv.id);
+  const contents = format === "md" ? exportMarkdown(conv, messages) : JSON.stringify(await buildJsonBundle([conv]), null, 2);
+  return saveTextAs(`${safeName(conv.title)}.${format}`, contents, format);
+}
+
+export async function exportAll(conversations: Conversation[]): Promise<string | null> {
+  const bundle = await buildJsonBundle(conversations);
+  return saveTextAs(`zeechat-export-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(bundle, null, 2), "json");
+}
