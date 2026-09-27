@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { useConversations } from "../../stores/conversations";
 import { useProviders } from "../../stores/providers";
+import { useMcp } from "../../stores/mcp";
 import { useSettings } from "../../stores/settings";
 import { useTheme } from "../useTheme";
 import { Header } from "./Header";
@@ -15,7 +16,10 @@ export interface AppShellProps {
 export function AppShell({ children, onExport }: AppShellProps) {
   useTheme();
   useEffect(() => {
-    void useSettings.getState().load();
+    void useSettings
+      .getState()
+      .load()
+      .then(() => useMcp.getState().startEnabled());
     void useProviders.getState().load();
     void useConversations.getState().load();
   }, []);

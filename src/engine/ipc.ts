@@ -94,6 +94,26 @@ export const fetch = {
   readable: (url: string) => call<ReadablePage>("fetch_readable", { url }),
 };
 
+export interface McpToolDef {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface McpToolResult {
+  content: string;
+  isError: boolean;
+}
+
+export const mcp = {
+  start: (config: { id: string; name: string; command: string; args: string[]; env: Record<string, string>; cwd?: string }) =>
+    call<McpToolDef[]>("mcp_start", { config }),
+  listTools: (id: string) => call<McpToolDef[]>("mcp_list_tools", { id }),
+  callTool: (id: string, name: string, args: Record<string, unknown>) =>
+    call<McpToolResult>("mcp_call_tool", { id, name, args }),
+  stop: (id: string) => call<void>("mcp_stop", { id }),
+};
+
 export const fs = {
   writeTextFile: (path: string, contents: string) => call<void>("write_text_file", { path, contents }),
   appDataDir: () => call<string>("app_data_dir"),

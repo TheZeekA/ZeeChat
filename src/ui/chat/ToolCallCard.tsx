@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Calculator, ChevronDown, ChevronRight, Clock, Globe, Loader2, Search, Wrench, AlertCircle, Check } from "lucide-react";
 import type { Part } from "../../engine/types";
 import { cn } from "../../lib/cn";
+import { mcpToolLabel } from "../../engine/tools/mcp";
+import { useSettings } from "../../stores/settings";
 
 type ToolCallPart = Extract<Part, { type: "tool_call" }>;
 
@@ -13,8 +15,9 @@ function hostOf(url: unknown): string {
   }
 }
 
-function describe(p: ToolCallPart): { icon: React.ReactNode; label: string } {
+function describe(p: ToolCallPart, mcpLabel: string | null): { icon: React.ReactNode; label: string } {
   const running = p.status === "running" || p.status === "pending";
+  if (mcpLabel) return { icon: <Wrench />, label: `${running ? "Running" : "Ran"} ${mcpLabel}` };
   switch (p.name) {
     case "web_search":
       return { icon: <Search />, label: `${running ? "Searching" : "Searched"} the web for “${String(p.args.query ?? "")}”` };
@@ -31,7 +34,8 @@ function describe(p: ToolCallPart): { icon: React.ReactNode; label: string } {
 
 export function ToolCallCard({ part }: { part: ToolCallPart }) {
   const [open, setOpen] = useState(false);
-  const { icon, label } = describe(part);
+  const servers = useSettings((s) => s.settings.mcpServers);
+  const { icon, label } = describe(part, mcpToolLabel(part.name, servers));
   const running = part.status === "running" || part.status === "pending";
   const error = part.status === "error";
 

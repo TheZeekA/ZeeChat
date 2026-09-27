@@ -37,6 +37,10 @@ Download `ZeeChat_<version>_x64-setup.exe` from the `src-tauri/target/release/bu
 
 Open **Tools** in the composer (or **Settings → Tools**) to toggle web search, page reading, calculator and date/time. Web search uses DuckDuckGo with no key by default; Brave, Tavily or a self-hosted SearXNG can be configured instead. Tools are only sent to models flagged as supporting function calling.
 
+## MCP servers
+
+**Settings → MCP servers → Add server** launches any [Model Context Protocol](https://modelcontextprotocol.io) server over stdio and exposes its tools to the model, e.g. `npx -y @modelcontextprotocol/server-filesystem C:\Users\me\Documents`. Tools appear as `mcp__<server>__<tool>` and are called like the built-in ones; results show in the same tool cards. Enabled servers start with the app.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |

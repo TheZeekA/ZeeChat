@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS: Settings = {
   generation: {
     streamReasoning: true,
   },
+  mcpServers: [],
 };
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
