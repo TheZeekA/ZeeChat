@@ -23,12 +23,18 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
 
-/** Deep-merges `patch` over `base`, ignoring undefined patch values. */
+/**
+ * Deep-merges `patch` over `base`. A key that is present in the patch with the value
+ * `undefined` clears that setting (used by "reset" controls); absent keys are left alone.
+ */
 export function mergeSettings<T>(base: T, patch: unknown): T {
   if (!isPlainObject(patch) || !isPlainObject(base)) return (patch === undefined ? base : (patch as T));
   const out: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(patch)) {
-    if (v === undefined) continue;
+    if (v === undefined) {
+      delete out[k];
+      continue;
+    }
     out[k] = isPlainObject(v) && isPlainObject(out[k]) ? mergeSettings(out[k], v) : v;
   }
   return out as T;
