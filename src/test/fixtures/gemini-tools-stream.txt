@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"parts":[{"text":"Plan first","thought":true}],"role":"model"}}]}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"web_search","args":{"query":"rust"}}}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":4}}
+

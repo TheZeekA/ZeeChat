@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"parts":[{"text":"Hel"}],"role":"model"}}]}
+
+data: {"candidates":[{"content":{"parts":[{"text":"lo"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}
+

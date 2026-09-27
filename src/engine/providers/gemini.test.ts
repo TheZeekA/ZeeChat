@@ -1,0 +1,137 @@
+import { buildGeminiBody, parseGeminiStream, geminiAdapter } from "./gemini";
+import type { ChatRequest, ProviderConfig } from "../types";
+import { bodyOf, collect, fakeHttp, fixture } from "../../test/helpers";
+
+const cfg: ProviderConfig = {
+  id: "p1",
+  kind: "gemini",
+  name: "Gemini",
+  baseUrl: "https://generativelanguage.googleapis.com",
+  hasApiKey: true,
+  enabled: true,
+  models: [],
+};
+
+const mixedReq: ChatRequest = {
+  model: "gemini-2.5-flash",
+  stream: true,
+  system: "be brief",
+  temperature: 0.3,
+  maxTokens: 200,
+  tools: [{ name: "now", description: "time", parameters: { type: "object", properties: {} } }],
+  messages: [
+    {
+      id: "u",
+      conversationId: "c",
+      role: "user",
+      createdAt: 1,
+      parts: [
+        { type: "text", text: "what" },
+        { type: "image", mime: "image/png", data: "AAA" },
+      ],
+    },
+    {
+      id: "a",
+      conversationId: "c",
+      role: "assistant",
+      createdAt: 2,
+      parts: [{ type: "tool_call", id: "t1", name: "now", args: {}, status: "done" }],
+    },
+    {
+      id: "t",
+      conversationId: "c",
+      role: "tool",
+      createdAt: 3,
+      parts: [{ type: "tool_result", toolCallId: "t1", name: "now", content: "noon" }],
+    },
+  ],
+};
+
+test("builds generateContent body with system instruction, inline image, function call/response", () => {
+  expect(buildGeminiBody(mixedReq)).toEqual({
+    systemInstruction: { parts: [{ text: "be brief" }] },
+    contents: [
+      { role: "user", parts: [{ text: "what" }, { inlineData: { mimeType: "image/png", data: "AAA" } }] },
+      { role: "model", parts: [{ functionCall: { name: "now", args: {} } }] },
+      { role: "user", parts: [{ functionResponse: { name: "now", response: { result: "noon" } } }] },
+    ],
+    tools: [{ functionDeclarations: [{ name: "now", description: "time", parameters: { type: "object", properties: {} } }] }],
+    generationConfig: { temperature: 0.3, maxOutputTokens: 200 },
+  });
+});
+
+test("omits optional fields and strips unsupported JSON-schema keys from parameters", () => {
+  const body = buildGeminiBody({
+    model: "m",
+    stream: true,
+    tools: [
+      {
+        name: "calc",
+        description: "d",
+        parameters: { type: "object", additionalProperties: false, properties: { x: { type: "string", default: "1" } } },
+      },
+    ],
+    messages: [{ id: "u", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] }],
+  }) as Record<string, unknown>;
+  expect(body).toEqual({
+    contents: [{ role: "user", parts: [{ text: "hi" }] }],
+    tools: [{ functionDeclarations: [{ name: "calc", description: "d", parameters: { type: "object", properties: { x: { type: "string" } } } }] }],
+  });
+});
+
+test("parses text stream with usage and STOP → stop", async () => {
+  const evs = await collect(parseGeminiStream(bodyOf(fixture("gemini-stream.txt"))));
+  expect(evs).toEqual([
+    { type: "text", delta: "Hel" },
+    { type: "text", delta: "lo" },
+    { type: "usage", tokensIn: 5, tokensOut: 2 },
+    { type: "done", finishReason: "stop" },
+  ]);
+});
+
+test("parses thought parts as reasoning and functionCall as a complete tool call", async () => {
+  const evs = await collect(parseGeminiStream(bodyOf(fixture("gemini-tools-stream.txt"))));
+  expect(evs).toEqual([
+    { type: "reasoning", delta: "Plan first" },
+    { type: "tool_call", index: 0, id: "gemini_0", name: "web_search", argsDelta: '{"query":"rust"}' },
+    { type: "usage", tokensIn: 8, tokensOut: 4 },
+    { type: "done", finishReason: "tool_calls" },
+  ]);
+});
+
+test("blocked prompt yields an error event", async () => {
+  const s = 'data: {"promptFeedback":{"blockReason":"SAFETY"},"candidates":[]}\n\n';
+  const evs = await collect(parseGeminiStream(bodyOf(s)));
+  expect(evs[0]).toEqual({ type: "error", message: "Request blocked by Gemini: SAFETY" });
+});
+
+test("chat posts to :streamGenerateContent with alt=sse and x-goog-api-key", async () => {
+  const calls = fakeHttp(200, fixture("gemini-stream.txt"));
+  await collect(geminiAdapter.chat(cfg, "AIza", mixedReq, new AbortController().signal));
+  const req = calls[0].args.req as { url: string; headers: Record<string, string> };
+  expect(req.url).toBe(
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+  );
+  expect(req.headers["x-goog-api-key"]).toBe("AIza");
+});
+
+test("400 becomes an error event with Google's message", async () => {
+  fakeHttp(400, '{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}');
+  const evs = await collect(geminiAdapter.chat(cfg, "bad", mixedReq, new AbortController().signal));
+  expect(evs).toEqual([{ type: "error", status: 400, message: "API key not valid. Please pass a valid API key." }]);
+});
+
+test("listModels keeps generateContent models and strips the models/ prefix", async () => {
+  fakeHttp(
+    200,
+    JSON.stringify({
+      models: [
+        { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash", supportedGenerationMethods: ["generateContent"], inputTokenLimit: 1048576 },
+        { name: "models/embedding-001", displayName: "Embedding", supportedGenerationMethods: ["embedContent"] },
+      ],
+    }),
+  );
+  expect(await geminiAdapter.listModels(cfg, "k")).toEqual([
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", vision: true, tools: true, contextLength: 1048576 },
+  ]);
+});
