@@ -1,0 +1,59 @@
+import { vi } from "vitest";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+
+vi.mock("../../engine/ipc", async (orig) => ({
+  ...(await orig<typeof import("../../engine/ipc")>()),
+  db: { setSettings: vi.fn().mockResolvedValue(undefined) },
+  mcp: { start: vi.fn(), stop: vi.fn().mockResolvedValue(undefined), callTool: vi.fn(), listTools: vi.fn() },
+}));
+
+import { McpTab } from "./McpTab";
+import { useSettings } from "../../stores/settings";
+import { useMcp } from "../../stores/mcp";
+import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
+import { mcp } from "../../engine/ipc";
+
+beforeEach(() => {
+  useSettings.setState({ settings: structuredClone(DEFAULT_SETTINGS), loaded: true });
+  useMcp.setState({ status: {} });
+  vi.mocked(mcp.start).mockReset().mockResolvedValue([{ name: "read_file", description: "", parameters: { type: "object" } }]);
+});
+
+test("adding a server persists it in settings and starts it", async () => {
+  render(<McpTab />);
+  fireEvent.click(screen.getByRole("button", { name: /add server/i }));
+  fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: "Filesystem" } });
+  fireEvent.change(screen.getByLabelText(/command/i), { target: { value: "npx -y @modelcontextprotocol/server-filesystem C:/tmp" } });
+  fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+  await waitFor(() => expect(useSettings.getState().settings.mcpServers).toHaveLength(1));
+  const s = useSettings.getState().settings.mcpServers[0];
+  expect(s).toMatchObject({ name: "Filesystem", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "C:/tmp"], enabled: true });
+  await waitFor(() => expect(mcp.start).toHaveBeenCalledWith(expect.objectContaining({ id: s.id })));
+  expect(await screen.findByText(/1 tool/)).toBeInTheDocument();
+});
+
+test("a failed start shows the error and the server can be removed", async () => {
+  vi.mocked(mcp.start).mockRejectedValue(Object.assign(new Error("spawn failed"), { kind: "io" }));
+  useSettings.setState({
+    settings: { ...structuredClone(DEFAULT_SETTINGS), mcpServers: [{ id: "x1", name: "Broken", command: "nope", args: [], env: {}, enabled: true }] },
+    loaded: true,
+  });
+  render(<McpTab />);
+  const row = screen.getByText("Broken").closest("li")!;
+  fireEvent.click(within(row).getByRole("button", { name: /start/i }));
+  expect(await screen.findByText(/spawn failed/)).toBeInTheDocument();
+  fireEvent.click(within(row).getByRole("button", { name: /remove/i }));
+  await waitFor(() => expect(useSettings.getState().settings.mcpServers).toHaveLength(0));
+});
+
+test("disabling a server stops it and persists the flag", async () => {
+  useSettings.setState({
+    settings: { ...structuredClone(DEFAULT_SETTINGS), mcpServers: [{ id: "x1", name: "FS", command: "npx", args: [], env: {}, enabled: true }] },
+    loaded: true,
+  });
+  useMcp.setState({ status: { x1: { state: "running", tools: 3 } } });
+  render(<McpTab />);
+  fireEvent.click(screen.getByRole("switch", { name: /enable fs/i }));
+  await waitFor(() => expect(useSettings.getState().settings.mcpServers[0].enabled).toBe(false));
+  await waitFor(() => expect(mcp.stop).toHaveBeenCalledWith("x1"));
+});

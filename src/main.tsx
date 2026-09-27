@@ -11,9 +11,10 @@ if (import.meta.env.DEV) {
     import("./stores/providers"),
     import("./stores/conversations"),
     import("./stores/ui"),
-  ]).then(([chat, settings, providers, conversations, ui]) => {
+    import("./stores/mcp"),
+  ]).then(([chat, settings, providers, conversations, ui, mcp]) => {
     Object.assign(window, {
-      __zee: { ...chat, ...settings, ...providers, ...conversations, ...ui },
+      __zee: { ...chat, ...settings, ...providers, ...conversations, ...ui, ...mcp },
     });
   });
 }
