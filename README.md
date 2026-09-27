@@ -70,3 +70,7 @@ Architecture: a Rust core (Tauri 2) owns networking (one streaming HTTP command)
 Data lives in `%APPDATA%\com.zeechat.app\zeechat.db`.
 
 See `scripts/dev/README.md` for a mock OpenAI server and DevTools-protocol helpers used to smoke-test the app without real API keys.
+
+## Licence
+
+Copyright (c) 2026 Zeeka Limited. All rights reserved. This software and its source code are proprietary and confidential; see [LICENSE.txt](LICENSE.txt) for the End User Licence Agreement shown by the installer.
