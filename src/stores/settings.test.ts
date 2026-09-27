@@ -33,3 +33,13 @@ test("update deep-merges and persists the full settings object", async () => {
   expect(s.customInstructions).toBe("hi");
   expect(db.setSettings).toHaveBeenCalledWith(s);
 });
+
+test("update can clear a value by passing undefined explicitly (temperature reset)", async () => {
+  await useSettings.getState().update({ generation: { temperature: 0.7, maxTokens: 500 } });
+  expect(useSettings.getState().settings.generation.temperature).toBe(0.7);
+  await useSettings.getState().update({ generation: { temperature: undefined } });
+  expect(useSettings.getState().settings.generation.temperature).toBeUndefined();
+  expect(useSettings.getState().settings.generation.maxTokens).toBe(500);
+  await useSettings.getState().update({ generation: { maxTokens: undefined } });
+  expect(useSettings.getState().settings.generation.maxTokens).toBeUndefined();
+});

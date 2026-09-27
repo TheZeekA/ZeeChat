@@ -51,5 +51,6 @@
     "url": "https://github.com/TheZeekA/ZeeChat.git"
   },
   "homepage": "https://github.com/TheZeekA/ZeeChat",
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "author": "Zeeka Limited"
 }
