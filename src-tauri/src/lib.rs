@@ -1,7 +1,9 @@
 pub mod db;
 pub mod error;
+pub mod fetch;
 pub mod files;
 pub mod http;
+pub mod search;
 pub mod secrets;
 
 use tauri::Manager;
@@ -41,6 +43,8 @@ pub fn run() {
             http::cancel_request,
             files::extract_file,
             files::extract_bytes,
+            search::web_search,
+            fetch::fetch_readable,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
