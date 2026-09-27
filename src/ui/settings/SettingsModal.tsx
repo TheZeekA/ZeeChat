@@ -50,16 +50,20 @@ export function SettingsModal() {
             </button>
           ))}
         </nav>
-        <div className="relative min-w-0 flex-1 overflow-auto px-6 py-5">
-          <Button variant="icon" size="sm" aria-label="Close settings" onClick={close} className="absolute right-3 top-3">
-            <X className="h-4 w-4" />
-          </Button>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex h-11 shrink-0 items-center justify-end px-3 pt-2">
+            <Button variant="icon" size="sm" aria-label="Close settings" onClick={close}>
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto px-6 pb-5 pt-1">
           {tab === "general" && <GeneralTab />}
           {tab === "providers" && <ProvidersTab />}
           {tab === "tools" && <ToolsTab />}
           {tab === "mcp" && <McpTab />}
           {tab === "data" && <DataTab />}
           {tab === "about" && <AboutTab />}
+          </div>
         </div>
       </div>
     </Modal>

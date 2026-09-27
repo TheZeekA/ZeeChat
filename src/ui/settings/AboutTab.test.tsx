@@ -14,6 +14,8 @@ test("shows the brand, version, tagline and links to the repository", async () =
   expect(await screen.findByText(/version 0\.1\.0/i)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /github/i }));
   await waitFor(() => expect(openUrl).toHaveBeenCalledWith(REPO_URL));
-  fireEvent.click(screen.getByRole("button", { name: /report an issue/i }));
-  expect(openUrl).toHaveBeenCalledWith(`${REPO_URL}/issues/new`);
+  fireEvent.click(screen.getByRole("button", { name: /official website/i }));
+  expect(openUrl).toHaveBeenCalledWith("https://www.zeeka.nz");
+  expect(screen.queryByRole("button", { name: /report an issue/i })).not.toBeInTheDocument();
+  expect(screen.getByText(/© 2026 Zeeka Limited\. All Rights Reserved\./)).toBeInTheDocument();
 });

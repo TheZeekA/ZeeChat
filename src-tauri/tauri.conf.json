@@ -29,7 +29,7 @@
     "targets": [
       "nsis"
     ],
-    "publisher": "ZeeChat",
+    "publisher": "Zeeka Limited",
     "shortDescription": "ChatGPT-style desktop client for local and hosted LLMs",
     "longDescription": "ZeeChat is a native Windows chat client for Ollama, llama.cpp, OpenAI, Anthropic, Gemini and any OpenAI-compatible API, with web search, tool calling and file attachments.",
     "icon": [
@@ -41,10 +41,11 @@
     ],
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "perMachine",
+        "displayLanguageSelector": false
       }
     },
-    "copyright": "\u00a9 2026 ZeeChat",
+    "copyright": "\u00a9 2026 Zeeka Limited. All Rights Reserved.",
     "homepage": "https://github.com/TheZeekA/ZeeChat",
     "category": "Productivity"
   }
