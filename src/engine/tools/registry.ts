@@ -50,8 +50,13 @@ export function findTool(name: string): Tool | undefined {
   return allTools().find((t) => t.definition.name === name);
 }
 
-export async function runTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolRunResult> {
-  const tool = findTool(name);
+/** Runs a specific tool instance (or reports it unknown), never throws. */
+export async function executeTool(
+  tool: Tool | undefined,
+  name: string,
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<ToolRunResult> {
   if (!tool) return { content: `Unknown tool: ${name}`, isError: true };
   try {
     const content = await tool.run(args ?? {}, ctx);
@@ -60,4 +65,9 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     const msg = e instanceof Error ? e.message : String(e);
     return { content: `Error: ${msg}`, isError: true };
   }
+}
+
+/** Runs a tool from the global registry by name. */
+export function runTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolRunResult> {
+  return executeTool(findTool(name), name, args, ctx);
 }
