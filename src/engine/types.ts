@@ -81,6 +81,17 @@ export interface SearchHit {
 
 export type SearchEngine = "ddg" | "brave" | "tavily" | "searxng";
 
+/** An MCP (Model Context Protocol) server launched over stdio. */
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd?: string;
+  enabled: boolean;
+}
+
 export interface Settings {
   theme: "system" | "light" | "dark";
   defaultProviderId?: string;
@@ -98,6 +109,7 @@ export interface Settings {
     maxTokens?: number;
     streamReasoning: boolean;
   };
+  mcpServers: McpServerConfig[];
 }
 
 // ---- engine-level types --------------------------------------------------

@@ -3,6 +3,7 @@ pub mod error;
 pub mod fetch;
 pub mod files;
 pub mod http;
+pub mod mcp;
 pub mod search;
 pub mod secrets;
 
@@ -36,6 +37,7 @@ pub fn run() {
             let db = db::Db::open(&dir.join("zeechat.db"))?;
             app.manage(db);
             app.manage(http::HttpState::new());
+            app.manage(mcp::McpState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -64,6 +66,10 @@ pub fn run() {
             files::extract_bytes,
             search::web_search,
             fetch::fetch_readable,
+            mcp::mcp_start,
+            mcp::mcp_list_tools,
+            mcp::mcp_call_tool,
+            mcp::mcp_stop,
             write_text_file,
             app_data_dir,
         ])
