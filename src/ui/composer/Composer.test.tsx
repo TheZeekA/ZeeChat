@@ -1,0 +1,93 @@
+import { vi } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import type { ProviderConfig } from "../../engine/types";
+
+vi.mock("../../engine/ipc", async (orig) => ({
+  ...(await orig<typeof import("../../engine/ipc")>()),
+  db: { setSettings: vi.fn().mockResolvedValue(undefined) },
+  files: {
+    extractBytes: vi.fn().mockResolvedValue({ type: "image", mime: "image/png", data: "AQID", name: "paste.png", size: 3 }),
+    extractFile: vi.fn(),
+  },
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn().mockResolvedValue(null) }));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: vi.fn().mockResolvedValue(() => {}) }),
+}));
+
+import { Composer } from "./Composer";
+import { useChat } from "../../stores/chat";
+import { useSettings } from "../../stores/settings";
+import { useProviders } from "../../stores/providers";
+import { useConversations } from "../../stores/conversations";
+import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
+
+const provider: ProviderConfig = {
+  id: "p1",
+  kind: "ollama",
+  name: "Ollama",
+  baseUrl: "http://localhost:11434",
+  hasApiKey: false,
+  enabled: true,
+  models: [
+    { id: "m-tools", tools: true, vision: true },
+    { id: "m-plain", tools: false, vision: false },
+  ],
+};
+
+beforeEach(() => {
+  useSettings.setState({ settings: { ...structuredClone(DEFAULT_SETTINGS), defaultProviderId: "p1", defaultModelId: "m-tools" }, loaded: true });
+  useProviders.setState({ providers: [provider], loaded: true });
+  useConversations.setState({ items: [], loaded: true });
+  useChat.setState({ activeId: null, messages: [], streaming: false, send: vi.fn().mockResolvedValue(undefined), stop: vi.fn() } as never);
+});
+
+test("Enter sends and Shift+Enter inserts a newline; the reverse when sendWithEnter is off", async () => {
+  render(<Composer />);
+  const box = screen.getByRole("textbox", { name: /message/i });
+  fireEvent.change(box, { target: { value: "hello" } });
+  fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+  expect(useChat.getState().send).not.toHaveBeenCalled();
+  fireEvent.keyDown(box, { key: "Enter" });
+  await waitFor(() => expect(useChat.getState().send).toHaveBeenCalledWith("hello", []));
+  expect((box as HTMLTextAreaElement).value).toBe("");
+
+  await useSettings.getState().update({ sendWithEnter: false });
+  fireEvent.change(box, { target: { value: "again" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(useChat.getState().send).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(useChat.getState().send).toHaveBeenCalledTimes(2));
+});
+
+test("Send is disabled when empty and becomes Stop while streaming", async () => {
+  render(<Composer />);
+  expect(screen.getByRole("button", { name: /send message/i })).toBeDisabled();
+  useChat.setState({ streaming: true });
+  fireEvent.click(await screen.findByRole("button", { name: /stop generating/i }));
+  expect(useChat.getState().stop).toHaveBeenCalled();
+});
+
+test("pasting an image adds a chip with a thumbnail that can be removed", async () => {
+  render(<Composer />);
+  const box = screen.getByRole("textbox", { name: /message/i });
+  const file = new File([new Uint8Array([1, 2, 3])], "paste.png", { type: "image/png" });
+  fireEvent.paste(box, { clipboardData: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], getData: () => "" } });
+  const chip = await screen.findByRole("img", { name: /paste\.png/ });
+  expect(chip).toHaveAttribute("src", "data:image/png;base64,AQID");
+  expect(screen.getByRole("button", { name: /send message/i })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: /remove paste\.png/i }));
+  expect(screen.queryByRole("img", { name: /paste\.png/ })).not.toBeInTheDocument();
+});
+
+test("Tools popover toggles web search and reports models without tool support", async () => {
+  render(<Composer />);
+  fireEvent.click(screen.getByRole("button", { name: /tools/i }));
+  const sw = await screen.findByRole("switch", { name: /web search/i });
+  expect(sw).toHaveAttribute("aria-checked", "true");
+  fireEvent.click(sw);
+  await waitFor(() => expect(useSettings.getState().settings.tools.webSearch.enabled).toBe(false));
+
+  await useSettings.getState().update({ defaultModelId: "m-plain" });
+  expect(await screen.findByText(/not supported by this model/i)).toBeInTheDocument();
+});
