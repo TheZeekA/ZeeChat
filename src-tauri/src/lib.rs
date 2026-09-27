@@ -1,15 +1,36 @@
+pub mod db;
 pub mod error;
 
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            let db = db::Db::open(&dir.join("zeechat.db"))?;
+            app.manage(db);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            db::list_conversations,
+            db::get_conversation,
+            db::create_conversation,
+            db::update_conversation,
+            db::delete_conversation,
+            db::list_messages,
+            db::append_message,
+            db::update_message,
+            db::delete_messages_from,
+            db::search_conversations,
+            db::get_settings,
+            db::set_settings,
+            db::list_providers,
+            db::upsert_provider,
+            db::delete_provider,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

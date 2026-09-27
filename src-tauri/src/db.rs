@@ -1,0 +1,664 @@
+//! SQLite persistence: conversations, messages, settings, providers, FTS search.
+
+use crate::error::{AppError, AppResult};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
+use std::sync::Mutex;
+use tauri::State;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub provider_id: String,
+    pub model_id: String,
+    pub system_prompt: Option<String>,
+    pub pinned: bool,
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub conversation_id: String,
+    pub role: String,
+    pub parts: Value,
+    pub created_at: i64,
+    pub parent_id: Option<String>,
+    pub meta: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Provider {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub base_url: String,
+    pub has_api_key: bool,
+    pub enabled: bool,
+    pub models: Value,
+    pub headers: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub conversation_id: String,
+    pub title: String,
+    pub snippet: String,
+}
+
+pub struct Db(pub Mutex<Connection>);
+
+const SCHEMA_V1: &str = r#"
+CREATE TABLE conversations (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  provider_id TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  system_prompt TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  parts TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  parent_id TEXT,
+  meta TEXT
+);
+CREATE INDEX idx_messages_conv ON messages(conversation_id, created_at);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE providers (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  has_api_key INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  models TEXT NOT NULL DEFAULT '[]',
+  headers TEXT NOT NULL DEFAULT '{}'
+);
+CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, conversation_id UNINDEXED, body);
+CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, title);
+"#;
+
+impl Db {
+    pub fn open(path: &Path) -> AppResult<Db> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> AppResult<Db> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> AppResult<Db> {
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 1 {
+            conn.execute_batch(SCHEMA_V1)?;
+            conn.execute_batch("PRAGMA user_version = 1;")?;
+        }
+        Ok(Db(Mutex::new(conn)))
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
+        let conn = self
+            .0
+            .lock()
+            .map_err(|_| AppError::Db { message: "database lock poisoned".into() })?;
+        f(&conn)
+    }
+
+    // ---- conversations -------------------------------------------------
+
+    pub fn list_conversations(&self, include_archived: bool) -> AppResult<Vec<Conversation>> {
+        self.with(|c| {
+            let sql = format!(
+                "SELECT id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived \
+                 FROM conversations {} ORDER BY pinned DESC, updated_at DESC",
+                if include_archived { "" } else { "WHERE archived = 0" }
+            );
+            let mut st = c.prepare(&sql)?;
+            let rows = st.query_map([], row_to_conversation)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn get_conversation(&self, id: &str) -> AppResult<Conversation> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived \
+                 FROM conversations WHERE id = ?1",
+                [id],
+                row_to_conversation,
+            )
+            .optional()?
+            .ok_or_else(|| AppError::Db { message: format!("conversation {id} not found") })
+        })
+    }
+
+    pub fn create_conversation(&self, conv: Conversation) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived],
+            )?;
+            c.execute(
+                "INSERT INTO conversations_fts (conversation_id, title) VALUES (?1, ?2)",
+                params![conv.id, conv.title],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_conversation(&self, conv: Conversation) -> AppResult<()> {
+        self.with(|c| {
+            let n = c.execute(
+                "UPDATE conversations SET title = ?2, created_at = ?3, updated_at = ?4, provider_id = ?5, model_id = ?6, \
+                 system_prompt = ?7, pinned = ?8, archived = ?9 WHERE id = ?1",
+                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived],
+            )?;
+            if n == 0 {
+                return Err(AppError::Db { message: format!("conversation {} not found", conv.id) });
+            }
+            c.execute("DELETE FROM conversations_fts WHERE conversation_id = ?1", [&conv.id])?;
+            c.execute(
+                "INSERT INTO conversations_fts (conversation_id, title) VALUES (?1, ?2)",
+                params![conv.id, conv.title],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_conversation(&self, id: &str) -> AppResult<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM messages_fts WHERE conversation_id = ?1", [id])?;
+            c.execute("DELETE FROM conversations_fts WHERE conversation_id = ?1", [id])?;
+            c.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    // ---- messages ------------------------------------------------------
+
+    pub fn list_messages(&self, conversation_id: &str) -> AppResult<Vec<Message>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, conversation_id, role, parts, created_at, parent_id, meta FROM messages \
+                 WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC",
+            )?;
+            let rows = st.query_map([conversation_id], row_to_message)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn append_message(&self, m: Message) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO messages (id, conversation_id, role, parts, created_at, parent_id, meta) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![m.id, m.conversation_id, m.role, m.parts.to_string(), m.created_at, m.parent_id, m.meta.as_ref().map(|v| v.to_string())],
+            )?;
+            index_message(c, &m)?;
+            c.execute(
+                "UPDATE conversations SET updated_at = MAX(updated_at, ?2) WHERE id = ?1",
+                params![m.conversation_id, m.created_at],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_message(&self, m: Message) -> AppResult<()> {
+        self.with(|c| {
+            let n = c.execute(
+                "UPDATE messages SET role = ?2, parts = ?3, created_at = ?4, parent_id = ?5, meta = ?6 WHERE id = ?1",
+                params![m.id, m.role, m.parts.to_string(), m.created_at, m.parent_id, m.meta.as_ref().map(|v| v.to_string())],
+            )?;
+            if n == 0 {
+                return Err(AppError::Db { message: format!("message {} not found", m.id) });
+            }
+            c.execute("DELETE FROM messages_fts WHERE message_id = ?1", [&m.id])?;
+            index_message(c, &m)?;
+            Ok(())
+        })
+    }
+
+    /// Deletes `message_id` and every message after it (by creation order) in the conversation.
+    pub fn delete_messages_from(&self, conversation_id: &str, message_id: &str) -> AppResult<()> {
+        self.with(|c| {
+            let anchor: Option<(i64, i64)> = c
+                .query_row(
+                    "SELECT created_at, rowid FROM messages WHERE id = ?1 AND conversation_id = ?2",
+                    params![message_id, conversation_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((created_at, rowid)) = anchor else { return Ok(()) };
+            c.execute(
+                "DELETE FROM messages_fts WHERE conversation_id = ?1 AND message_id IN \
+                 (SELECT id FROM messages WHERE conversation_id = ?1 AND (created_at > ?2 OR (created_at = ?2 AND rowid >= ?3)))",
+                params![conversation_id, created_at, rowid],
+            )?;
+            c.execute(
+                "DELETE FROM messages WHERE conversation_id = ?1 AND (created_at > ?2 OR (created_at = ?2 AND rowid >= ?3))",
+                params![conversation_id, created_at, rowid],
+            )?;
+            Ok(())
+        })
+    }
+
+    // ---- search --------------------------------------------------------
+
+    pub fn search_conversations(&self, q: &str) -> AppResult<Vec<SearchHit>> {
+        let Some(query) = fts_query(q) else { return Ok(vec![]) };
+        self.with(|c| {
+            let mut hits: Vec<(i64, SearchHit)> = vec![];
+            let mut seen = std::collections::HashSet::new();
+            {
+                let mut st = c.prepare(
+                    "SELECT cf.conversation_id, cv.title, cv.updated_at FROM conversations_fts cf \
+                     JOIN conversations cv ON cv.id = cf.conversation_id WHERE conversations_fts MATCH ?1",
+                )?;
+                let rows = st.query_map([&query], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                })?;
+                for row in rows {
+                    let (id, title, updated) = row?;
+                    if seen.insert(id.clone()) {
+                        hits.push((updated, SearchHit { conversation_id: id, title: title.clone(), snippet: title }));
+                    }
+                }
+            }
+            {
+                let mut st = c.prepare(
+                    "SELECT mf.conversation_id, cv.title, cv.updated_at, snippet(messages_fts, 2, '', '', '…', 12) \
+                     FROM messages_fts mf JOIN conversations cv ON cv.id = mf.conversation_id \
+                     WHERE messages_fts MATCH ?1 ORDER BY rank",
+                )?;
+                let rows = st.query_map([&query], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))
+                })?;
+                for row in rows {
+                    let (id, title, updated, snippet) = row?;
+                    if seen.insert(id.clone()) {
+                        hits.push((updated, SearchHit { conversation_id: id, title, snippet }));
+                    }
+                }
+            }
+            hits.sort_by(|a, b| b.0.cmp(&a.0));
+            Ok(hits.into_iter().take(50).map(|(_, h)| h).collect())
+        })
+    }
+
+    // ---- settings ------------------------------------------------------
+
+    pub fn get_settings(&self) -> AppResult<Value> {
+        self.with(|c| {
+            let raw: Option<String> = c
+                .query_row("SELECT value FROM settings WHERE key = 'app'", [], |r| r.get(0))
+                .optional()?;
+            match raw {
+                Some(s) => Ok(serde_json::from_str(&s)?),
+                None => Ok(serde_json::json!({})),
+            }
+        })
+    }
+
+    pub fn set_settings(&self, v: Value) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES ('app', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [v.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    // ---- providers -----------------------------------------------------
+
+    pub fn list_providers(&self) -> AppResult<Vec<Provider>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id, kind, name, base_url, has_api_key, enabled, models, headers FROM providers ORDER BY rowid",
+            )?;
+            let rows = st.query_map([], row_to_provider)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn upsert_provider(&self, p: Provider) -> AppResult<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO providers (id, kind, name, base_url, has_api_key, enabled, models, headers) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, base_url = excluded.base_url, \
+                 has_api_key = excluded.has_api_key, enabled = excluded.enabled, models = excluded.models, headers = excluded.headers",
+                params![p.id, p.kind, p.name, p.base_url, p.has_api_key, p.enabled, p.models.to_string(), p.headers.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_provider(&self, id: &str) -> AppResult<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM providers WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+}
+
+fn row_to_conversation(r: &rusqlite::Row) -> rusqlite::Result<Conversation> {
+    Ok(Conversation {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        created_at: r.get(2)?,
+        updated_at: r.get(3)?,
+        provider_id: r.get(4)?,
+        model_id: r.get(5)?,
+        system_prompt: r.get(6)?,
+        pinned: r.get(7)?,
+        archived: r.get(8)?,
+    })
+}
+
+fn row_to_message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
+    let parts: String = r.get(3)?;
+    let meta: Option<String> = r.get(6)?;
+    Ok(Message {
+        id: r.get(0)?,
+        conversation_id: r.get(1)?,
+        role: r.get(2)?,
+        parts: serde_json::from_str(&parts).unwrap_or(Value::Array(vec![])),
+        created_at: r.get(4)?,
+        parent_id: r.get(5)?,
+        meta: meta.and_then(|m| serde_json::from_str(&m).ok()),
+    })
+}
+
+fn row_to_provider(r: &rusqlite::Row) -> rusqlite::Result<Provider> {
+    let models: String = r.get(6)?;
+    let headers: String = r.get(7)?;
+    Ok(Provider {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        name: r.get(2)?,
+        base_url: r.get(3)?,
+        has_api_key: r.get(4)?,
+        enabled: r.get(5)?,
+        models: serde_json::from_str(&models).unwrap_or(Value::Array(vec![])),
+        headers: serde_json::from_str(&headers).unwrap_or(Value::Object(Default::default())),
+    })
+}
+
+/// Concatenates the `text` of every text part for full-text indexing.
+fn message_body(parts: &Value) -> String {
+    parts
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|p| p["type"] == "text")
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+fn index_message(c: &Connection, m: &Message) -> AppResult<()> {
+    let body = message_body(&m.parts);
+    if !body.trim().is_empty() {
+        c.execute(
+            "INSERT INTO messages_fts (message_id, conversation_id, body) VALUES (?1, ?2, ?3)",
+            params![m.id, m.conversation_id, body],
+        )?;
+    }
+    Ok(())
+}
+
+/// Turns free text into a safe FTS5 query: every token quoted, prefix-matched, ANDed.
+fn fts_query(q: &str) -> Option<String> {
+    let tokens: Vec<String> = q
+        .split_whitespace()
+        .map(|t| t.replace('"', ""))
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("\"{t}\"*"))
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
+}
+
+// ---- Tauri commands ----------------------------------------------------
+
+#[tauri::command]
+pub fn list_conversations(db: State<'_, Db>, include_archived: bool) -> AppResult<Vec<Conversation>> {
+    db.list_conversations(include_archived)
+}
+#[tauri::command]
+pub fn get_conversation(db: State<'_, Db>, id: String) -> AppResult<Conversation> {
+    db.get_conversation(&id)
+}
+#[tauri::command]
+pub fn create_conversation(db: State<'_, Db>, conversation: Conversation) -> AppResult<()> {
+    db.create_conversation(conversation)
+}
+#[tauri::command]
+pub fn update_conversation(db: State<'_, Db>, conversation: Conversation) -> AppResult<()> {
+    db.update_conversation(conversation)
+}
+#[tauri::command]
+pub fn delete_conversation(db: State<'_, Db>, id: String) -> AppResult<()> {
+    db.delete_conversation(&id)
+}
+#[tauri::command]
+pub fn list_messages(db: State<'_, Db>, conversation_id: String) -> AppResult<Vec<Message>> {
+    db.list_messages(&conversation_id)
+}
+#[tauri::command]
+pub fn append_message(db: State<'_, Db>, message: Message) -> AppResult<()> {
+    db.append_message(message)
+}
+#[tauri::command]
+pub fn update_message(db: State<'_, Db>, message: Message) -> AppResult<()> {
+    db.update_message(message)
+}
+#[tauri::command]
+pub fn delete_messages_from(db: State<'_, Db>, conversation_id: String, message_id: String) -> AppResult<()> {
+    db.delete_messages_from(&conversation_id, &message_id)
+}
+#[tauri::command]
+pub fn search_conversations(db: State<'_, Db>, q: String) -> AppResult<Vec<SearchHit>> {
+    db.search_conversations(&q)
+}
+#[tauri::command]
+pub fn get_settings(db: State<'_, Db>) -> AppResult<Value> {
+    db.get_settings()
+}
+#[tauri::command]
+pub fn set_settings(db: State<'_, Db>, settings: Value) -> AppResult<()> {
+    db.set_settings(settings)
+}
+#[tauri::command]
+pub fn list_providers(db: State<'_, Db>) -> AppResult<Vec<Provider>> {
+    db.list_providers()
+}
+#[tauri::command]
+pub fn upsert_provider(db: State<'_, Db>, provider: Provider) -> AppResult<()> {
+    db.upsert_provider(provider)
+}
+#[tauri::command]
+pub fn delete_provider(db: State<'_, Db>, id: String) -> AppResult<()> {
+    db.delete_provider(&id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conv(id: &str) -> Conversation {
+        Conversation {
+            id: id.into(),
+            title: "New chat".into(),
+            created_at: 1,
+            updated_at: 1,
+            provider_id: "p1".into(),
+            model_id: "m".into(),
+            system_prompt: None,
+            pinned: false,
+            archived: false,
+        }
+    }
+
+    fn msg(id: &str, conv: &str, text: &str, at: i64) -> Message {
+        Message {
+            id: id.into(),
+            conversation_id: conv.into(),
+            role: "user".into(),
+            parts: serde_json::json!([{ "type": "text", "text": text }]),
+            created_at: at,
+            parent_id: None,
+            meta: None,
+        }
+    }
+
+    #[test]
+    fn migrates_and_roundtrips_conversation() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_conversation(conv("c1")).unwrap();
+        let got = db.get_conversation("c1").unwrap();
+        assert_eq!(got.title, "New chat");
+        let mut upd = got.clone();
+        upd.title = "Renamed".into();
+        upd.pinned = true;
+        db.update_conversation(upd).unwrap();
+        assert!(db.get_conversation("c1").unwrap().pinned);
+        assert_eq!(db.list_conversations(false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn archived_conversations_are_hidden_unless_requested() {
+        let db = Db::open_in_memory().unwrap();
+        let mut c = conv("c1");
+        c.archived = true;
+        db.create_conversation(c).unwrap();
+        assert_eq!(db.list_conversations(false).unwrap().len(), 0);
+        assert_eq!(db.list_conversations(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn list_orders_pinned_first_then_most_recent() {
+        let db = Db::open_in_memory().unwrap();
+        let mut a = conv("a");
+        a.updated_at = 10;
+        let mut b = conv("b");
+        b.updated_at = 20;
+        let mut c = conv("c");
+        c.updated_at = 5;
+        c.pinned = true;
+        for x in [a, b, c] {
+            db.create_conversation(x).unwrap();
+        }
+        let ids: Vec<String> = db.list_conversations(false).unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn messages_append_list_and_delete_from() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_conversation(conv("c1")).unwrap();
+        for (i, t) in ["a", "b", "c"].iter().enumerate() {
+            db.append_message(msg(&format!("m{i}"), "c1", t, i as i64)).unwrap();
+        }
+        assert_eq!(db.list_messages("c1").unwrap().len(), 3);
+        db.delete_messages_from("c1", "m1").unwrap();
+        let left = db.list_messages("c1").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, "m0");
+    }
+
+    #[test]
+    fn update_message_replaces_parts_and_meta() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_conversation(conv("c1")).unwrap();
+        db.append_message(msg("m0", "c1", "hi", 1)).unwrap();
+        let mut m = msg("m0", "c1", "hello there", 1);
+        m.meta = Some(serde_json::json!({ "model": "x" }));
+        db.update_message(m).unwrap();
+        let got = db.list_messages("c1").unwrap();
+        assert_eq!(got[0].parts[0]["text"], "hello there");
+        assert_eq!(got[0].meta.as_ref().unwrap()["model"], "x");
+        assert_eq!(db.search_conversations("hello").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deleting_conversation_cascades() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_conversation(conv("c1")).unwrap();
+        db.append_message(msg("m0", "c1", "hi", 1)).unwrap();
+        db.delete_conversation("c1").unwrap();
+        assert!(db.list_messages("c1").unwrap().is_empty());
+        assert!(db.get_conversation("c1").is_err());
+        assert!(db.search_conversations("hi").unwrap().is_empty());
+    }
+
+    #[test]
+    fn fts_search_finds_message_text_and_title() {
+        let db = Db::open_in_memory().unwrap();
+        let mut c = conv("c1");
+        c.title = "Rust borrow checker".into();
+        db.create_conversation(c).unwrap();
+        db.append_message(msg("m0", "c1", "explain lifetimes please", 1)).unwrap();
+        assert_eq!(db.search_conversations("lifetimes").unwrap()[0].conversation_id, "c1");
+        assert_eq!(db.search_conversations("borrow").unwrap()[0].conversation_id, "c1");
+        assert!(db.search_conversations("zebra").unwrap().is_empty());
+        // punctuation in the query must not be an FTS syntax error
+        assert!(db.search_conversations("what's \"this\" (rust)").is_ok());
+    }
+
+    #[test]
+    fn settings_and_providers_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.get_settings().unwrap(), serde_json::json!({}));
+        db.set_settings(serde_json::json!({"theme":"dark"})).unwrap();
+        assert_eq!(db.get_settings().unwrap()["theme"], "dark");
+        let p = Provider {
+            id: "p1".into(),
+            kind: "ollama".into(),
+            name: "Ollama".into(),
+            base_url: "http://localhost:11434".into(),
+            has_api_key: false,
+            enabled: true,
+            models: serde_json::json!([]),
+            headers: serde_json::json!({}),
+        };
+        db.upsert_provider(p.clone()).unwrap();
+        let mut p2 = p.clone();
+        p2.name = "Local".into();
+        db.upsert_provider(p2).unwrap();
+        let all = db.list_providers().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "Local");
+        db.delete_provider("p1").unwrap();
+        assert!(db.list_providers().unwrap().is_empty());
+    }
+}
