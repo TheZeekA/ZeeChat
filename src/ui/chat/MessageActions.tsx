@@ -47,7 +47,7 @@ export function MessageActions({ message, text, onRegenerate, onEdit, className 
           </button>
         </Tooltip>
       )}
-      {meta && <span className="ml-1 truncate text-tertiary">{meta}</span>}
+      {meta && message.role !== "assistant" && <span className="ml-1 truncate text-tertiary">{meta}</span>}
     </div>
   );
 }
