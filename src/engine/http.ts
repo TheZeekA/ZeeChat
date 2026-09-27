@@ -1,0 +1,150 @@
+// Streaming HTTP over the Rust `stream_request` command. Bytes arrive through a Tauri Channel.
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { nanoid } from "nanoid";
+import { AppError, toAppError } from "./ipc";
+
+export type HttpEvent =
+  | { type: "status"; code: number; headers: Record<string, string> }
+  | { type: "chunk"; data: number[] }
+  | { type: "done" }
+  | { type: "error"; message: string };
+
+export interface HttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: AsyncIterable<Uint8Array>;
+}
+
+export interface StreamRequestOptions {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+interface ChannelLike {
+  onmessage: (e: HttpEvent) => void;
+}
+
+/** Injectable transport so tests can script events without Tauri. */
+export const __transport = {
+  invoke: (cmd: string, args: Record<string, unknown>): Promise<unknown> => invoke(cmd, args),
+  createChannel: (): ChannelLike => new Channel<HttpEvent>() as unknown as ChannelLike,
+};
+
+/** Simple async queue: producer pushes, consumer awaits. */
+function createQueue<T>() {
+  const items: T[] = [];
+  const waiters: Array<(v: IteratorResult<T>) => void> = [];
+  let closed = false;
+  return {
+    push(v: T) {
+      if (closed) return;
+      const w = waiters.shift();
+      if (w) w({ value: v, done: false });
+      else items.push(v);
+    },
+    close() {
+      closed = true;
+      for (const w of waiters.splice(0)) w({ value: undefined as unknown as T, done: true });
+    },
+    next(): Promise<IteratorResult<T>> {
+      if (items.length) return Promise.resolve({ value: items.shift() as T, done: false });
+      if (closed) return Promise.resolve({ value: undefined as unknown as T, done: true });
+      return new Promise((res) => waiters.push(res));
+    },
+  };
+}
+
+function errorFor(message: string): AppError {
+  return new AppError(message === "cancelled" ? "cancelled" : "network", message);
+}
+
+export function streamRequest(opts: StreamRequestOptions): Promise<HttpResponse> {
+  const id = nanoid();
+  const queue = createQueue<HttpEvent>();
+  const channel = __transport.createChannel();
+  channel.onmessage = (e) => {
+    queue.push(e);
+    if (e.type === "done" || e.type === "error") queue.close();
+  };
+
+  const onAbort = () => {
+    void __transport.invoke("cancel_request", { id });
+  };
+  if (opts.signal) {
+    if (opts.signal.aborted) onAbort();
+    else opts.signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  const req = {
+    id,
+    url: opts.url,
+    method: opts.method ?? "GET",
+    headers: opts.headers ?? {},
+    body: opts.body ?? null,
+    timeoutMs: opts.timeoutMs ?? null,
+  };
+
+  const invocation = __transport.invoke("stream_request", { req, onEvent: channel }).catch((e) => {
+    queue.push({ type: "error", message: toAppError(e).message });
+    queue.close();
+  });
+
+  const body: AsyncIterable<Uint8Array> = {
+    [Symbol.asyncIterator]() {
+      return {
+        async next(): Promise<IteratorResult<Uint8Array>> {
+          for (;;) {
+            const r = await queue.next();
+            if (r.done) {
+              opts.signal?.removeEventListener("abort", onAbort);
+              return { value: undefined as unknown as Uint8Array, done: true };
+            }
+            const e = r.value;
+            if (e.type === "chunk") return { value: Uint8Array.from(e.data), done: false };
+            if (e.type === "error") {
+              opts.signal?.removeEventListener("abort", onAbort);
+              throw errorFor(e.message);
+            }
+            if (e.type === "done") {
+              opts.signal?.removeEventListener("abort", onAbort);
+              return { value: undefined as unknown as Uint8Array, done: true };
+            }
+            // a second status event is ignored
+          }
+        },
+        async return(): Promise<IteratorResult<Uint8Array>> {
+          onAbort();
+          queue.close();
+          return { value: undefined as unknown as Uint8Array, done: true };
+        },
+      };
+    },
+  };
+
+  return new Promise<HttpResponse>((resolve, reject) => {
+    void (async () => {
+      const first = await queue.next();
+      if (first.done) {
+        await invocation;
+        reject(new AppError("network", "stream ended before a status was received"));
+        return;
+      }
+      const e = first.value;
+      if (e.type === "status") resolve({ status: e.code, headers: e.headers, body });
+      else if (e.type === "error") reject(errorFor(e.message));
+      else reject(new AppError("network", `unexpected first event: ${e.type}`));
+    })();
+  });
+}
+
+export async function readAllText(body: AsyncIterable<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder("utf-8");
+  let out = "";
+  for await (const chunk of body) out += decoder.decode(chunk, { stream: true });
+  return out + decoder.decode();
+}
