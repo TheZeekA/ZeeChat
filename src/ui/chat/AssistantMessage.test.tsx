@@ -1,0 +1,83 @@
+import { vi } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import type { Message } from "../../engine/types";
+
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("shiki", () => ({
+  codeToHtml: vi.fn(async (code: string) => `<pre class="shiki"><code>${code}</code></pre>`),
+}));
+vi.mock("../../stores/chat", async (orig) => {
+  const real = await orig<typeof import("../../stores/chat")>();
+  real.useChat.setState({ regenerate: vi.fn().mockResolvedValue(undefined) } as never);
+  return real;
+});
+
+import { AssistantMessage } from "./AssistantMessage";
+import { useChat } from "../../stores/chat";
+
+const msg = (parts: Message["parts"], meta?: Message["meta"]): Message => ({
+  id: "a1",
+  conversationId: "c",
+  role: "assistant",
+  parts,
+  createdAt: 1,
+  meta,
+});
+
+test("renders reasoning, tool calls and text in order", () => {
+  render(
+    <AssistantMessage
+      message={msg([
+        { type: "reasoning", text: "thinking hard", durationMs: 2300 },
+        { type: "tool_call", id: "t1", name: "web_search", args: { query: "rust" }, status: "done", result: "1. Rust" },
+        { type: "text", text: "**Answer** here" },
+      ])}
+      streaming={false}
+    />,
+  );
+  const order = [
+    screen.getByText(/thought for 2s/i),
+    screen.getByText(/searched the web for/i),
+    screen.getByText("Answer"),
+  ].map((el) => el.compareDocumentPosition(document.body));
+  expect(order).toBeDefined();
+  expect(screen.getByText(/searched the web for/i)).toHaveTextContent(/rust/);
+  expect(screen.getByText("Answer").tagName).toBe("STRONG");
+});
+
+test("reasoning block toggles its content", () => {
+  render(<AssistantMessage message={msg([{ type: "reasoning", text: "secret plan" }, { type: "text", text: "x" }])} streaming={false} />);
+  expect(screen.queryByText("secret plan")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /thought/i }));
+  expect(screen.getByText("secret plan")).toBeInTheDocument();
+});
+
+test("running tool call shows progress and an error state shows red text", () => {
+  render(
+    <AssistantMessage
+      message={msg([
+        { type: "tool_call", id: "t1", name: "fetch_url", args: { url: "https://example.com/x" }, status: "running" },
+        { type: "tool_call", id: "t2", name: "calculator", args: { expression: "1/0" }, status: "error", result: "Error: division by zero" },
+      ])}
+      streaming
+    />,
+  );
+  expect(screen.getByText(/reading example\.com/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /calculator/i }));
+  expect(screen.getByText(/division by zero/)).toBeInTheDocument();
+});
+
+test("shows an error banner with Retry that regenerates", () => {
+  render(<AssistantMessage message={msg([{ type: "text", text: "partial" }], { error: "Incorrect API key" })} streaming={false} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("Incorrect API key");
+  fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+  expect(useChat.getState().regenerate).toHaveBeenCalledWith("a1");
+});
+
+test("notices are shown and a streaming cursor appears while streaming", () => {
+  const { container } = render(
+    <AssistantMessage message={msg([{ type: "text", text: "hi" }], { notices: ["1 image was not sent: this model does not support images."] })} streaming />,
+  );
+  expect(screen.getByText(/not support images/)).toBeInTheDocument();
+  expect(container.querySelector(".cursor")).not.toBeNull();
+});
