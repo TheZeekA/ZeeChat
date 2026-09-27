@@ -187,13 +187,16 @@ export const anthropicAdapter: ProviderAdapter = {
   },
 
   async *chat(cfg, apiKey, req, signal) {
-    const opened = await openStream({
-      url: joinUrl(cfg.baseUrl, "/v1/messages"),
-      method: "POST",
-      headers: headersFor(cfg, apiKey),
-      body: JSON.stringify(buildAnthropicBody(req)),
-      signal,
-    });
+    const opened = await openStream(
+      {
+        url: joinUrl(cfg.baseUrl, "/v1/messages"),
+        method: "POST",
+        headers: headersFor(cfg, apiKey),
+        body: JSON.stringify(buildAnthropicBody(req)),
+        signal,
+      },
+      { name: cfg.name, baseUrl: cfg.baseUrl },
+    );
     if (!opened.ok) {
       yield opened.event;
       return;

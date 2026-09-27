@@ -118,3 +118,14 @@ export const fs = {
   writeTextFile: (path: string, contents: string) => call<void>("write_text_file", { path, contents }),
   appDataDir: () => call<string>("app_data_dir"),
 };
+
+/** Appends a line to %APPDATA%/com.zeechat.app/logs/frontend.log. Never throws. */
+export const logs = {
+  write: async (line: string) => {
+    try {
+      await invoke("log_line", { line });
+    } catch {
+      // logging must never take the app down
+    }
+  },
+};

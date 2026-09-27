@@ -40,8 +40,9 @@ pub fn extract_from_bytes(name: &str, bytes: &[u8], mime_hint: Option<&str>) -> 
     }
 
     if kind == "application/pdf" {
-        let text = pdf_extract::extract_text_from_mem(bytes)
-            .map_err(|e| AppError::parse(format!("Could not read PDF: {e}")))?;
+        let text = guard_extract(|| {
+            pdf_extract::extract_text_from_mem(bytes).map_err(|e| AppError::parse(format!("Could not read PDF: {e}")))
+        })?;
         return Ok(Extracted::File { name: name.to_string(), mime: kind, text: truncate(clean_text(&text)), size });
     }
 
@@ -64,6 +65,22 @@ pub fn extract_from_bytes(name: &str, bytes: &[u8], mime_hint: Option<&str>) -> 
             size,
         }),
         _ => Err(AppError::io(format!("Unsupported binary file: {name}"))),
+    }
+}
+
+/// Third-party parsers (pdf-extract in particular) can panic on malformed input.
+/// Run them under `catch_unwind` so a bad attachment is an error, never a crash.
+pub fn guard_extract<T>(f: impl FnOnce() -> AppResult<T> + std::panic::UnwindSafe) -> AppResult<T> {
+    match std::panic::catch_unwind(f) {
+        Ok(r) => r,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "parser panicked".into());
+            Err(AppError::parse(format!("Could not read file: {msg}")))
+        }
     }
 }
 
@@ -151,12 +168,12 @@ fn mime_for_name(name: &str) -> String {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn extract_file(path: String) -> AppResult<Extracted> {
     extract(&path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn extract_bytes(name: String, mime: String, data: String) -> AppResult<Extracted> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -226,6 +243,17 @@ mod tests {
             }
             _ => panic!("expected image"),
         }
+    }
+
+    #[test]
+    fn malformed_pdf_is_a_parse_error_not_a_panic() {
+        let mut junk = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\nxref\n0 1\ntrailer << /Root 1 0 R >>\nstartxref\n999999\n%%EOF".to_vec();
+        junk.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x01]);
+        let r = extract_from_bytes("bad.pdf", &junk, Some("application/pdf"));
+        assert!(matches!(r, Err(AppError::Parse { .. }) | Ok(Extracted::File { .. })), "{r:?}");
+        // and a guaranteed-panicky path: the extractor guard must convert panics into errors
+        let r2: AppResult<()> = guard_extract(|| panic!("simulated pdf-extract panic"));
+        assert!(matches!(r2, Err(AppError::Parse { .. })));
     }
 
     #[test]

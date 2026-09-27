@@ -182,7 +182,7 @@ test("chat posts to /chat/completions with bearer auth and extra headers", async
 test("non-2xx maps to error event with provider message", async () => {
   fakeHttp(401, '{"error":{"message":"Incorrect API key"}}');
   const evs = await collect(openaiAdapter.chat(cfg, "k", mixedReq, new AbortController().signal));
-  expect(evs).toEqual([{ type: "error", status: 401, message: "Incorrect API key" }]);
+  expect(evs).toEqual([{ type: "error", status: 401, message: "API key rejected by OpenAI: Incorrect API key" }]);
 });
 
 test("non-2xx with non-JSON body uses the raw text", async () => {
@@ -198,4 +198,37 @@ test("listModels maps ids and flags capabilities", async () => {
     { id: "gpt-4o", vision: true, tools: true },
     { id: "llama-3.1-8b", vision: false, tools: true },
   ]);
+});
+
+test("a 400 rejecting stream_options is retried without it", async () => {
+  const { fakeHttpSequence } = await import("../../test/helpers");
+  const calls = fakeHttpSequence([
+    { status: 400, body: '{"error":{"message":"Unrecognized request argument supplied: stream_options"}}' },
+    { status: 200, body: fixture("openai-stream.txt") },
+  ]);
+  const evs = await collect(openaiAdapter.chat(cfg, "k", mixedReq, new AbortController().signal));
+  const bodies = calls.filter((c) => c.cmd === "stream_request").map((c) => JSON.parse((c.args.req as { body: string }).body));
+  expect(bodies[0].stream_options).toBeDefined();
+  expect(bodies[1].stream_options).toBeUndefined();
+  expect(evs.find((e) => e.type === "error")).toBeUndefined();
+  expect(evs.find((e) => e.type === "text")).toEqual({ type: "text", delta: "Hel" });
+});
+
+test("reasoning-series models get max_completion_tokens and no temperature", () => {
+  const body = buildOpenAIBody({ ...mixedReq, model: "o3-mini", temperature: 0.2, maxTokens: 100 }) as Record<string, unknown>;
+  expect(body.max_completion_tokens).toBe(100);
+  expect(body.max_tokens).toBeUndefined();
+  expect(body.temperature).toBeUndefined();
+  const gpt5 = buildOpenAIBody({ ...mixedReq, model: "gpt-5", maxTokens: 50 }) as Record<string, unknown>;
+  expect(gpt5.max_completion_tokens).toBe(50);
+});
+
+test("401 and connection errors are prefixed with the provider name", async () => {
+  fakeHttp(401, '{"error":{"message":"Incorrect API key"}}');
+  let evs = await collect(openaiAdapter.chat(cfg, "k", mixedReq, new AbortController().signal));
+  expect(evs[0]).toEqual({ type: "error", status: 401, message: "API key rejected by OpenAI: Incorrect API key" });
+  const { fakeHttpFailure } = await import("../../test/helpers");
+  fakeHttpFailure("error sending request: tcp connect error: connection refused (os error 10061)");
+  evs = await collect(openaiAdapter.chat(cfg, "k", mixedReq, new AbortController().signal));
+  expect(evs[0]).toMatchObject({ type: "error", message: expect.stringMatching(/^Can't reach OpenAI at https:\/\/api\.openai\.com\/v1/) });
 });

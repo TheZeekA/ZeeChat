@@ -209,13 +209,16 @@ export const geminiAdapter: ProviderAdapter = {
   },
 
   async *chat(cfg, apiKey, req, signal) {
-    const opened = await openStream({
-      url: joinUrl(cfg.baseUrl, `/v1beta/models/${encodeURIComponent(req.model)}:streamGenerateContent?alt=sse`),
-      method: "POST",
-      headers: headersFor(cfg, apiKey),
-      body: JSON.stringify(buildGeminiBody(req)),
-      signal,
-    });
+    const opened = await openStream(
+      {
+        url: joinUrl(cfg.baseUrl, `/v1beta/models/${encodeURIComponent(req.model)}:streamGenerateContent?alt=sse`),
+        method: "POST",
+        headers: headersFor(cfg, apiKey),
+        body: JSON.stringify(buildGeminiBody(req)),
+        signal,
+      },
+      { name: cfg.name, baseUrl: cfg.baseUrl },
+    );
     if (!opened.ok) {
       yield opened.event;
       return;

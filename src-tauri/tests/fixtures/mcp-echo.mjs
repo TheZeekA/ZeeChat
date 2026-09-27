@@ -26,12 +26,14 @@ rl.on("line", (line) => {
         tools: [
           { name: "echo", description: "Echoes text back", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
           { name: "fail", description: "Always fails", inputSchema: { type: "object", properties: {} } },
+          { name: "sleep", description: "Waits ms milliseconds", inputSchema: { type: "object", properties: { ms: { type: "number" } } } },
         ],
       },
     });
   } else if (method === "tools/call") {
     const name = params?.name;
     if (name === "echo") send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `echo: ${params?.arguments?.text ?? ""}` }] } });
+    else if (name === "sleep") setTimeout(() => send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "slept" }] } }), Number(params?.arguments?.ms ?? 100));
     else if (name === "fail") send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "it broke" }], isError: true } });
     else send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${name}` } });
   } else if (id !== undefined) {

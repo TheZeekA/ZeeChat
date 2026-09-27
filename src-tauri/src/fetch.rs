@@ -4,6 +4,8 @@ use crate::error::AppResult;
 use serde::Serialize;
 
 pub const MAX_PAGE_CHARS: usize = 30_000;
+/// Hard cap on downloaded bytes: pages bigger than this are cut off, never buffered whole.
+pub const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ReadablePage {
@@ -86,11 +88,67 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.octets()[0] == 0
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00 // unique local fc00::/7
+                || (v6.segments()[0] & 0xffc0) == 0xfe80 // link local fe80::/10
+                || v6.to_ipv4_mapped().map(|m| is_private_ip(std::net::IpAddr::V4(m))).unwrap_or(false)
+        }
+    }
+}
+
+/// Only public http(s) hosts may be fetched by the model-driven `fetch_url` tool:
+/// loopback, private, link-local and unspecified addresses are refused (SSRF guard).
+/// Names that resolve to private addresses are not detected; this blocks the obvious cases.
+pub fn is_allowed_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else { return false };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        None => false,
+        Some(url::Host::Ipv4(ip)) => !is_private_ip(std::net::IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => !is_private_ip(std::net::IpAddr::V6(ip)),
+        Some(url::Host::Domain(d)) => {
+            let d = d.to_ascii_lowercase();
+            !(d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || d.ends_with(".internal") || d.ends_with(".home.arpa"))
+        }
+    }
+}
+
+/// Cuts the body at `MAX_BODY_BYTES` (on a char boundary) and reports whether it was cut.
+pub fn cap_body(bytes: Vec<u8>) -> (String, bool) {
+    let truncated = bytes.len() > MAX_BODY_BYTES;
+    let slice = &bytes[..bytes.len().min(MAX_BODY_BYTES)];
+    let text = String::from_utf8_lossy(slice).to_string();
+    (text, truncated)
+}
+
 /// Fetches `url` and returns its readable text. Non-HTML responses are returned as-is (capped).
 pub async fn fetch_page(url: &str) -> AppResult<ReadablePage> {
+    use futures_util::StreamExt;
+    if !is_allowed_url(url) {
+        return Err(crate::error::AppError::auth(
+            "Only public http(s) URLs can be fetched; local and private network addresses are blocked.",
+        ));
+    }
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZeeChat/0.1")
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            // redirects must obey the same rule
+            if attempt.previous().len() > 5 || !is_allowed_url(attempt.url().as_str()) {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .expect("reqwest client");
     let resp = client
@@ -107,14 +165,30 @@ pub async fn fetch_page(url: &str) -> AppResult<ReadablePage> {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let body = resp.text().await?;
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_BODY_BYTES {
+            break; // stop downloading; cap_body trims the rest
+        }
+    }
+    let (body, cut) = cap_body(bytes);
+    let mark = "\n[truncated]";
     if content_type.contains("html") || body.trim_start().starts_with('<') {
-        Ok(readable_from_html(&body, &final_url))
+        let mut page = readable_from_html(&body, &final_url);
+        if cut && !page.text.ends_with("[truncated]") {
+            page.text.push_str(mark);
+        }
+        Ok(page)
     } else {
         let mut text = body;
         if text.chars().count() > MAX_PAGE_CHARS {
             text = text.chars().take(MAX_PAGE_CHARS).collect();
-            text.push_str("\n[truncated]");
+            text.push_str(mark);
+        } else if cut {
+            text.push_str(mark);
         }
         Ok(ReadablePage { title: String::new(), url: final_url, text })
     }
@@ -145,6 +219,33 @@ mod tests {
         let p = readable_from_html("<html><body><p>one</p><p>two</p></body></html>", "u");
         assert_eq!(p.text, "one\ntwo");
         assert_eq!(p.title, "");
+    }
+
+    #[test]
+    fn private_and_loopback_hosts_are_blocked() {
+        for u in ["http://localhost/x", "http://127.0.0.1:11434/api/tags", "http://[::1]/", "http://10.0.0.5/", "http://192.168.1.1/admin", "http://172.16.0.9/", "http://169.254.169.254/latest", "http://0.0.0.0/", "file:///etc/passwd", "ftp://example.com/"] {
+            assert!(!is_allowed_url(u), "{u} should be blocked");
+        }
+        for u in ["https://example.com/", "http://rust-lang.org/", "https://8.8.8.8/"] {
+            assert!(is_allowed_url(u), "{u} should be allowed");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetching_a_private_url_is_refused_before_connecting() {
+        let r = fetch_page("http://127.0.0.1:1/").await;
+        assert!(matches!(r, Err(crate::error::AppError::Auth { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn body_cap_truncates_and_marks() {
+        let big = "z".repeat(MAX_BODY_BYTES + 100);
+        let (text, truncated) = cap_body(big.into_bytes());
+        assert_eq!(text.len(), MAX_BODY_BYTES);
+        assert!(truncated);
+        let (t2, tr2) = cap_body(b"small".to_vec());
+        assert_eq!(t2, "small");
+        assert!(!tr2);
     }
 
     #[test]
