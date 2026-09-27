@@ -81,3 +81,24 @@ test("notices are shown and a streaming cursor appears while streaming", () => {
   expect(screen.getByText(/not support images/)).toBeInTheDocument();
   expect(container.querySelector(".cursor")).not.toBeNull();
 });
+
+test("shows a persistent stats line with tokens and speed once the reply is done", () => {
+  render(
+    <AssistantMessage
+      message={msg([{ type: "text", text: "done" }], { model: "llama3", tokensIn: 12, tokensOut: 1234, tokensPerSecond: 45.25, durationMs: 3100, firstTokenMs: 400 })}
+      streaming={false}
+    />,
+  );
+  const stats = screen.getByTestId("message-stats");
+  expect(stats).toHaveTextContent("1,234 tokens");
+  expect(stats).toHaveTextContent("45.3 tok/s");
+  expect(stats).toHaveTextContent("3.1s");
+  expect(stats).toHaveTextContent("llama3");
+});
+
+test("estimated token counts are marked with a tilde and hidden while streaming", () => {
+  const { rerender } = render(<AssistantMessage message={msg([{ type: "text", text: "x" }], { tokensOut: 90, tokensEstimated: true, tokensPerSecond: 10 })} streaming />);
+  expect(screen.queryByTestId("message-stats")).not.toBeInTheDocument();
+  rerender(<AssistantMessage message={msg([{ type: "text", text: "x" }], { tokensOut: 90, tokensEstimated: true, tokensPerSecond: 10 })} streaming={false} />);
+  expect(screen.getByTestId("message-stats")).toHaveTextContent("~90 tokens");
+});

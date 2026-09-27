@@ -43,6 +43,9 @@
       "nsis": {
         "installMode": "currentUser"
       }
-    }
+    },
+    "copyright": "\u00a9 2026 ZeeChat",
+    "homepage": "https://github.com/TheZeekA/ZeeChat",
+    "category": "Productivity"
   }
 }

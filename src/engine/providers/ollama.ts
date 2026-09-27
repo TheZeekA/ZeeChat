@@ -56,6 +56,7 @@ interface OllamaChunk {
   done_reason?: string;
   prompt_eval_count?: number;
   eval_count?: number;
+  eval_duration?: number; // nanoseconds
   error?: string;
 }
 
@@ -98,6 +99,7 @@ export async function* parseOllamaStream(body: AsyncIterable<Uint8Array>): Async
       finish = chunk.done_reason;
       if (chunk.prompt_eval_count !== undefined || chunk.eval_count !== undefined) {
         usage = { type: "usage", tokensIn: chunk.prompt_eval_count, tokensOut: chunk.eval_count };
+        if (typeof chunk.eval_duration === "number" && chunk.eval_duration > 0) usage.evalMs = Math.round(chunk.eval_duration / 1e6);
       }
     }
   };

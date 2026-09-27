@@ -291,3 +291,55 @@ test("reasoning is only requested for models flagged as supporting it", async ()
   await runTurn(deps3);
   expect(adapter3.requests[0].reasoning).toBe(false);
 });
+
+test("records first-token latency and tokens per second from usage", async () => {
+  let t = 1000;
+  const adapter = fakeAdapter([
+    async function* () {
+      t += 500; // time to first token
+      yield { type: "text", delta: "Hello " } as StreamEvent;
+      t += 1000; // generation time
+      yield { type: "text", delta: "world" } as StreamEvent;
+      yield { type: "usage", tokensIn: 5, tokensOut: 20 } as StreamEvent;
+      yield { type: "done", finishReason: "stop" } as StreamEvent;
+    },
+  ]);
+  const { deps } = makeDeps(adapter, { now: () => t });
+  const final = await runTurn(deps);
+  expect(final.meta?.firstTokenMs).toBe(500);
+  expect(final.meta?.tokensPerSecond).toBeCloseTo(20, 1);
+  expect(final.meta?.tokensEstimated).toBeUndefined();
+});
+
+test("prefers the provider's own generation time when usage carries it", async () => {
+  let t = 1000;
+  const adapter = fakeAdapter([
+    async function* () {
+      t += 100;
+      yield { type: "text", delta: "x" } as StreamEvent;
+      t += 4000; // wall clock says 4s, but the provider says generation took 2s
+      yield { type: "usage", tokensOut: 40, evalMs: 2000 } as StreamEvent;
+      yield { type: "done", finishReason: "stop" } as StreamEvent;
+    },
+  ]);
+  const { deps } = makeDeps(adapter, { now: () => t });
+  const final = await runTurn(deps);
+  expect(final.meta?.tokensPerSecond).toBeCloseTo(20, 1);
+});
+
+test("estimates tokens from text when the provider reports no usage", async () => {
+  let t = 1000;
+  const adapter = fakeAdapter([
+    async function* () {
+      t += 200;
+      yield { type: "text", delta: "a".repeat(400) } as StreamEvent;
+      t += 2000;
+      yield { type: "done", finishReason: "stop" } as StreamEvent;
+    },
+  ]);
+  const { deps } = makeDeps(adapter, { now: () => t });
+  const final = await runTurn(deps);
+  expect(final.meta?.tokensOut).toBe(100);
+  expect(final.meta?.tokensEstimated).toBe(true);
+  expect(final.meta?.tokensPerSecond).toBeCloseTo(50, 1);
+});

@@ -79,7 +79,7 @@ export function GeneralTab() {
               step={0.1}
               value={settings.generation.temperature ?? 1}
               onChange={(e) => void update({ generation: { temperature: Number(e.target.value) } })}
-              className="w-40 accent-emerald-600"
+              className="w-40 accent-[#ff1744]"
             />
             <button
               type="button"

@@ -83,8 +83,30 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const setMeta = (patch: Partial<MessageMeta>) => {
     assistant.meta = { ...assistant.meta, ...patch };
   };
+  let firstTokenAt: number | undefined;
+  let evalMs: number | undefined;
+  const noteToken = () => {
+    if (firstTokenAt === undefined) {
+      firstTokenAt = now();
+      setMeta({ firstTokenMs: firstTokenAt - started });
+    }
+  };
   const finish = async (patch: Partial<MessageMeta>): Promise<Message> => {
-    setMeta({ ...patch, durationMs: now() - started });
+    const end = now();
+    setMeta({ ...patch, durationMs: end - started });
+    // tokens per second over the generation phase (after the first token)
+    let tokensOut = assistant.meta?.tokensOut;
+    if (tokensOut === undefined) {
+      const chars = assistant.parts.reduce((n, p) => n + (p.type === "text" || p.type === "reasoning" ? p.text.length : 0), 0);
+      if (chars > 0) {
+        tokensOut = Math.max(1, Math.round(chars / 4));
+        setMeta({ tokensOut, tokensEstimated: true });
+      }
+    }
+    const genMs = evalMs ?? (firstTokenAt !== undefined ? end - firstTokenAt : undefined);
+    if (tokensOut !== undefined && genMs !== undefined && genMs > 0) {
+      setMeta({ tokensPerSecond: Math.round((tokensOut / (genMs / 1000)) * 10) / 10 });
+    }
     deps.onAssistant(assistant);
     await deps.persist(assistant);
     return assistant;
@@ -121,6 +143,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         if (deps.signal.aborted) break;
         switch (ev.type) {
           case "text":
+            noteToken();
             if (!textPart) {
               textPart = { type: "text", text: "" };
               assistant.parts.push(textPart);
@@ -128,6 +151,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
             textPart.text += ev.delta;
             break;
           case "reasoning":
+            noteToken();
             if (!reasoningPart) {
               reasoningStart = now();
               reasoningPart = { type: "reasoning", text: "" };
@@ -145,6 +169,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
               ...(ev.tokensIn !== undefined ? { tokensIn: ev.tokensIn } : {}),
               ...(ev.tokensOut !== undefined ? { tokensOut: ev.tokensOut } : {}),
             });
+            if (ev.evalMs !== undefined && ev.evalMs > 0) evalMs = ev.evalMs;
             break;
           case "done":
             finishReason = ev.finishReason;
