@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-labelledby="title">
+  <title id="title">ZeeChat Signal Bloom mark</title>
+  <g fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M80 22c19 0 31 15 31 31 16-1 31 11 31 30s-14 31-31 31c0 17-13 30-31 30s-31-13-31-30c-17 0-31-13-31-31s15-31 31-30c0-17 12-31 31-31Z"/>
+  <path d="M52 55L69 72M91 94L108 111M108 54L91 71.3M69 93.7L52 111"/>
+  </g>
+</svg>

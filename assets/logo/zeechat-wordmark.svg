@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 430 120" role="img" aria-labelledby="title">
+  <title id="title">ZeeChat wordmark</title>
+  <g transform="translate(20 90)" data-optical-gap="0.13em" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="84" font-weight="700">
+    <text x="0" y="0" textLength="1.66em" lengthAdjust="spacing" fill="#141519">Zee</text>
+    <text x="1.66em" dx="0.13em" y="0" fill="#FF1744">Chat</text>
+  </g>
+</svg>
