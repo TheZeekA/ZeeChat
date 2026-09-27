@@ -1,8 +1,10 @@
 import type { ProviderAdapter, ProviderKind } from "../types";
 import { openaiAdapter } from "./openai";
+import { ollamaAdapter } from "./ollama";
 
 const registry: Partial<Record<ProviderKind, ProviderAdapter>> = {
   openai: openaiAdapter,
+  ollama: ollamaAdapter,
 };
 
 /** Adapters register themselves here (ollama, anthropic, gemini are added in later modules). */
