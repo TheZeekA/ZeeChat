@@ -1,9 +1,14 @@
+import { useState } from "react";
+import { ChatView } from "./ui/chat/ChatView";
+import { Composer } from "./ui/composer/Composer";
 import { AppShell } from "./ui/layout/AppShell";
 
 export default function App() {
+  const [prefill, setPrefill] = useState<{ text: string; nonce: number }>();
+  const composer = <Composer prefill={prefill} />;
   return (
     <AppShell>
-      <div className="flex h-full items-center justify-center text-2xl font-semibold text-secondary">What can I help with?</div>
+      <ChatView composer={composer} onSuggestion={(text) => setPrefill({ text, nonce: Date.now() })} />
     </AppShell>
   );
 }
