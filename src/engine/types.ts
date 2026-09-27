@@ -7,6 +7,8 @@ export interface ModelInfo {
   label?: string;
   vision?: boolean;
   tools?: boolean;
+  /** Supports a native "thinking" mode (Ollama `think`). Undefined = unknown, treated as unsupported. */
+  reasoning?: boolean;
   contextLength?: number;
 }
 

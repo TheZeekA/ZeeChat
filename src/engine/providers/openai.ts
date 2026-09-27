@@ -73,8 +73,13 @@ export function buildOpenAIBody(req: ChatRequest): Record<string, unknown> {
       function: { name: t.name, description: t.description, parameters: t.parameters },
     }));
   }
-  if (req.temperature !== undefined) body.temperature = req.temperature;
-  if (req.maxTokens !== undefined) body.max_tokens = req.maxTokens;
+  // OpenAI reasoning-series models reject `max_tokens` and non-default `temperature`.
+  const reasoningSeries = /^(o[1-9](-|$)|gpt-5)/i.test(req.model);
+  if (req.temperature !== undefined && !reasoningSeries) body.temperature = req.temperature;
+  if (req.maxTokens !== undefined) {
+    if (reasoningSeries) body.max_completion_tokens = req.maxTokens;
+    else body.max_tokens = req.maxTokens;
+  }
   return body;
 }
 
@@ -182,13 +187,19 @@ export const openaiAdapter: ProviderAdapter = {
   },
 
   async *chat(cfg, apiKey, req, signal) {
-    const opened = await openStream({
-      url: joinUrl(cfg.baseUrl, "/chat/completions"),
-      method: "POST",
-      headers: headersFor(cfg, apiKey),
-      body: JSON.stringify(buildOpenAIBody(req)),
-      signal,
-    });
+    const ctx = { name: cfg.name, baseUrl: cfg.baseUrl };
+    const send = (body: Record<string, unknown>) =>
+      openStream(
+        { url: joinUrl(cfg.baseUrl, "/chat/completions"), method: "POST", headers: headersFor(cfg, apiKey), body: JSON.stringify(body), signal },
+        ctx,
+      );
+    const body = buildOpenAIBody(req);
+    let opened = await send(body);
+    // Some OpenAI-compatible servers reject `stream_options`; retry once without it.
+    if (!opened.ok && opened.event.type === "error" && opened.event.status === 400 && /stream_options/i.test(opened.body ?? "")) {
+      const { stream_options: _dropped, ...rest } = body;
+      opened = await send(rest);
+    }
     if (!opened.ok) {
       yield opened.event;
       return;

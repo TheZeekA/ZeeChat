@@ -167,7 +167,12 @@ export const ollamaAdapter: ProviderAdapter = {
         const info = show.model_info ?? {};
         const arch = info["general.architecture"];
         const ctx = typeof arch === "string" ? info[`${arch}.context_length`] : undefined;
-        const model: ModelInfo = { id, vision: caps.includes("vision"), tools: caps.includes("tools") };
+        const model: ModelInfo = {
+          id,
+          vision: caps.includes("vision"),
+          tools: caps.includes("tools"),
+          reasoning: caps.includes("thinking"),
+        };
         if (typeof ctx === "number") model.contextLength = ctx;
         return model;
       } catch {
@@ -177,13 +182,16 @@ export const ollamaAdapter: ProviderAdapter = {
   },
 
   async *chat(cfg, apiKey, req, signal) {
-    const opened = await openStream({
-      url: joinUrl(cfg.baseUrl, "/api/chat"),
-      method: "POST",
-      headers: headersFor(cfg, apiKey),
-      body: JSON.stringify(buildOllamaBody(req)),
-      signal,
-    });
+    const ctx = { name: cfg.name, baseUrl: cfg.baseUrl };
+    const send = (body: Record<string, unknown>) =>
+      openStream({ url: joinUrl(cfg.baseUrl, "/api/chat"), method: "POST", headers: headersFor(cfg, apiKey), body: JSON.stringify(body), signal }, ctx);
+    const body = buildOllamaBody(req);
+    let opened = await send(body);
+    // Belt and braces: a model we thought could think but can't → retry without `think`.
+    if (!opened.ok && opened.event.type === "error" && opened.event.status === 400 && body.think && /does not support thinking/i.test(opened.body ?? "")) {
+      const { think: _dropped, ...rest } = body;
+      opened = await send(rest);
+    }
     if (!opened.ok) {
       yield opened.event;
       return;

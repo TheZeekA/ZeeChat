@@ -42,19 +42,43 @@ export function errorMessageFrom(status: number, body: string): string {
   return snippet ? `HTTP ${status}: ${snippet}` : `HTTP ${status}`;
 }
 
+/** Who we are talking to, for human-readable error messages. */
+export interface ProviderCtx {
+  name: string;
+  baseUrl: string;
+}
+
+const CONNECT_RE = /connect|dns|resolve|refused|unreachable|timed? ?out|os error 10061|no route|network is unreachable|failed to lookup/i;
+
+/** Turns transport/HTTP failures into the wording spec §6 asks for. */
+export function friendlyError(ctx: ProviderCtx | undefined, status: number | undefined, message: string): string {
+  if (!ctx) return message;
+  if (status === undefined && CONNECT_RE.test(message)) {
+    const detail = message.replace(/^error sending request( for url \([^)]*\))?:?\s*/i, "").trim();
+    return `Can't reach ${ctx.name} at ${ctx.baseUrl}${detail ? ` (${detail})` : ""}`;
+  }
+  if (status === 401 || status === 403) return `API key rejected by ${ctx.name}: ${message}`;
+  if (status === 404 && /not found/i.test(message) && !/model/i.test(message)) {
+    return `${ctx.name} at ${ctx.baseUrl} returned 404: ${message}`;
+  }
+  return message;
+}
+
+export type Opened = { ok: true; res: HttpResponse } | { ok: false; event: StreamEvent; body?: string };
+
 /**
  * Sends the request and hands back the body iterator, or yields a single `error` event
- * for transport failures and non-2xx statuses.
+ * for transport failures and non-2xx statuses (the raw error body is returned too so
+ * adapters can decide to retry with a different request shape).
  */
-export async function openStream(
-  opts: StreamRequestOptions,
-): Promise<{ ok: true; res: HttpResponse } | { ok: false; event: StreamEvent }> {
+export async function openStream(opts: StreamRequestOptions, ctx?: ProviderCtx): Promise<Opened> {
   let res: HttpResponse;
   try {
     res = await streamRequest(opts);
   } catch (e) {
     const err = toAppError(e);
-    return { ok: false, event: { type: "error", message: err.message } };
+    if (err.kind === "cancelled") return { ok: false, event: { type: "error", message: "cancelled" } };
+    return { ok: false, event: { type: "error", message: friendlyError(ctx, undefined, err.message) } };
   }
   if (res.status < 200 || res.status >= 300) {
     let body = "";
@@ -63,7 +87,8 @@ export async function openStream(
     } catch (e) {
       body = toAppError(e).message;
     }
-    return { ok: false, event: { type: "error", status: res.status, message: errorMessageFrom(res.status, body) } };
+    const message = errorMessageFrom(res.status, body);
+    return { ok: false, event: { type: "error", status: res.status, message: friendlyError(ctx, res.status, message) }, body };
   }
   return { ok: true, res };
 }

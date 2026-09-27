@@ -82,3 +82,18 @@ test("settings button opens the settings modal state", () => {
   fireEvent.click(screen.getByRole("button", { name: /settings/i }));
   expect(useUi.getState().settingsOpen).toBe(true);
 });
+
+test("archived chats are listed under an Archived section and can be unarchived", async () => {
+  const now = Date.now();
+  useConversations.setState({
+    items: [conv("c1", "Live chat", now - 1000), { ...conv("c9", "Old archived", now - 5000), archived: true }],
+    loaded: true,
+  });
+  render(<Sidebar />);
+  expect(screen.queryByRole("button", { name: /Old archived/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /archived \(1\)/i }));
+  const item = screen.getByRole("button", { name: /Old archived/ }).closest("li")!;
+  fireEvent.click(within(item).getByRole("button", { name: /more options/i }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /unarchive/i }));
+  await vi.waitFor(() => expect(useConversations.getState().find("c9")?.archived).toBe(false));
+});

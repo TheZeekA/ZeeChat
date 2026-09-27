@@ -38,7 +38,7 @@ export const useConversations = create<ConversationsState>((set, get) => {
 
     async load() {
       try {
-        const items = await db.listConversations(false);
+        const items = await db.listConversations(true); // archived ones are shown in their own section
         set({ items: sortConversations(items), loaded: true });
       } catch (e) {
         console.error("Failed to load conversations", e);

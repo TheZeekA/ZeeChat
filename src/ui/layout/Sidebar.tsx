@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { PanelLeft, Search, Settings, SquarePen } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, PanelLeft, Search, Settings, SquarePen } from "lucide-react";
 import { groupConversations } from "../../lib/dates";
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
@@ -19,6 +19,8 @@ export function Sidebar({ onExport }: SidebarProps) {
   const activeId = useChat((s) => s.activeId);
   const ui = useUi();
   const groups = useMemo(() => groupConversations(items.filter((c) => !c.archived)), [items]);
+  const archived = useMemo(() => items.filter((c) => c.archived), [items]);
+  const [showArchived, setShowArchived] = useState(false);
 
   return (
     <aside
@@ -51,7 +53,7 @@ export function Sidebar({ onExport }: SidebarProps) {
         </div>
 
         <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label="Chat history">
-          {groups.length === 0 && (
+          {groups.length === 0 && archived.length === 0 && (
             <p className="px-2.5 py-6 text-center text-xs text-tertiary">Your chats will appear here.</p>
           )}
           {groups.map((g) => (
@@ -64,6 +66,26 @@ export function Sidebar({ onExport }: SidebarProps) {
               </ul>
             </div>
           ))}
+          {archived.length > 0 && (
+            <div className="mt-4">
+              <button
+                type="button"
+                aria-expanded={showArchived}
+                onClick={() => setShowArchived((v) => !v)}
+                className="flex w-full items-center gap-1 px-2.5 pb-1.5 text-xs font-semibold text-tertiary hover:text-primary"
+              >
+                {showArchived ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                Archived ({archived.length})
+              </button>
+              {showArchived && (
+                <ul className="flex flex-col gap-0.5">
+                  {archived.map((c) => (
+                    <SidebarItem key={c.id} conversation={c} active={c.id === activeId} onExport={onExport} />
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </nav>
 
         <div className="border-t border-line p-2">
