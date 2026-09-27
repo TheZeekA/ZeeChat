@@ -42,11 +42,19 @@
     "windows": {
       "nsis": {
         "installMode": "perMachine",
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "uninstallerHeaderImage": "installer/uninstall-header.bmp",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "startMenuFolder": "ZeeChat"
       }
     },
     "copyright": "\u00a9 2026 Zeeka Limited. All Rights Reserved.",
     "homepage": "https://github.com/TheZeekA/ZeeChat",
-    "category": "Productivity"
+    "category": "Productivity",
+    "licenseFile": "../LICENSE.txt",
+    "license": "SEE LICENSE IN LICENSE.txt"
   }
 }
