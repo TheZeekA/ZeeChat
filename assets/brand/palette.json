@@ -1,0 +1,9 @@
+{
+  "colors": {
+    "electricScarlet": { "name": "Electric Scarlet", "hex": "#FF1744", "usage": "Primary mark and Chat wordmark" },
+    "deepScarlet": { "name": "Deep Scarlet", "hex": "#D50032", "usage": "Accent" },
+    "ink": { "name": "Ink", "hex": "#141519", "usage": "Primary dark neutral and app icon tile" },
+    "cloud": { "name": "Cloud", "hex": "#F4F4F6", "usage": "Light background" },
+    "white": { "name": "White", "hex": "#FFFFFF", "usage": "Reversed mark and wordmark" }
+  }
+}
