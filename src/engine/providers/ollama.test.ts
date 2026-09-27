@@ -194,3 +194,11 @@ test("connection refused becomes a friendly can't-reach message", async () => {
   const evs = await collect(ollamaAdapter.chat(cfg, undefined, mixedReq, new AbortController().signal));
   expect(evs[0]).toMatchObject({ type: "error", message: expect.stringMatching(/^Can't reach Ollama at http:\/\/localhost:11434/) });
 });
+
+test("usage carries the model's own generation time from eval_duration", async () => {
+  const s =
+    '{"message":{"role":"assistant","content":"hi"},"done":false}\n' +
+    '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":7,"eval_count":30,"eval_duration":1500000000}\n';
+  const evs = await collect(parseOllamaStream(bodyOf(s)));
+  expect(evs).toContainEqual({ type: "usage", tokensIn: 7, tokensOut: 30, evalMs: 1500 });
+});

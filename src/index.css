@@ -17,8 +17,9 @@
   --text-tertiary: #8e8e8e;
   --border: rgba(0, 0, 0, 0.1);
   --border-strong: rgba(0, 0, 0, 0.18);
-  --accent: #0d0d0d;
+  --accent: #ff1744;
   --accent-fg: #ffffff;
+  --brand: #ff1744;
   --danger: #ef4444;
   --link: #2563eb;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
@@ -40,8 +41,9 @@
   --text-tertiary: #8e8e8e;
   --border: rgba(255, 255, 255, 0.1);
   --border-strong: rgba(255, 255, 255, 0.2);
-  --accent: #ffffff;
-  --accent-fg: #0d0d0d;
+  --accent: #ff1744;
+  --accent-fg: #ffffff;
+  --brand: #ff1744;
   --danger: #f87171;
   --link: #7ab7ff;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
@@ -68,6 +70,7 @@
   --color-danger: var(--danger);
   --color-link: var(--link);
   --color-backdrop: var(--backdrop);
+  --color-brand: var(--brand);
 }
 
 html,

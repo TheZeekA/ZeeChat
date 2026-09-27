@@ -1,8 +1,10 @@
-import { Database, Plug, Settings as SettingsIcon, Server, Wrench, X } from "lucide-react";
+import { Database, Info, Plug, Settings as SettingsIcon, Server, Wrench, X } from "lucide-react";
 import { useUi, type SettingsTab } from "../../stores/ui";
 import { cn } from "../../lib/cn";
+import { BrandMark } from "../common/Brand";
 import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
+import { AboutTab } from "./AboutTab";
 import { DataTab } from "./DataTab";
 import { GeneralTab } from "./GeneralTab";
 import { McpTab } from "./McpTab";
@@ -15,6 +17,7 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: "tools", label: "Tools", icon: <Wrench /> },
   { id: "mcp", label: "MCP servers", icon: <Plug /> },
   { id: "data", label: "Data", icon: <Database /> },
+  { id: "about", label: "About", icon: <Info /> },
 ];
 
 export function SettingsModal() {
@@ -27,7 +30,10 @@ export function SettingsModal() {
     <Modal open={open} onClose={close} bare className="h-[600px] max-w-[760px]">
       <div className="flex h-full">
         <nav className="flex w-[180px] shrink-0 flex-col gap-0.5 border-r border-line bg-sidebar p-2 pt-4" aria-label="Settings sections">
-          <h2 className="mb-3 px-2.5 text-lg font-semibold">Settings</h2>
+          <div className="mb-3 flex items-center gap-2 px-2.5">
+            <BrandMark size={20} />
+            <h2 className="text-lg font-semibold">Settings</h2>
+          </div>
           {TABS.map((t) => (
             <button
               key={t.id}
@@ -53,6 +59,7 @@ export function SettingsModal() {
           {tab === "tools" && <ToolsTab />}
           {tab === "mcp" && <McpTab />}
           {tab === "data" && <DataTab />}
+          {tab === "about" && <AboutTab />}
         </div>
       </div>
     </Modal>

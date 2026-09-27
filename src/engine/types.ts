@@ -61,6 +61,12 @@ export interface MessageMeta {
   tokensOut?: number;
   finishReason?: string;
   durationMs?: number;
+  /** Time from request start to the first streamed token. */
+  firstTokenMs?: number;
+  /** Output tokens per second over the generation phase. */
+  tokensPerSecond?: number;
+  /** True when tokensOut was estimated from text length (provider sent no usage). */
+  tokensEstimated?: boolean;
   error?: string;
   notices?: string[];
 }
@@ -137,7 +143,7 @@ export type StreamEvent =
   | { type: "text"; delta: string }
   | { type: "reasoning"; delta: string }
   | { type: "tool_call"; id?: string; name?: string; argsDelta: string; index?: number }
-  | { type: "usage"; tokensIn?: number; tokensOut?: number }
+  | { type: "usage"; tokensIn?: number; tokensOut?: number; /** provider-measured generation time */ evalMs?: number }
   | { type: "done"; finishReason: string }
   | { type: "error"; message: string; status?: number };
 

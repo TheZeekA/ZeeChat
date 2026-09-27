@@ -1,5 +1,7 @@
 # ZeeChat
 
+**Your models. One conversation.**
+
 A native Windows desktop chat client that looks and feels like ChatGPT, but talks to **your** models: Ollama, llama.cpp, LM Studio, OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, Together, or any OpenAI-compatible server.
 
 - Streaming Markdown replies with syntax-highlighted code blocks, tables and math
@@ -12,7 +14,7 @@ A native Windows desktop chat client that looks and feels like ChatGPT, but talk
 
 ## Install
 
-Download `ZeeChat_<version>_x64-setup.exe` from the `src-tauri/target/release/bundle/nsis/` folder after building (see below), run it, and launch ZeeChat from the Start menu. Requires Windows 10/11 x64 with the WebView2 runtime (pre-installed on Windows 11).
+Download the latest `ZeeChat_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/TheZeekA/ZeeChat/releases), run it, and launch ZeeChat from the Start menu. Requires Windows 10/11 x64 with the WebView2 runtime (pre-installed on Windows 11).
 
 ## First run
 

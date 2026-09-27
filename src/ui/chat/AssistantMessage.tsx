@@ -1,11 +1,12 @@
 import { memo } from "react";
-import { Sparkles } from "lucide-react";
+import { BrandMark } from "../common/Brand";
 import type { Message } from "../../engine/types";
 import { useChat } from "../../stores/chat";
 import { cn } from "../../lib/cn";
 import { ErrorBanner } from "./ErrorBanner";
 import { Markdown } from "./Markdown";
 import { MessageActions } from "./MessageActions";
+import { MessageStats } from "./MessageStats";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolCallCard } from "./ToolCallCard";
 
@@ -26,7 +27,7 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
   return (
     <div className="group flex gap-4 py-3 fade-in" data-role="assistant">
       <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-main">
-        <Sparkles className="h-4 w-4 text-primary" />
+        <BrandMark size={18} title="ZeeChat" />
       </div>
       <div className="min-w-0 flex-1">
         {message.meta?.notices?.map((n, i) => (
@@ -56,6 +57,7 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
           </div>
         )}
         {message.meta?.error && <ErrorBanner message={message.meta.error} onRetry={regenerate} />}
+        {!streaming && <MessageStats meta={message.meta} />}
         {!streaming && (
           <MessageActions
             message={message}
