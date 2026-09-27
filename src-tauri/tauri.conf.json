@@ -42,6 +42,7 @@
     "windows": {
       "nsis": {
         "installMode": "perMachine",
+        "installerHooks": "installer/hooks.nsh",
         "displayLanguageSelector": false,
         "headerImage": "installer/header.bmp",
         "sidebarImage": "installer/sidebar.bmp",
