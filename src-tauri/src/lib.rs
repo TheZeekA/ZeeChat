@@ -1,5 +1,6 @@
 pub mod db;
 pub mod error;
+pub mod http;
 pub mod secrets;
 
 use tauri::Manager;
@@ -13,6 +14,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             let db = db::Db::open(&dir.join("zeechat.db"))?;
             app.manage(db);
+            app.manage(http::HttpState::new());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -34,6 +36,8 @@ pub fn run() {
             secrets::set_secret,
             secrets::get_secret,
             secrets::delete_secret,
+            http::stream_request,
+            http::cancel_request,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
