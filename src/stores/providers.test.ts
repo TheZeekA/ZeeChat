@@ -1,0 +1,111 @@
+import { vi } from "vitest";
+import type { ProviderConfig } from "../engine/types";
+
+vi.mock("../engine/ipc", async (orig) => ({
+  ...(await orig<typeof import("../engine/ipc")>()),
+  db: { listProviders: vi.fn(), upsertProvider: vi.fn(), deleteProvider: vi.fn() },
+  secrets: { set: vi.fn(), get: vi.fn(), delete: vi.fn() },
+}));
+vi.mock("../engine/providers", () => ({
+  getAdapter: vi.fn(),
+}));
+
+import { db, secrets } from "../engine/ipc";
+import { getAdapter } from "../engine/providers";
+import { useProviders } from "./providers";
+
+const p1: ProviderConfig = {
+  id: "p1",
+  kind: "openai",
+  name: "OpenAI",
+  baseUrl: "https://api.openai.com/v1",
+  hasApiKey: false,
+  enabled: true,
+  models: [],
+};
+
+beforeEach(() => {
+  vi.mocked(db.listProviders).mockReset().mockResolvedValue([]);
+  vi.mocked(db.upsertProvider).mockReset().mockResolvedValue(undefined);
+  vi.mocked(db.deleteProvider).mockReset().mockResolvedValue(undefined);
+  vi.mocked(secrets.set).mockReset().mockResolvedValue(undefined);
+  vi.mocked(secrets.get).mockReset().mockResolvedValue(null);
+  vi.mocked(secrets.delete).mockReset().mockResolvedValue(undefined);
+  vi.mocked(getAdapter).mockReset();
+  useProviders.setState({ providers: [], loaded: false });
+});
+
+test("save stores the key under provider:<id>, flags hasApiKey and upserts", async () => {
+  await useProviders.getState().save(p1, "sk-1");
+  expect(secrets.set).toHaveBeenCalledWith("provider:p1", "sk-1");
+  expect(db.upsertProvider).toHaveBeenCalledWith(expect.objectContaining({ id: "p1", hasApiKey: true }));
+  expect(useProviders.getState().providers[0].hasApiKey).toBe(true);
+});
+
+test("save with null key deletes the secret; undefined leaves it alone", async () => {
+  await useProviders.getState().save({ ...p1, hasApiKey: true }, null);
+  expect(secrets.delete).toHaveBeenCalledWith("provider:p1");
+  expect(useProviders.getState().providers[0].hasApiKey).toBe(false);
+  vi.mocked(secrets.set).mockClear();
+  vi.mocked(secrets.delete).mockClear();
+  await useProviders.getState().save({ ...p1, name: "Renamed", hasApiKey: true });
+  expect(secrets.set).not.toHaveBeenCalled();
+  expect(secrets.delete).not.toHaveBeenCalled();
+  expect(useProviders.getState().providers[0].name).toBe("Renamed");
+});
+
+test("remove deletes provider and its secret", async () => {
+  useProviders.setState({ providers: [p1] });
+  await useProviders.getState().remove("p1");
+  expect(db.deleteProvider).toHaveBeenCalledWith("p1");
+  expect(secrets.delete).toHaveBeenCalledWith("provider:p1");
+  expect(useProviders.getState().providers).toEqual([]);
+});
+
+test("refreshModels lists via the adapter, merges user overrides and persists", async () => {
+  useProviders.setState({ providers: [{ ...p1, hasApiKey: true, models: [{ id: "gpt-4o", vision: false, tools: true }] }] });
+  vi.mocked(secrets.get).mockResolvedValue("sk-1");
+  const listModels = vi.fn().mockResolvedValue([
+    { id: "gpt-4o", vision: true, tools: true },
+    { id: "gpt-4.1", vision: true, tools: true },
+  ]);
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn() });
+
+  const models = await useProviders.getState().refreshModels("p1");
+  expect(listModels).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }), "sk-1");
+  // user's override (vision:false) wins over the fresh listing
+  expect(models).toEqual([
+    { id: "gpt-4o", vision: false, tools: true },
+    { id: "gpt-4.1", vision: true, tools: true },
+  ]);
+  expect(db.upsertProvider).toHaveBeenCalledWith(expect.objectContaining({ models }));
+});
+
+test("testConnection reports success with the model count or a readable failure", async () => {
+  useProviders.setState({ providers: [p1] });
+  vi.mocked(getAdapter).mockReturnValue({
+    kind: "openai",
+    listModels: vi.fn().mockResolvedValue([{ id: "a" }, { id: "b" }]),
+    chat: vi.fn(),
+  });
+  expect(await useProviders.getState().testConnection(p1)).toEqual({ ok: true, message: "Connected. 2 models available." });
+
+  vi.mocked(getAdapter).mockReturnValue({
+    kind: "openai",
+    listModels: vi.fn().mockRejectedValue(Object.assign(new Error("Incorrect API key"), { kind: "auth" })),
+    chat: vi.fn(),
+  });
+  expect(await useProviders.getState().testConnection(p1)).toEqual({ ok: false, message: "Incorrect API key" });
+});
+
+test("modelOptions flattens enabled providers only", () => {
+  useProviders.setState({
+    providers: [
+      { ...p1, models: [{ id: "gpt-4o" }] },
+      { ...p1, id: "p2", name: "Off", enabled: false, models: [{ id: "x" }] },
+    ],
+  });
+  expect(useProviders.getState().modelOptions()).toEqual([
+    { providerId: "p1", providerName: "OpenAI", kind: "openai", model: { id: "gpt-4o" } },
+  ]);
+});
