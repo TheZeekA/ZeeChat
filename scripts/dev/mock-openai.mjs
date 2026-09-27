@@ -1,0 +1,82 @@
+// Minimal OpenAI-compatible mock for end-to-end smoke tests. Port 8089.
+// - GET /v1/models → two models
+// - POST /v1/chat/completions (stream) → streams a canned reply; if the last user message
+//   mentions "search" and tools are offered, first returns a web_search tool call,
+//   then (on the follow-up with a tool result) streams a summary. Mentioning "think"
+//   adds reasoning_content deltas; mentioning "code" streams a python fence + table.
+import http from "node:http";
+
+const sse = (res, obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+http
+  .createServer(async (req, res) => {
+    if (req.method === "GET" && req.url.startsWith("/v1/models")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "mock-gpt-vision" }, { id: "mock-embedding-3" }] }));
+      return;
+    }
+    if (req.method === "POST" && req.url.startsWith("/v1/chat/completions")) {
+      let body = "";
+      for await (const c of req) body += c;
+      const json = JSON.parse(body);
+      const msgs = json.messages ?? [];
+      const last = msgs[msgs.length - 1];
+      const lastUser = [...msgs].reverse().find((m) => m.role === "user");
+      const text = typeof lastUser?.content === "string" ? lastUser.content : (lastUser?.content ?? []).map((p) => p.text ?? "").join(" ");
+      const hasImage = Array.isArray(lastUser?.content) && lastUser.content.some((p) => p.type === "image_url");
+      const hasTools = Array.isArray(json.tools) && json.tools.length > 0;
+      const auth = req.headers.authorization ?? "";
+      console.log(new Date().toISOString(), "chat", "last=" + last?.role, "tools=" + hasTools, "n=" + msgs.length, "max_tokens=" + json.max_tokens);
+      if (auth === "Bearer bad") {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "Incorrect API key provided: bad" } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      const say = async (s, chunk = 6) => {
+        for (let i = 0; i < s.length; i += chunk) {
+          sse(res, { choices: [{ index: 0, delta: { content: s.slice(i, i + chunk) } }] });
+          await sleep(15);
+        }
+      };
+      if (json.stream === false || !json.stream) {
+        // non-streaming (unused by app) — still respond in SSE-less JSON
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }));
+        return;
+      }
+      if (/title/i.test(text) && json.max_tokens && json.max_tokens <= 64) {
+        await say("Mock Chat Title");
+      } else if (last?.role === "tool") {
+        await say("Based on the search results, here is a summary: **the tool loop works**. Sources: " + (last.content ?? "").slice(0, 80));
+      } else if (hasTools && /search/i.test(text)) {
+        sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_mock1", type: "function", function: { name: "web_search", arguments: "" } }] } }] });
+        sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"query":"' } }] } }] });
+        sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: 'rust programming language","max_results":3}' } }] } }] });
+        sse(res, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      } else {
+        if (/think/i.test(text)) {
+          for (const d of ["Let me ", "reason about ", "this carefully."]) {
+            sse(res, { choices: [{ index: 0, delta: { reasoning_content: d } }] });
+            await sleep(60);
+          }
+        }
+        if (hasImage) await say("I can see the attached image (" + lastUser.content.filter((p) => p.type === "image_url").length + " image part received). ");
+        if (/code/i.test(text)) {
+          await say("Here is an example:\n\n```python\ndef greet(name: str) -> str:\n    return f\"Hello, {name}!\"\n\nprint(greet(\"ZeeChat\"))\n```\n\n| Feature | Status |\n|---|---|\n| Streaming | ✅ |\n| Tables | ✅ |\n\nAnd inline math: $E = mc^2$.");
+        } else {
+          await say("Hello from the **mock server**! You said: _" + text.slice(0, 60) + "_.\n\n- streaming works\n- markdown works");
+        }
+      }
+      sse(res, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 42, completion_tokens: 17 } });
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  })
+  .listen(8089, "127.0.0.1", () => console.log("mock openai on http://127.0.0.1:8089/v1"));

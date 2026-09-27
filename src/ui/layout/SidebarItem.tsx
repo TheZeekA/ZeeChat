@@ -10,7 +10,7 @@ import { MenuItem, Popover } from "../common/Popover";
 export interface SidebarItemProps {
   conversation: Conversation;
   active: boolean;
-  onExport?(conversation: Conversation): void;
+  onExport?(conversation: Conversation, format: "md" | "json"): void;
 }
 
 export function SidebarItem({ conversation: c, active, onExport }: SidebarItemProps) {
@@ -99,9 +99,14 @@ export function SidebarItem({ conversation: c, active, onExport }: SidebarItemPr
           {c.pinned ? "Unpin" : "Pin"}
         </MenuItem>
         {onExport && (
-          <MenuItem icon={<Download />} onSelect={() => { setMenuOpen(false); onExport(c); }}>
-            Export
-          </MenuItem>
+          <>
+            <MenuItem icon={<Download />} onSelect={() => { setMenuOpen(false); onExport(c, "md"); }}>
+              Export as Markdown
+            </MenuItem>
+            <MenuItem icon={<Download />} onSelect={() => { setMenuOpen(false); onExport(c, "json"); }}>
+              Export as JSON
+            </MenuItem>
+          </>
         )}
         <MenuItem icon={c.archived ? <ArchiveRestore /> : <Archive />} onSelect={() => { setMenuOpen(false); void store.archive(c.id, !c.archived); }}>
           {c.archived ? "Unarchive" : "Archive"}
