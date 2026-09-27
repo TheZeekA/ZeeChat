@@ -1,5 +1,6 @@
 pub mod db;
 pub mod error;
+pub mod files;
 pub mod http;
 pub mod secrets;
 
@@ -38,6 +39,8 @@ pub fn run() {
             secrets::delete_secret,
             http::stream_request,
             http::cancel_request,
+            files::extract_file,
+            files::extract_bytes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,0 +1,264 @@
+//! Attachment extraction: images become base64 parts, documents become text.
+
+use crate::error::{AppError, AppResult};
+use serde::Serialize;
+
+pub const MAX_TEXT_CHARS: usize = 200_000;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Extracted {
+    Image { mime: String, data: String, name: String, size: u64 },
+    File { name: String, mime: String, text: String, size: u64 },
+}
+
+/// Extracts an attachment from a path on disk.
+pub fn extract(path: &str) -> AppResult<Extracted> {
+    let bytes = std::fs::read(path)?;
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    extract_from_bytes(&name, &bytes, None)
+}
+
+/// Extracts an attachment from in-memory bytes (pasted images, drag-drop payloads).
+/// `mime_hint` is only used when sniffing fails.
+pub fn extract_from_bytes(name: &str, bytes: &[u8], mime_hint: Option<&str>) -> AppResult<Extracted> {
+    use base64::Engine;
+    let size = bytes.len() as u64;
+    let sniffed = infer::get(bytes).map(|t| t.mime_type().to_string());
+    let kind = sniffed.or_else(|| mime_hint.map(|m| m.to_string())).unwrap_or_default();
+
+    if matches!(kind.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+        return Ok(Extracted::Image {
+            mime: kind,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            name: name.to_string(),
+            size,
+        });
+    }
+
+    if kind == "application/pdf" {
+        let text = pdf_extract::extract_text_from_mem(bytes)
+            .map_err(|e| AppError::parse(format!("Could not read PDF: {e}")))?;
+        return Ok(Extracted::File { name: name.to_string(), mime: kind, text: truncate(clean_text(&text)), size });
+    }
+
+    if kind == "application/zip" || kind == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" {
+        if let Some(text) = docx_text(bytes)? {
+            return Ok(Extracted::File {
+                name: name.to_string(),
+                mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document".into(),
+                text: truncate(text),
+                size,
+            });
+        }
+    }
+
+    match std::str::from_utf8(bytes) {
+        Ok(text) if looks_like_text(text) => Ok(Extracted::File {
+            name: name.to_string(),
+            mime: mime_for_name(name),
+            text: truncate(text.to_string()),
+            size,
+        }),
+        _ => Err(AppError::io(format!("Unsupported binary file: {name}"))),
+    }
+}
+
+fn looks_like_text(text: &str) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let control = text
+        .chars()
+        .filter(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        .count();
+    control * 100 < text.chars().count().max(1)
+}
+
+fn truncate(text: String) -> String {
+    if text.chars().count() <= MAX_TEXT_CHARS {
+        return text;
+    }
+    let mut out: String = text.chars().take(MAX_TEXT_CHARS).collect();
+    out.push_str("\n[truncated]");
+    out
+}
+
+fn clean_text(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end()).collect();
+    let mut out = lines.join("\n");
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out.trim().to_string()
+}
+
+fn docx_text(bytes: &[u8]) -> AppResult<Option<String>> {
+    use std::io::Read;
+    let mut archive = match zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+        Ok(a) => a,
+        Err(_) => return Ok(None),
+    };
+    let mut xml = String::new();
+    match archive.by_name("word/document.xml") {
+        Ok(mut f) => {
+            f.read_to_string(&mut xml).map_err(|e| AppError::parse(e.to_string()))?;
+        }
+        Err(_) => return Ok(None),
+    }
+    let with_breaks = xml
+        .replace("</w:p>", "\n")
+        .replace("<w:tab/>", "\t")
+        .replace("<w:br/>", "\n");
+    let stripped = strip_tags(&with_breaks);
+    let unescaped = stripped
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    Ok(Some(clean_text(&unescaped)))
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn mime_for_name(name: &str) -> String {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "md" | "markdown" => "text/markdown".into(),
+        "json" => "application/json".into(),
+        "csv" => "text/csv".into(),
+        "html" | "htm" => "text/html".into(),
+        "xml" => "application/xml".into(),
+        "yaml" | "yml" => "application/yaml".into(),
+        "txt" | "" | "log" => "text/plain".into(),
+        other => format!("text/x-{other}"),
+    }
+}
+
+#[tauri::command]
+pub fn extract_file(path: String) -> AppResult<Extracted> {
+    extract(&path)
+}
+
+#[tauri::command]
+pub fn extract_bytes(name: String, mime: String, data: String) -> AppResult<Extracted> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|e| AppError::parse(format!("bad base64: {e}")))?;
+    let hint = if mime.is_empty() { None } else { Some(mime.as_str()) };
+    extract_from_bytes(&name, &bytes, hint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fx(n: &str) -> String {
+        format!("{}/tests/fixtures/{n}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    #[test]
+    fn txt_is_inlined() {
+        match extract(&fx("sample.txt")).unwrap() {
+            Extracted::File { text, mime, name, .. } => {
+                assert_eq!(text.trim(), "hello fixture");
+                assert_eq!(mime, "text/plain");
+                assert_eq!(name, "sample.txt");
+            }
+            _ => panic!("expected file"),
+        }
+    }
+
+    #[test]
+    fn pdf_text_is_extracted() {
+        match extract(&fx("sample.pdf")).unwrap() {
+            Extracted::File { text, mime, .. } => {
+                assert!(text.contains("PDF fixture text"), "got: {text}");
+                assert_eq!(mime, "application/pdf");
+            }
+            _ => panic!("expected file"),
+        }
+    }
+
+    #[test]
+    fn docx_text_is_extracted() {
+        match extract(&fx("sample.docx")).unwrap() {
+            Extracted::File { text, .. } => {
+                assert!(text.contains("DOCX fixture text"), "got: {text}");
+                assert!(text.contains("Second & line"), "got: {text}");
+            }
+            _ => panic!("expected file"),
+        }
+    }
+
+    #[test]
+    fn png_becomes_image_part() {
+        let png: [u8; 33] = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+            0, 0, 0, 0x90, 0x77, 0x53, 0xDE,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.png");
+        std::fs::write(&p, png).unwrap();
+        match extract(p.to_str().unwrap()).unwrap() {
+            Extracted::Image { mime, data, name, size } => {
+                assert_eq!(mime, "image/png");
+                assert!(data.starts_with("iVBOR"));
+                assert_eq!(name, "a.png");
+                assert_eq!(size, 33);
+            }
+            _ => panic!("expected image"),
+        }
+    }
+
+    #[test]
+    fn binary_blob_is_rejected() {
+        assert!(matches!(extract(&fx("blob.bin")), Err(AppError::Io { .. })));
+    }
+
+    #[test]
+    fn long_text_is_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.md");
+        std::fs::write(&p, "x".repeat(MAX_TEXT_CHARS + 10)).unwrap();
+        match extract(p.to_str().unwrap()).unwrap() {
+            Extracted::File { text, mime, .. } => {
+                assert!(text.ends_with("[truncated]"));
+                assert!(text.len() < MAX_TEXT_CHARS + 20);
+                assert_eq!(mime, "text/markdown");
+            }
+            _ => panic!("expected file"),
+        }
+    }
+
+    #[test]
+    fn bytes_variant_sniffs_pasted_image() {
+        use base64::Engine;
+        let jpeg_head = [0xFFu8, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg_head);
+        match extract_from_bytes("paste.jpg", &jpeg_head, Some("image/jpeg")).unwrap() {
+            Extracted::Image { mime, data, .. } => {
+                assert_eq!(mime, "image/jpeg");
+                assert_eq!(data, b64);
+            }
+            _ => panic!("expected image"),
+        }
+    }
+}
