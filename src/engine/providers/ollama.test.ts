@@ -1,0 +1,153 @@
+import { buildOllamaBody, parseOllamaStream, ollamaAdapter } from "./ollama";
+import type { ChatRequest, ProviderConfig } from "../types";
+import { bodyOf, collect, fakeHttp, fixture } from "../../test/helpers";
+import { __transport, type HttpEvent } from "../http";
+
+const cfg: ProviderConfig = {
+  id: "p1",
+  kind: "ollama",
+  name: "Ollama",
+  baseUrl: "http://localhost:11434",
+  hasApiKey: false,
+  enabled: true,
+  models: [],
+};
+
+const mixedReq: ChatRequest = {
+  model: "llama3",
+  stream: true,
+  system: "be brief",
+  temperature: 0.2,
+  maxTokens: 50,
+  reasoning: true,
+  tools: [{ name: "now", description: "time", parameters: { type: "object", properties: {} } }],
+  messages: [
+    {
+      id: "u",
+      conversationId: "c",
+      role: "user",
+      createdAt: 1,
+      parts: [
+        { type: "text", text: "what" },
+        { type: "image", mime: "image/png", data: "AAA" },
+      ],
+    },
+    {
+      id: "a",
+      conversationId: "c",
+      role: "assistant",
+      createdAt: 2,
+      parts: [{ type: "tool_call", id: "t1", name: "now", args: {}, status: "done" }],
+    },
+    {
+      id: "t",
+      conversationId: "c",
+      role: "tool",
+      createdAt: 3,
+      parts: [{ type: "tool_result", toolCallId: "t1", name: "now", content: "noon" }],
+    },
+  ],
+};
+
+test("builds native ollama body with images, tools, options and think", () => {
+  expect(buildOllamaBody(mixedReq)).toEqual({
+    model: "llama3",
+    stream: true,
+    messages: [
+      { role: "system", content: "be brief" },
+      { role: "user", content: "what", images: ["AAA"] },
+      { role: "assistant", content: "", tool_calls: [{ function: { name: "now", arguments: {} } }] },
+      { role: "tool", content: "noon", tool_name: "now" },
+    ],
+    tools: [
+      {
+        type: "function",
+        function: { name: "now", description: "time", parameters: { type: "object", properties: {} } },
+      },
+    ],
+    options: { temperature: 0.2, num_predict: 50 },
+    think: true,
+  });
+});
+
+test("omits think, tools and options when not requested", () => {
+  const body = buildOllamaBody({
+    model: "m",
+    stream: true,
+    messages: [{ id: "u", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] }],
+  });
+  expect(body).toEqual({ model: "m", stream: true, messages: [{ role: "user", content: "hi" }] });
+});
+
+test("parses text stream with usage and done", async () => {
+  const evs = await collect(parseOllamaStream(bodyOf(fixture("ollama-stream.txt"))));
+  expect(evs).toEqual([
+    { type: "text", delta: "Hel" },
+    { type: "text", delta: "lo" },
+    { type: "usage", tokensIn: 5, tokensOut: 2 },
+    { type: "done", finishReason: "stop" },
+  ]);
+});
+
+test("parses tool calls as complete argument objects", async () => {
+  const evs = await collect(parseOllamaStream(bodyOf(fixture("ollama-tools-stream.txt"))));
+  expect(evs).toEqual([
+    { type: "tool_call", index: 0, id: "ollama_0", name: "web_search", argsDelta: '{"query":"rust"}' },
+    { type: "done", finishReason: "tool_calls" },
+  ]);
+});
+
+test("thinking field and <think> tags map to reasoning", async () => {
+  const s =
+    '{"message":{"role":"assistant","content":"","thinking":"hmm"},"done":false}\n' +
+    '{"message":{"role":"assistant","content":"<think>x</think>y"},"done":false}\n' +
+    '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}\n';
+  const evs = await collect(parseOllamaStream(bodyOf(s)));
+  expect(evs).toEqual([
+    { type: "reasoning", delta: "hmm" },
+    { type: "reasoning", delta: "x" },
+    { type: "text", delta: "y" },
+    { type: "done", finishReason: "stop" },
+  ]);
+});
+
+test("error line inside the stream becomes an error event", async () => {
+  const evs = await collect(parseOllamaStream(bodyOf('{"error":"model requires more system memory"}\n')));
+  expect(evs[0]).toEqual({ type: "error", message: "model requires more system memory" });
+});
+
+test("chat posts to /api/chat and 404 becomes a readable error", async () => {
+  const calls = fakeHttp(404, '{"error":"model \'x\' not found, try pulling it first"}');
+  const evs = await collect(ollamaAdapter.chat(cfg, undefined, mixedReq, new AbortController().signal));
+  expect((calls[0].args.req as { url: string }).url).toBe("http://localhost:11434/api/chat");
+  expect(evs).toEqual([{ type: "error", status: 404, message: "model 'x' not found, try pulling it first" }]);
+});
+
+test("listModels reads /api/tags and capabilities from /api/show", async () => {
+  __transport.createChannel = () => ({ onmessage: () => {} });
+  __transport.invoke = async (cmd, args) => {
+    if (cmd !== "stream_request") return undefined;
+    const req = args.req as { url: string; body?: string };
+    const ch = args.onEvent as { onmessage: (e: HttpEvent) => void };
+    let body = "";
+    if (req.url.endsWith("/api/tags")) {
+      body = '{"models":[{"name":"llava:latest"},{"name":"qwen3:8b"}]}';
+    } else if (req.url.endsWith("/api/show")) {
+      const model = JSON.parse(req.body ?? "{}").model as string;
+      body =
+        model === "llava:latest"
+          ? '{"capabilities":["completion","vision"],"model_info":{"general.architecture":"llama","llama.context_length":4096}}'
+          : '{"capabilities":["completion","tools","thinking"],"model_info":{"general.architecture":"qwen3","qwen3.context_length":40960}}';
+    }
+    await Promise.resolve();
+    ch.onmessage({ type: "status", code: 200, headers: {} });
+    ch.onmessage({ type: "chunk", data: [...new TextEncoder().encode(body)] });
+    ch.onmessage({ type: "done" });
+    return undefined;
+  };
+  const models = await ollamaAdapter.listModels(cfg);
+  expect(models).toEqual([
+    { id: "llava:latest", vision: true, tools: false, contextLength: 4096 },
+    { id: "qwen3:8b", vision: false, tools: true, contextLength: 40960 },
+  ]);
+});

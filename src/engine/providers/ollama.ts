@@ -1,0 +1,193 @@
+// Ollama native API adapter (/api/chat NDJSON streaming, /api/tags + /api/show for models).
+
+import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, StreamEvent } from "../types";
+import { createNdjsonParser } from "../ndjson";
+import { createThinkSplitter } from "../think";
+import { fetchJson, imagesOf, joinUrl, openStream, textOf, toolCallsOf, toolResultsOf } from "./common";
+
+export function buildOllamaBody(req: ChatRequest): Record<string, unknown> {
+  const messages: Array<Record<string, unknown>> = [];
+  if (req.system) messages.push({ role: "system", content: req.system });
+
+  for (const m of req.messages) {
+    if (m.role === "system") {
+      messages.push({ role: "system", content: textOf(m) });
+    } else if (m.role === "user") {
+      const msg: Record<string, unknown> = { role: "user", content: textOf(m) };
+      const images = imagesOf(m);
+      if (images.length) msg.images = images.map((i) => i.data);
+      messages.push(msg);
+    } else if (m.role === "assistant") {
+      const msg: Record<string, unknown> = { role: "assistant", content: textOf(m) };
+      const calls = toolCallsOf(m);
+      if (calls.length) {
+        msg.tool_calls = calls.map((c) => ({ function: { name: c.name, arguments: c.args ?? {} } }));
+      }
+      if (msg.content || calls.length) messages.push(msg);
+    } else if (m.role === "tool") {
+      for (const r of toolResultsOf(m)) {
+        messages.push({ role: "tool", content: r.content, tool_name: r.name });
+      }
+    }
+  }
+
+  const body: Record<string, unknown> = { model: req.model, stream: true, messages };
+  if (req.tools?.length) {
+    body.tools = req.tools.map((t) => ({
+      type: "function",
+      function: { name: t.name, description: t.description, parameters: t.parameters },
+    }));
+  }
+  const options: Record<string, unknown> = {};
+  if (req.temperature !== undefined) options.temperature = req.temperature;
+  if (req.maxTokens !== undefined) options.num_predict = req.maxTokens;
+  if (Object.keys(options).length) body.options = options;
+  if (req.reasoning) body.think = true;
+  return body;
+}
+
+interface OllamaChunk {
+  message?: {
+    content?: string;
+    thinking?: string;
+    tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }>;
+  };
+  done?: boolean;
+  done_reason?: string;
+  prompt_eval_count?: number;
+  eval_count?: number;
+  error?: string;
+}
+
+export async function* parseOllamaStream(body: AsyncIterable<Uint8Array>): AsyncIterable<StreamEvent> {
+  const ndjson = createNdjsonParser();
+  const think = createThinkSplitter();
+  let toolIndex = 0;
+  let sawToolCall = false;
+  let usage: StreamEvent | undefined;
+  let finish: string | undefined;
+  let stop = false;
+
+  const handle = function* (raw: unknown): Generator<StreamEvent> {
+    const chunk = raw as OllamaChunk;
+    if (chunk.error) {
+      yield { type: "error", message: chunk.error };
+      stop = true;
+      return;
+    }
+    const m = chunk.message;
+    if (m?.thinking) yield { type: "reasoning", delta: m.thinking };
+    if (m?.content) {
+      for (const seg of think.push(m.content)) {
+        yield { type: seg.kind === "reasoning" ? "reasoning" : "text", delta: seg.text };
+      }
+    }
+    for (const tc of m?.tool_calls ?? []) {
+      sawToolCall = true;
+      const args = tc.function?.arguments;
+      yield {
+        type: "tool_call",
+        index: toolIndex,
+        id: `ollama_${toolIndex}`,
+        name: tc.function?.name ?? "",
+        argsDelta: typeof args === "string" ? args : JSON.stringify(args ?? {}),
+      };
+      toolIndex++;
+    }
+    if (chunk.done) {
+      finish = chunk.done_reason;
+      if (chunk.prompt_eval_count !== undefined || chunk.eval_count !== undefined) {
+        usage = { type: "usage", tokensIn: chunk.prompt_eval_count, tokensOut: chunk.eval_count };
+      }
+    }
+  };
+
+  for await (const bytes of body) {
+    for (const obj of ndjson.push(bytes)) {
+      yield* handle(obj);
+      if (stop) return;
+    }
+  }
+  for (const obj of ndjson.flush()) {
+    yield* handle(obj);
+    if (stop) return;
+  }
+  for (const seg of think.flush()) {
+    yield { type: seg.kind === "reasoning" ? "reasoning" : "text", delta: seg.text };
+  }
+  if (usage) yield usage;
+  yield { type: "done", finishReason: sawToolCall ? "tool_calls" : (finish ?? "stop") };
+}
+
+function headersFor(cfg: ProviderConfig, apiKey?: string): Record<string, string> {
+  const h: Record<string, string> = { "Content-Type": "application/json", ...(cfg.headers ?? {}) };
+  if (apiKey) h.Authorization = `Bearer ${apiKey}`;
+  return h;
+}
+
+interface ShowResponse {
+  capabilities?: string[];
+  model_info?: Record<string, unknown>;
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+export const ollamaAdapter: ProviderAdapter = {
+  kind: "ollama",
+
+  async listModels(cfg, apiKey) {
+    const tags = await fetchJson<{ models?: Array<{ name: string }> }>({
+      url: joinUrl(cfg.baseUrl, "/api/tags"),
+      method: "GET",
+      headers: headersFor(cfg, apiKey),
+      timeoutMs: 15000,
+    });
+    const names = (tags.models ?? []).map((m) => m.name).sort();
+    return mapLimit(names, 4, async (id): Promise<ModelInfo> => {
+      try {
+        const show = await fetchJson<ShowResponse>({
+          url: joinUrl(cfg.baseUrl, "/api/show"),
+          method: "POST",
+          headers: headersFor(cfg, apiKey),
+          body: JSON.stringify({ model: id }),
+          timeoutMs: 15000,
+        });
+        const caps = show.capabilities ?? [];
+        const info = show.model_info ?? {};
+        const arch = info["general.architecture"];
+        const ctx = typeof arch === "string" ? info[`${arch}.context_length`] : undefined;
+        const model: ModelInfo = { id, vision: caps.includes("vision"), tools: caps.includes("tools") };
+        if (typeof ctx === "number") model.contextLength = ctx;
+        return model;
+      } catch {
+        return { id };
+      }
+    });
+  },
+
+  async *chat(cfg, apiKey, req, signal) {
+    const opened = await openStream({
+      url: joinUrl(cfg.baseUrl, "/api/chat"),
+      method: "POST",
+      headers: headersFor(cfg, apiKey),
+      body: JSON.stringify(buildOllamaBody(req)),
+      signal,
+    });
+    if (!opened.ok) {
+      yield opened.event;
+      return;
+    }
+    yield* parseOllamaStream(opened.res.body);
+  },
+};
