@@ -1,0 +1,37 @@
+import type { Settings } from "./types";
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: "system",
+  customInstructions: "",
+  sendWithEnter: true,
+  tools: {
+    webSearch: { enabled: true, engine: "ddg", searxngUrl: "" },
+    fetchUrl: { enabled: true },
+    datetime: { enabled: true },
+    calculator: { enabled: true },
+  },
+  generation: {
+    streamReasoning: true,
+  },
+};
+
+type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
+export type SettingsPatch = DeepPartial<Settings>;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** Deep-merges `patch` over `base`, ignoring undefined patch values. */
+export function mergeSettings<T>(base: T, patch: unknown): T {
+  if (!isPlainObject(patch) || !isPlainObject(base)) return (patch === undefined ? base : (patch as T));
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    out[k] = isPlainObject(v) && isPlainObject(out[k]) ? mergeSettings(out[k], v) : v;
+  }
+  return out as T;
+}
+
+/** Fills any missing fields of a stored settings blob with defaults. */
+export const normalizeSettings = (stored: unknown): Settings => mergeSettings(DEFAULT_SETTINGS, stored);
