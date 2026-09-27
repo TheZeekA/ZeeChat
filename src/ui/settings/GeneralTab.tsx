@@ -1,0 +1,115 @@
+import { useEffect, useState } from "react";
+import { useProviders } from "../../stores/providers";
+import { useSettings } from "../../stores/settings";
+import { Switch } from "../common/Switch";
+import { Input, Row, Section, Select } from "./Field";
+
+export function GeneralTab() {
+  const settings = useSettings((s) => s.settings);
+  const update = useSettings((s) => s.update);
+  const providers = useProviders((s) => s.providers);
+  const [instructions, setInstructions] = useState(settings.customInstructions);
+  useEffect(() => setInstructions(settings.customInstructions), [settings.customInstructions]);
+
+  const defaultValue = settings.defaultProviderId && settings.defaultModelId ? `${settings.defaultProviderId}::${settings.defaultModelId}` : "";
+
+  return (
+    <div>
+      <Section>
+        <Row label="Theme" htmlFor="theme">
+          <Select id="theme" value={settings.theme} onChange={(e) => void update({ theme: e.target.value as typeof settings.theme })}>
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </Select>
+        </Row>
+        <Row label="Default model" hint="Used for new chats." htmlFor="default-model">
+          <Select
+            id="default-model"
+            value={defaultValue}
+            onChange={(e) => {
+              const [providerId, modelId] = e.target.value.split("::");
+              void update({ defaultProviderId: providerId || undefined, defaultModelId: modelId || undefined });
+            }}
+          >
+            <option value="">First available</option>
+            {providers
+              .filter((p) => p.enabled)
+              .map((p) => (
+                <optgroup key={p.id} label={p.name}>
+                  {p.models.map((m) => (
+                    <option key={m.id} value={`${p.id}::${m.id}`}>
+                      {m.label ?? m.id}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+          </Select>
+        </Row>
+        <Row label="Send with Enter" hint="Off: Enter inserts a newline and Ctrl+Enter sends." htmlFor="send-enter">
+          <Switch id="send-enter" label="Send with Enter" checked={settings.sendWithEnter} onChange={(v) => void update({ sendWithEnter: v })} />
+        </Row>
+      </Section>
+
+      <Section title="Custom instructions">
+        <label htmlFor="custom-instructions" className="sr-only">
+          Custom instructions
+        </label>
+        <textarea
+          id="custom-instructions"
+          value={instructions}
+          onChange={(e) => setInstructions(e.target.value)}
+          onBlur={() => {
+            if (instructions !== settings.customInstructions) void update({ customInstructions: instructions });
+          }}
+          rows={5}
+          placeholder="What would you like the model to know about you, and how should it respond? Sent as the system prompt in every chat."
+          className="selectable w-full resize-y rounded-lg border border-line-strong bg-main px-3 py-2 text-sm text-primary outline-none focus:ring-2 focus:ring-line-strong placeholder:text-tertiary"
+        />
+      </Section>
+
+      <Section title="Generation">
+        <Row label="Temperature" hint={settings.generation.temperature === undefined ? "Provider default" : settings.generation.temperature.toFixed(1)} htmlFor="temperature">
+          <div className="flex items-center gap-2">
+            <input
+              id="temperature"
+              type="range"
+              min={0}
+              max={2}
+              step={0.1}
+              value={settings.generation.temperature ?? 1}
+              onChange={(e) => void update({ generation: { temperature: Number(e.target.value) } })}
+              className="w-40 accent-emerald-600"
+            />
+            <button
+              type="button"
+              className="text-xs text-secondary underline"
+              onClick={() => void update({ generation: { temperature: undefined } })}
+              disabled={settings.generation.temperature === undefined}
+            >
+              reset
+            </button>
+          </div>
+        </Row>
+        <Row label="Max output tokens" hint="Leave empty for the provider default." htmlFor="max-tokens">
+          <Input
+            id="max-tokens"
+            type="number"
+            min={1}
+            className="w-32"
+            value={settings.generation.maxTokens ?? ""}
+            onChange={(e) => void update({ generation: { maxTokens: e.target.value ? Number(e.target.value) : undefined } })}
+          />
+        </Row>
+        <Row label="Show reasoning" hint="Ask reasoning models to stream their thinking and show it in a collapsible block." htmlFor="stream-reasoning">
+          <Switch
+            id="stream-reasoning"
+            label="Show reasoning"
+            checked={settings.generation.streamReasoning}
+            onChange={(v) => void update({ generation: { streamReasoning: v } })}
+          />
+        </Row>
+      </Section>
+    </div>
+  );
+}

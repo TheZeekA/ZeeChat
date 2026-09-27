@@ -29,7 +29,7 @@ export function Modal({ open, onClose, title, children, className, bare }: Modal
 
   if (!open) return null;
   return createPortal(
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-backdrop p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         role="dialog"
         aria-modal="true"

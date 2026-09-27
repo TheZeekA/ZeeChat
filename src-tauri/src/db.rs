@@ -197,6 +197,16 @@ impl Db {
         })
     }
 
+    /// Removes every conversation, message and search index row. Providers and settings stay.
+    pub fn delete_all_conversations(&self) -> AppResult<()> {
+        self.with(|c| {
+            c.execute_batch(
+                "DELETE FROM messages_fts; DELETE FROM conversations_fts; DELETE FROM messages; DELETE FROM conversations;",
+            )?;
+            Ok(())
+        })
+    }
+
     // ---- messages ------------------------------------------------------
 
     pub fn list_messages(&self, conversation_id: &str) -> AppResult<Vec<Message>> {
@@ -487,6 +497,10 @@ pub fn delete_messages_from(db: State<'_, Db>, conversation_id: String, message_
     db.delete_messages_from(&conversation_id, &message_id)
 }
 #[tauri::command]
+pub fn delete_all_conversations(db: State<'_, Db>) -> AppResult<()> {
+    db.delete_all_conversations()
+}
+#[tauri::command]
 pub fn search_conversations(db: State<'_, Db>, q: String) -> AppResult<Vec<SearchHit>> {
     db.search_conversations(&q)
 }
@@ -619,6 +633,18 @@ mod tests {
         assert!(db.list_messages("c1").unwrap().is_empty());
         assert!(db.get_conversation("c1").is_err());
         assert!(db.search_conversations("hi").unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_all_conversations_keeps_providers_and_settings() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_conversation(conv("c1")).unwrap();
+        db.append_message(msg("m0", "c1", "hello", 1)).unwrap();
+        db.set_settings(serde_json::json!({"theme":"dark"})).unwrap();
+        db.delete_all_conversations().unwrap();
+        assert!(db.list_conversations(true).unwrap().is_empty());
+        assert!(db.search_conversations("hello").unwrap().is_empty());
+        assert_eq!(db.get_settings().unwrap()["theme"], "dark");
     }
 
     #[test]

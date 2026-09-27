@@ -42,6 +42,7 @@ export const db = {
   createConversation: (conversation: Conversation) => call<void>("create_conversation", { conversation }),
   updateConversation: (conversation: Conversation) => call<void>("update_conversation", { conversation }),
   deleteConversation: (id: string) => call<void>("delete_conversation", { id }),
+  deleteAllConversations: () => call<void>("delete_all_conversations"),
   listMessages: (conversationId: string) => call<Message[]>("list_messages", { conversationId }),
   appendMessage: (message: Message) => call<void>("append_message", { message }),
   updateMessage: (message: Message) => call<void>("update_message", { message }),
@@ -91,4 +92,9 @@ export interface ReadablePage {
 
 export const fetch = {
   readable: (url: string) => call<ReadablePage>("fetch_readable", { url }),
+};
+
+export const fs = {
+  writeTextFile: (path: string, contents: string) => call<void>("write_text_file", { path, contents }),
+  appDataDir: () => call<string>("app_data_dir"),
 };

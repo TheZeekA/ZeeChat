@@ -1,0 +1,55 @@
+import { vi } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+
+vi.mock("../../engine/ipc", async (orig) => ({
+  ...(await orig<typeof import("../../engine/ipc")>()),
+  db: { setSettings: vi.fn().mockResolvedValue(undefined) },
+}));
+
+import { GeneralTab } from "./GeneralTab";
+import { useSettings } from "../../stores/settings";
+import { useProviders } from "../../stores/providers";
+import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
+import { db } from "../../engine/ipc";
+
+beforeEach(() => {
+  useSettings.setState({ settings: structuredClone(DEFAULT_SETTINGS), loaded: true });
+  useProviders.setState({
+    providers: [{ id: "p1", kind: "ollama", name: "Ollama", baseUrl: "http://localhost:11434", hasApiKey: false, enabled: true, models: [{ id: "llama3" }] }],
+    loaded: true,
+  });
+  vi.mocked(db.setSettings).mockClear();
+});
+
+test("theme select updates settings", async () => {
+  render(<GeneralTab />);
+  fireEvent.change(screen.getByLabelText(/theme/i), { target: { value: "dark" } });
+  await waitFor(() => expect(useSettings.getState().settings.theme).toBe("dark"));
+  expect(db.setSettings).toHaveBeenCalled();
+});
+
+test("custom instructions persist on blur and send-key toggle persists immediately", async () => {
+  render(<GeneralTab />);
+  const ta = screen.getByLabelText(/custom instructions/i);
+  fireEvent.change(ta, { target: { value: "Be brief." } });
+  expect(useSettings.getState().settings.customInstructions).toBe("");
+  fireEvent.blur(ta);
+  await waitFor(() => expect(useSettings.getState().settings.customInstructions).toBe("Be brief."));
+
+  fireEvent.click(screen.getByRole("switch", { name: /send with enter/i }));
+  await waitFor(() => expect(useSettings.getState().settings.sendWithEnter).toBe(false));
+});
+
+test("default model select lists provider models and stores both ids", async () => {
+  render(<GeneralTab />);
+  fireEvent.change(screen.getByLabelText(/default model/i), { target: { value: "p1::llama3" } });
+  await waitFor(() => expect(useSettings.getState().settings).toMatchObject({ defaultProviderId: "p1", defaultModelId: "llama3" }));
+});
+
+test("temperature slider and stream reasoning toggle persist", async () => {
+  render(<GeneralTab />);
+  fireEvent.change(screen.getByLabelText(/temperature/i), { target: { value: "0.3" } });
+  await waitFor(() => expect(useSettings.getState().settings.generation.temperature).toBe(0.3));
+  fireEvent.click(screen.getByRole("switch", { name: /show reasoning/i }));
+  await waitFor(() => expect(useSettings.getState().settings.generation.streamReasoning).toBe(false));
+});
