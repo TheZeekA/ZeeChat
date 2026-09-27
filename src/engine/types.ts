@@ -1,0 +1,139 @@
+// Domain model shared by the engine, stores and UI. Mirrors the Rust structs in src-tauri/src/db.rs.
+
+export type ProviderKind = "openai" | "ollama" | "anthropic" | "gemini";
+
+export interface ModelInfo {
+  id: string;
+  label?: string;
+  vision?: boolean;
+  tools?: boolean;
+  contextLength?: number;
+}
+
+export interface ProviderConfig {
+  id: string;
+  kind: ProviderKind;
+  name: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  enabled: boolean;
+  models: ModelInfo[];
+  headers?: Record<string, string>;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  providerId: string;
+  modelId: string;
+  systemPrompt?: string;
+  pinned: boolean;
+  archived: boolean;
+}
+
+export type Role = "system" | "user" | "assistant" | "tool";
+
+export type ToolCallStatus = "pending" | "running" | "done" | "error";
+
+export type Part =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string; durationMs?: number }
+  | { type: "image"; mime: string; data: string; name?: string }
+  | { type: "file"; name: string; mime: string; text: string; size: number }
+  | {
+      type: "tool_call";
+      id: string;
+      name: string;
+      args: Record<string, unknown>;
+      status: ToolCallStatus;
+      result?: string;
+    }
+  | { type: "tool_result"; toolCallId: string; name: string; content: string; isError?: boolean };
+
+export interface MessageMeta {
+  model?: string;
+  provider?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  finishReason?: string;
+  durationMs?: number;
+  error?: string;
+  notices?: string[];
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  role: Role;
+  parts: Part[];
+  createdAt: number;
+  parentId?: string;
+  meta?: MessageMeta;
+}
+
+export interface SearchHit {
+  conversationId: string;
+  title: string;
+  snippet: string;
+}
+
+export type SearchEngine = "ddg" | "brave" | "tavily" | "searxng";
+
+export interface Settings {
+  theme: "system" | "light" | "dark";
+  defaultProviderId?: string;
+  defaultModelId?: string;
+  customInstructions: string;
+  sendWithEnter: boolean;
+  tools: {
+    webSearch: { enabled: boolean; engine: SearchEngine; searxngUrl: string };
+    fetchUrl: { enabled: boolean };
+    datetime: { enabled: boolean };
+    calculator: { enabled: boolean };
+  };
+  generation: {
+    temperature?: number;
+    maxTokens?: number;
+    streamReasoning: boolean;
+  };
+}
+
+// ---- engine-level types --------------------------------------------------
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>; // JSON Schema
+}
+
+export interface ChatRequest {
+  model: string;
+  messages: Message[];
+  system?: string;
+  tools?: ToolDefinition[];
+  temperature?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  stream: true;
+}
+
+export type StreamEvent =
+  | { type: "text"; delta: string }
+  | { type: "reasoning"; delta: string }
+  | { type: "tool_call"; id?: string; name?: string; argsDelta: string; index?: number }
+  | { type: "usage"; tokensIn?: number; tokensOut?: number }
+  | { type: "done"; finishReason: string }
+  | { type: "error"; message: string; status?: number };
+
+export interface ProviderAdapter {
+  kind: ProviderKind;
+  listModels(cfg: ProviderConfig, apiKey?: string): Promise<ModelInfo[]>;
+  chat(
+    cfg: ProviderConfig,
+    apiKey: string | undefined,
+    req: ChatRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<StreamEvent>;
+}
