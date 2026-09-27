@@ -9,7 +9,7 @@ import type { Conversation } from "../../engine/types";
 
 export interface AppShellProps {
   children: ReactNode;
-  onExport?(conversation: Conversation): void;
+  onExport?(conversation: Conversation, format: "md" | "json"): void;
 }
 
 export function AppShell({ children, onExport }: AppShellProps) {

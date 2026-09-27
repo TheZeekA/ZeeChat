@@ -109,6 +109,30 @@ test("send on an empty chat creates the conversation, persists the user message,
   expect(generateTitle).toHaveBeenCalledWith(expect.anything(), provider, "sk", "m1", "hi there", expect.any(AbortSignal));
 });
 
+test("tool messages persisted by the runner are appended, and the assistant is appended once then updated", async () => {
+  vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
+    const a: Message = { id: "a1", conversationId: deps.conv.id, role: "assistant", parts: [], createdAt: 5 };
+    deps.onAssistant(a);
+    await deps.persist(a); // first persist → insert
+    const t: Message = { id: "t1", conversationId: deps.conv.id, role: "tool", parts: [{ type: "tool_result", toolCallId: "c", name: "x", content: "r" }], createdAt: 6 };
+    deps.onToolMessage(t);
+    await deps.persist(t); // a different message → insert, never update
+    a.parts.push({ type: "text", text: "final" });
+    deps.onAssistant(a);
+    await deps.persist(a); // second persist of the same message → update
+    return a;
+  });
+  await useChat.getState().send("go", []);
+  const appended = vi.mocked(db.appendMessage).mock.calls.map((c) => c[0].id);
+  const updated = vi.mocked(db.updateMessage).mock.calls.map((c) => c[0].id);
+  expect(appended).toContain("a1");
+  expect(appended).toContain("t1");
+  expect(updated).toContain("a1");
+  expect(updated).not.toContain("t1");
+  expect(useChat.getState().error).toBeUndefined();
+  expect(useChat.getState().messages.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
+});
+
 test("send with attachments includes them in the user message parts", async () => {
   scriptedRunTurn("ok");
   await useChat.getState().send("see", [{ type: "image", mime: "image/png", data: "AAA" }]);
