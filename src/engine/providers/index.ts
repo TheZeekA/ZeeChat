@@ -2,14 +2,16 @@ import type { ProviderAdapter, ProviderKind } from "../types";
 import { openaiAdapter } from "./openai";
 import { ollamaAdapter } from "./ollama";
 import { anthropicAdapter } from "./anthropic";
+import { geminiAdapter } from "./gemini";
 
 const registry: Partial<Record<ProviderKind, ProviderAdapter>> = {
   openai: openaiAdapter,
   ollama: ollamaAdapter,
   anthropic: anthropicAdapter,
+  gemini: geminiAdapter,
 };
 
-/** Adapters register themselves here (ollama, anthropic, gemini are added in later modules). */
+/** Allows extra adapters (e.g. MCP-backed) to be registered at runtime. */
 export function registerAdapter(adapter: ProviderAdapter) {
   registry[adapter.kind] = adapter;
 }
