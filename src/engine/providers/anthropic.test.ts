@@ -142,7 +142,7 @@ test("chat posts to /v1/messages with x-api-key and version headers", async () =
 test("401 becomes an error event with the API message", async () => {
   fakeHttp(401, '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}');
   const evs = await collect(anthropicAdapter.chat(cfg, "bad", mixedReq, new AbortController().signal));
-  expect(evs).toEqual([{ type: "error", status: 401, message: "invalid x-api-key" }]);
+  expect(evs).toEqual([{ type: "error", status: 401, message: "API key rejected by Anthropic: invalid x-api-key" }]);
 });
 
 test("listModels maps ids and display names with vision and tools", async () => {

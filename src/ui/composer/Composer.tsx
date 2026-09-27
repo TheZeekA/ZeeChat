@@ -97,6 +97,8 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter") return;
+    // Enter during IME composition (CJK input) confirms the candidate; it must not send.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const plainEnter = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
     const modEnter = e.ctrlKey || e.metaKey;
     if ((sendWithEnter && plainEnter) || (!sendWithEnter && modEnter)) {

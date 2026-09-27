@@ -98,7 +98,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       model: deps.conv.modelId,
       stream: true,
       messages: history,
-      reasoning: gen.streamReasoning,
+      // Only ask for native thinking when the model is known to support it (Ollama 400s otherwise).
+      reasoning: gen.streamReasoning && modelInfo?.reasoning === true,
     };
     if (system) req.system = system;
     if (tools.length) req.tools = tools.map((t) => t.definition);

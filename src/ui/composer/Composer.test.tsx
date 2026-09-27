@@ -91,3 +91,13 @@ test("Tools popover toggles web search and reports models without tool support",
   await useSettings.getState().update({ defaultModelId: "m-plain" });
   expect(await screen.findByText(/not supported by this model/i)).toBeInTheDocument();
 });
+
+test("Enter during IME composition does not send", async () => {
+  render(<Composer />);
+  const box = screen.getByRole("textbox", { name: /message/i });
+  fireEvent.change(box, { target: { value: "日本語" } });
+  fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(box, { key: "Process", keyCode: 229 });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(useChat.getState().send).not.toHaveBeenCalled();
+});

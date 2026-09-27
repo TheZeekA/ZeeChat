@@ -269,7 +269,25 @@ test("generation settings flow into the request", async () => {
   const settings = structuredClone(DEFAULT_SETTINGS);
   settings.generation.temperature = 0.4;
   settings.generation.maxTokens = 123;
-  const { deps } = makeDeps(adapter, { settings });
+  const { deps } = makeDeps(adapter, { settings, cfg: cfg([{ id: "m", reasoning: true }]) });
   await runTurn(deps);
   expect(adapter.requests[0]).toMatchObject({ temperature: 0.4, maxTokens: 123, reasoning: true });
+});
+
+test("reasoning is only requested for models flagged as supporting it", async () => {
+  const adapter = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+  const { deps } = makeDeps(adapter, { cfg: cfg([{ id: "m", reasoning: false }]) });
+  await runTurn(deps);
+  expect(adapter.requests[0].reasoning).toBe(false);
+
+  const adapter2 = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+  const { deps: deps2 } = makeDeps(adapter2, { cfg: cfg([{ id: "m", reasoning: true }]) });
+  await runTurn(deps2);
+  expect(adapter2.requests[0].reasoning).toBe(true);
+
+  // unknown capability (hand-added model) → don't risk a 400
+  const adapter3 = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+  const { deps: deps3 } = makeDeps(adapter3, { cfg: cfg([{ id: "m" }]) });
+  await runTurn(deps3);
+  expect(adapter3.requests[0].reasoning).toBe(false);
 });

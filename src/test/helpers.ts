@@ -51,3 +51,41 @@ export function fakeHttp(status: number, body: string, headers: Record<string, s
   };
   return calls;
 }
+
+/** Scripts a sequence of responses: the n-th stream_request gets the n-th entry (last one repeats). */
+export function fakeHttpSequence(responses: Array<{ status: number; body: string; headers?: Record<string, string> }>): RecordedCall[] {
+  const calls: RecordedCall[] = [];
+  let n = 0;
+  __transport.createChannel = () => ({ onmessage: () => {} });
+  __transport.invoke = async (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === "stream_request") {
+      const r = responses[Math.min(n++, responses.length - 1)];
+      const ch = args.onEvent as { onmessage: (e: HttpEvent) => void };
+      await Promise.resolve();
+      ch.onmessage({ type: "status", code: r.status, headers: r.headers ?? {} });
+      await Promise.resolve();
+      ch.onmessage({ type: "chunk", data: [...new TextEncoder().encode(r.body)] });
+      await Promise.resolve();
+      ch.onmessage({ type: "done" });
+    }
+    return undefined;
+  };
+  return calls;
+}
+
+/** Scripts a transport-level failure (connection refused etc.) for stream_request. */
+export function fakeHttpFailure(message: string): RecordedCall[] {
+  const calls: RecordedCall[] = [];
+  __transport.createChannel = () => ({ onmessage: () => {} });
+  __transport.invoke = async (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === "stream_request") {
+      const ch = args.onEvent as { onmessage: (e: HttpEvent) => void };
+      await Promise.resolve();
+      ch.onmessage({ type: "error", message });
+    }
+    return undefined;
+  };
+  return calls;
+}

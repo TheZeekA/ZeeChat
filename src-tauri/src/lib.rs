@@ -3,6 +3,7 @@ pub mod error;
 pub mod fetch;
 pub mod files;
 pub mod http;
+pub mod logs;
 pub mod mcp;
 pub mod search;
 pub mod secrets;
@@ -11,7 +12,7 @@ use error::AppResult;
 use tauri::Manager;
 
 /// Writes UTF-8 text to `path` (used for chat exports chosen through the save dialog).
-#[tauri::command]
+#[tauri::command(async)]
 fn write_text_file(path: String, contents: String) -> AppResult<()> {
     std::fs::write(&path, contents)?;
     Ok(())
@@ -34,6 +35,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
+            logs::install_panic_hook(dir.join("logs"));
             let db = db::Db::open(&dir.join("zeechat.db"))?;
             app.manage(db);
             app.manage(http::HttpState::new());
@@ -70,9 +72,18 @@ pub fn run() {
             mcp::mcp_list_tools,
             mcp::mcp_call_tool,
             mcp::mcp_stop,
+            logs::log_line,
             write_text_file,
             app_data_dir,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Shutdown work: kill MCP child processes so none are orphaned.
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                if let Some(state) = app.try_state::<mcp::McpState>() {
+                    tauri::async_runtime::block_on(state.stop_all());
+                }
+            }
+        });
 }

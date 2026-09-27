@@ -94,10 +94,12 @@ pub fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
+            if let Some(hex) = s.get(i + 1..i + 3) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
             }
         }
         out.push(bytes[i]);
@@ -228,6 +230,14 @@ mod tests {
     fn malformed_json_is_a_parse_error() {
         assert!(matches!(parse_brave("not json"), Err(AppError::Parse { .. })));
         assert!(parse_brave("{}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn percent_decoding_never_panics_on_multibyte_or_trailing_percent() {
+        assert_eq!(percent_decode("%a\u{e9}"), "%a\u{e9}");
+        assert_eq!(percent_decode("abc%"), "abc%");
+        assert_eq!(percent_decode("%4"), "%4");
+        assert_eq!(percent_decode("\u{e9}%20x"), "\u{e9} x");
     }
 
     #[test]

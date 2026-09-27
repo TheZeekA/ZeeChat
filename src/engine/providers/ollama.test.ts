@@ -147,7 +147,50 @@ test("listModels reads /api/tags and capabilities from /api/show", async () => {
   };
   const models = await ollamaAdapter.listModels(cfg);
   expect(models).toEqual([
-    { id: "llava:latest", vision: true, tools: false, contextLength: 4096 },
-    { id: "qwen3:8b", vision: false, tools: true, contextLength: 40960 },
+    { id: "llava:latest", vision: true, tools: false, reasoning: false, contextLength: 4096 },
+    { id: "qwen3:8b", vision: false, tools: true, reasoning: true, contextLength: 40960 },
   ]);
+});
+
+test("listModels records thinking capability as `reasoning`", async () => {
+  __transport.createChannel = () => ({ onmessage: () => {} });
+  __transport.invoke = async (cmd, args) => {
+    if (cmd !== "stream_request") return undefined;
+    const req = args.req as { url: string; body?: string };
+    const ch = args.onEvent as { onmessage: (e: HttpEvent) => void };
+    const body = req.url.endsWith("/api/tags")
+      ? '{"models":[{"name":"qwen3:8b"},{"name":"llama3.2"}]}'
+      : JSON.parse(req.body ?? "{}").model === "qwen3:8b"
+        ? '{"capabilities":["completion","tools","thinking"],"model_info":{}}'
+        : '{"capabilities":["completion","tools"],"model_info":{}}';
+    await Promise.resolve();
+    ch.onmessage({ type: "status", code: 200, headers: {} });
+    ch.onmessage({ type: "chunk", data: [...new TextEncoder().encode(body)] });
+    ch.onmessage({ type: "done" });
+    return undefined;
+  };
+  const models = await ollamaAdapter.listModels(cfg);
+  expect(models.find((m) => m.id === "qwen3:8b")?.reasoning).toBe(true);
+  expect(models.find((m) => m.id === "llama3.2")?.reasoning).toBe(false);
+});
+
+test("a 400 'does not support thinking' is retried once without think", async () => {
+  const { fakeHttpSequence } = await import("../../test/helpers");
+  const calls = fakeHttpSequence([
+    { status: 400, body: '{"error":"\\"llama3.2\\" does not support thinking"}' },
+    { status: 200, body: fixture("ollama-stream.txt") },
+  ]);
+  const evs = await collect(ollamaAdapter.chat(cfg, undefined, { ...mixedReq, model: "llama3.2" }, new AbortController().signal));
+  const bodies = calls.filter((c) => c.cmd === "stream_request").map((c) => JSON.parse((c.args.req as { body: string }).body));
+  expect(bodies[0].think).toBe(true);
+  expect(bodies[1].think).toBeUndefined();
+  expect(evs.find((e) => e.type === "text")).toEqual({ type: "text", delta: "Hel" });
+  expect(evs.find((e) => e.type === "error")).toBeUndefined();
+});
+
+test("connection refused becomes a friendly can't-reach message", async () => {
+  const { fakeHttpFailure } = await import("../../test/helpers");
+  fakeHttpFailure("error sending request for url (http://localhost:11434/api/chat): client error (Connect): tcp connect error: No connection could be made (os error 10061)");
+  const evs = await collect(ollamaAdapter.chat(cfg, undefined, mixedReq, new AbortController().signal));
+  expect(evs[0]).toMatchObject({ type: "error", message: expect.stringMatching(/^Can't reach Ollama at http:\/\/localhost:11434/) });
 });
