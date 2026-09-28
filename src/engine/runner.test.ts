@@ -278,7 +278,7 @@ test("reasoning is only requested for models flagged as supporting it", async ()
   const adapter = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
   const { deps } = makeDeps(adapter, { cfg: cfg([{ id: "m", reasoning: false }]) });
   await runTurn(deps);
-  expect(adapter.requests[0].reasoning).toBe(false);
+  expect(adapter.requests[0].reasoning).toBeUndefined();
 
   const adapter2 = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
   const { deps: deps2 } = makeDeps(adapter2, { cfg: cfg([{ id: "m", reasoning: true }]) });
@@ -289,7 +289,16 @@ test("reasoning is only requested for models flagged as supporting it", async ()
   const adapter3 = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
   const { deps: deps3 } = makeDeps(adapter3, { cfg: cfg([{ id: "m" }]) });
   await runTurn(deps3);
-  expect(adapter3.requests[0].reasoning).toBe(false);
+  expect(adapter3.requests[0].reasoning).toBeUndefined();
+});
+
+test("turning Show reasoning off explicitly asks a thinking model not to think", async () => {
+  const adapter = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.generation.streamReasoning = false;
+  const { deps } = makeDeps(adapter, { settings, cfg: cfg([{ id: "m", reasoning: true }]) });
+  await runTurn(deps);
+  expect(adapter.requests[0].reasoning).toBe(false);
 });
 
 test("records first-token latency and tokens per second from usage", async () => {

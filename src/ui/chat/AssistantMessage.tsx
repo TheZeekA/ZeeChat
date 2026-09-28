@@ -2,6 +2,7 @@ import { memo } from "react";
 import { BrandMark } from "../common/Brand";
 import type { Message } from "../../engine/types";
 import { useChat } from "../../stores/chat";
+import { useSettings } from "../../stores/settings";
 import { cn } from "../../lib/cn";
 import { ErrorBanner } from "./ErrorBanner";
 import { Markdown } from "./Markdown";
@@ -21,7 +22,9 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
     .map((p) => (p as { text: string }).text)
     .join("\n\n");
   const lastTextIndex = message.parts.map((p) => p.type).lastIndexOf("text");
-  const hasContent = message.parts.length > 0;
+  // Some servers stream reasoning even when asked not to, so "Show reasoning" also hides it here.
+  const showReasoning = useSettings((s) => s.settings.generation.streamReasoning);
+  const hasContent = message.parts.some((p) => p.type !== "reasoning" || showReasoning);
   const regenerate = () => void useChat.getState().regenerate(message.id);
 
   return (
@@ -38,6 +41,7 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
         {message.parts.map((p, i) => {
           switch (p.type) {
             case "reasoning":
+              if (!showReasoning) return null;
               return <ReasoningBlock key={i} text={p.text} durationMs={p.durationMs} streaming={streaming && i === message.parts.length - 1} />;
             case "tool_call":
               return <ToolCallCard key={p.id || i} part={p} />;

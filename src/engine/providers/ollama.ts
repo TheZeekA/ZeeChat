@@ -42,7 +42,7 @@ export function buildOllamaBody(req: ChatRequest): Record<string, unknown> {
   if (req.temperature !== undefined) options.temperature = req.temperature;
   if (req.maxTokens !== undefined) options.num_predict = req.maxTokens;
   if (Object.keys(options).length) body.options = options;
-  if (req.reasoning) body.think = true;
+  if (req.reasoning !== undefined) body.think = req.reasoning;
   return body;
 }
 
@@ -190,7 +190,7 @@ export const ollamaAdapter: ProviderAdapter = {
     const body = buildOllamaBody(req);
     let opened = await send(body);
     // Belt and braces: a model we thought could think but can't → retry without `think`.
-    if (!opened.ok && opened.event.type === "error" && opened.event.status === 400 && body.think && /does not support thinking/i.test(opened.body ?? "")) {
+    if (!opened.ok && opened.event.type === "error" && opened.event.status === 400 && body.think !== undefined && /does not support thinking/i.test(opened.body ?? "")) {
       const { think: _dropped, ...rest } = body;
       opened = await send(rest);
     }

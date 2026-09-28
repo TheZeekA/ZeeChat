@@ -14,6 +14,8 @@ vi.mock("../../stores/chat", async (orig) => {
 
 import { AssistantMessage } from "./AssistantMessage";
 import { useChat } from "../../stores/chat";
+import { useSettings } from "../../stores/settings";
+import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
 
 const msg = (parts: Message["parts"], meta?: Message["meta"]): Message => ({
   id: "a1",
@@ -50,6 +52,32 @@ test("reasoning block toggles its content", () => {
   expect(screen.queryByText("secret plan")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /thought/i }));
   expect(screen.getByText("secret plan")).toBeInTheDocument();
+});
+
+test("with Show reasoning off, reasoning is hidden but the answer still shows", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.generation.streamReasoning = false;
+  useSettings.setState({ settings });
+  try {
+    render(<AssistantMessage message={msg([{ type: "reasoning", text: "secret plan", durationMs: 2300 }, { type: "text", text: "the answer" }])} streaming={false} />);
+    expect(screen.queryByText(/thought for/i)).not.toBeInTheDocument();
+    expect(screen.getByText("the answer")).toBeInTheDocument();
+  } finally {
+    useSettings.setState({ settings: structuredClone(DEFAULT_SETTINGS) });
+  }
+});
+
+test("with Show reasoning off, a reply that is still only thinking shows the typing dot", () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.generation.streamReasoning = false;
+  useSettings.setState({ settings });
+  try {
+    const { container } = render(<AssistantMessage message={msg([{ type: "reasoning", text: "hmm" }])} streaming />);
+    expect(screen.queryByText(/thinking/i)).not.toBeInTheDocument();
+    expect(container.querySelector(".animate-pulse")).not.toBeNull();
+  } finally {
+    useSettings.setState({ settings: structuredClone(DEFAULT_SETTINGS) });
+  }
 });
 
 test("running tool call shows progress and an error state shows red text", () => {
