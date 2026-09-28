@@ -120,8 +120,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       model: deps.conv.modelId,
       stream: true,
       messages: history,
-      // Only ask for native thinking when the model is known to support it (Ollama 400s otherwise).
-      reasoning: gen.streamReasoning && modelInfo?.reasoning === true,
+      // Only mention thinking for models known to support it (Ollama 400s otherwise). For those, an explicit
+      // false matters: thinking models (qwen3, deepseek-r1…) think by default when the flag is omitted.
+      reasoning: modelInfo?.reasoning === true ? gen.streamReasoning : undefined,
     };
     if (system) req.system = system;
     if (tools.length) req.tools = tools.map((t) => t.definition);

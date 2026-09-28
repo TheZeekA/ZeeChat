@@ -79,6 +79,16 @@ test("omits think, tools and options when not requested", () => {
   expect(body).toEqual({ model: "m", stream: true, messages: [{ role: "user", content: "hi" }] });
 });
 
+test("reasoning: false sends think: false so thinking models skip thinking", () => {
+  const body = buildOllamaBody({
+    model: "qwen3",
+    stream: true,
+    reasoning: false,
+    messages: [{ id: "u", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] }],
+  });
+  expect(body.think).toBe(false);
+});
+
 test("parses text stream with usage and done", async () => {
   const evs = await collect(parseOllamaStream(bodyOf(fixture("ollama-stream.txt"))));
   expect(evs).toEqual([
