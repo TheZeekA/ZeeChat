@@ -1,47 +1,205 @@
-# ZeeChat
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/zeechat-logo-horizontal-light.svg">
+    <img src="assets/logo/zeechat-logo-horizontal-dark.svg" alt="ZeeChat" width="360">
+  </picture>
+</p>
 
-**Your models. One conversation.**
+<h3 align="center">Your models. One conversation.</h3>
 
-A native Windows desktop chat client that looks and feels like ChatGPT, but talks to **your** models: Ollama, llama.cpp, LM Studio, OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, Together, or any OpenAI-compatible server.
+<p align="center">
+  A local-first desktop chat app for the LLMs running on <b>your own machine</b>,<br>
+  with hosted APIs like OpenAI, Claude and Gemini there when you want them.
+</p>
 
-- Streaming Markdown replies with syntax-highlighted code blocks, tables and math
-- Web search, page reading, calculator and date/time tools (function calling) for any model that supports tools
-- Attach images (vision models) and documents (PDF, DOCX, text, code) by picking, dragging or pasting
-- Reasoning/"thinking" blocks for models that stream them
-- Chat history with full-text search, pin/archive/rename, Markdown and JSON export
-- API keys are stored in **Windows Credential Manager**, never in plain text
-- Light and dark themes matching ChatGPT's palette
+<p align="center">
+  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
+  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-FF1744">
+  <img alt="Local first" src="https://img.shields.io/badge/local--first-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20LM%20Studio-2EA043">
+  <img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB">
+</p>
 
-## Install
+<p align="center">
+  <a href="https://github.com/TheZeekA/ZeeChat/releases"><b>Download for Windows</b></a> ·
+  <a href="#quick-start-with-a-local-model">Quick start</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#privacy">Privacy</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/web-search.png" alt="ZeeChat running Gemma 4 locally through llama.cpp, searching the web with a tool call and answering with sources" width="900">
+</p>
+
+---
+
+## What is ZeeChat?
+
+ZeeChat gives you a ChatGPT-style experience on your own models. Point it at **Ollama**, a **llama.cpp** server or **LM Studio** on your PC and you get a native Windows chat app with streaming replies, reasoning blocks, web search, tool calling, document chat and searchable history. No account, no subscription, and nothing leaves your machine unless you choose to use a tool that goes online.
+
+When a local model isn't enough, add an API key for **OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI or Together**. Those models appear in the same model picker as your local ones, so you can switch mid-conversation.
+
+> **Local models come first; the cloud is an option.** ZeeChat works fully without an internet connection or an API key. Hosted providers are optional add-ons.
+
+### Who it's for
+
+- **Local LLM enthusiasts** who run Ollama, llama.cpp or LM Studio and want a polished desktop app instead of a browser tab or terminal.
+- **Privacy-conscious users and teams** who want to chat with sensitive documents (contracts, notes, code) without uploading them anywhere.
+- **Developers** comparing models side by side: a local quant against a hosted frontier model, with tokens/sec shown on every reply.
+- **Anyone who's tired of juggling apps**, since one window covers every backend, local and hosted.
+
+---
+
+## Why local-first?
+
+| | ZeeChat with a local model | Typical cloud chat app |
+|---|---|---|
+| Where your prompts go | Your own machine (`localhost`) | A third-party server |
+| Account required | No | Yes |
+| Works offline | Yes (chat, documents, history) | No |
+| Cost per message | Nothing, just your own hardware | Subscription or per-token billing |
+| Chat history | Local SQLite file you own | Stored by the provider |
+| Model choice | Any GGUF / Ollama model you like | Whatever the vendor offers |
+
+---
+
+## Features
+
+### Pick local models first, cloud models second
+
+Every provider you configure shows up in one model picker, grouped by source. Your local llama.cpp / Ollama / LM Studio models sit at the top, with hosted models underneath. Each model is tagged with what it can do: **Tools** for function calling and **Vision** for images.
+
+<p align="center"><img src="docs/screenshots/model-picker.png" alt="Model picker listing local llama.cpp models first, then OpenAI and Anthropic models" width="820"></p>
+
+### A proper chat experience, on your own GPU
+
+Replies stream in as Markdown with syntax-highlighted code blocks (one-click copy), tables, lists and LaTeX math. Each reply ends with a stats line: **tokens, tokens/sec, total time and model**. That makes it easy to see how a quant or context size is performing on your hardware.
+
+<p align="center"><img src="docs/screenshots/chat-code.png" alt="A local Gemma model writing a Python function with a highlighted code block and a comparison table" width="820"></p>
+
+<p align="center"><img src="docs/screenshots/stats.png" alt="Per-message stats line: 536 tokens, 91.4 tok/s, 6.0s, gemma4-26b-a4b" width="820"></p>
+
+### Reasoning ("thinking") models
+
+For models that stream their chain of thought (Qwen, Gemma, DeepSeek-R1-style models and more), ZeeChat shows the thinking in a collapsible **"Thought for Ns"** block, keeping the answer clean. Turn off **Show reasoning** in Settings to hide it; for Ollama, this also tells the model not to think.
+
+<p align="center"><img src="docs/screenshots/dark-reasoning.png" alt="Dark theme with an expanded reasoning block above the answer" width="820"></p>
+
+### Tools and web search, even on local models
+
+Give any tool-capable model (local or hosted) access to built-in tools:
+
+- **Web search** (DuckDuckGo out of the box with no key; Brave, Tavily or a self-hosted **SearXNG** also supported)
+- **Read web pages** (fetches a URL and hands the model the readable text)
+- **Calculator** and **date & time**
+
+Tool calls show as compact cards you can expand to see exactly what the model asked for and what came back. Toggle tools per chat from the composer.
+
+<p align="center"><img src="docs/screenshots/tools-popover.png" alt="Tools popover with web search, read web pages, date and time, and calculator toggles" width="820"></p>
+
+### Chat with your documents, privately
+
+Attach files by picking, **dragging and dropping**, or **pasting**. Text is extracted **on your machine** (by ZeeChat's Rust core) and passed to the model. With a local model, your documents never leave your PC.
+
+Supported: **PDF, DOCX**, plain text and Markdown, CSV/JSON/XML/YAML/HTML, logs, and source code in 20+ languages. **Images** (PNG, JPG, GIF, WebP) go to vision-capable models.
+
+<p align="center"><img src="docs/screenshots/documents.png" alt="Summarising an attached Markdown file into a table of action items with a local model" width="820"></p>
+
+### Extend it with MCP servers
+
+**Settings → MCP servers** launches any [Model Context Protocol](https://modelcontextprotocol.io) server over stdio and exposes its tools to your model. For example, `npx -y @modelcontextprotocol/server-filesystem C:\Users\me\Documents` lets a local model read your files. MCP tools appear as `mcp__<server>__<tool>` and show in the same tool cards as the built-in ones. Enabled servers start with the app.
+
+### History you own, and can search
+
+Every conversation is saved to a local SQLite database with **full-text search** (Ctrl+K). You can pin, archive, rename and delete chats, edit a message and resend it, or regenerate a reply. Export any chat as **Markdown or JSON**, or your whole history as JSON from **Settings → Data**.
+
+<p align="center"><img src="docs/screenshots/search.png" alt="Ctrl+K search palette finding chats by their content" width="820"></p>
+
+### Also included
+
+- **Light and dark themes** (or follow Windows), with a title bar that matches
+- **Custom instructions** applied to every chat, plus temperature and max-token controls
+- **Enter to send** or **Ctrl+Enter to send**, whichever you prefer
+- **API keys stored in Windows Credential Manager**, never in plain text
+- **Auto-detected capabilities**: Ollama reports vision/tools support automatically, and you can override it per model
+- A small native app (Tauri 2 + WebView2), not a bundled Chromium
+
+---
+
+## Quick start with a local model
+
+### 1. Install ZeeChat
 
 Download the latest `ZeeChat_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/TheZeekA/ZeeChat/releases), run it, and launch ZeeChat from the Start menu. Requires Windows 10/11 x64 with the WebView2 runtime (pre-installed on Windows 11).
 
-## First run
+### 2. Run a local model server
 
-1. Open **Settings → Providers → Add provider**.
-2. Pick a preset. Local servers need no key:
+Pick whichever you already use:
 
-   | Preset | API type | Default base URL | Key |
-   |---|---|---|---|
-   | Ollama | Ollama native | `http://localhost:11434` | no |
-   | llama.cpp server | OpenAI-compatible | `http://localhost:8080/v1` | no |
-   | LM Studio | OpenAI-compatible | `http://localhost:1234/v1` | no |
-   | OpenAI | OpenAI | `https://api.openai.com/v1` | yes |
-   | Anthropic (Claude) | Anthropic | `https://api.anthropic.com` | yes |
-   | Google Gemini | Gemini | `https://generativelanguage.googleapis.com` | yes |
-   | OpenRouter / Groq / Mistral / DeepSeek / xAI / Together | OpenAI-compatible | preset | yes |
-   | Custom | OpenAI-compatible | any | optional |
+<details open>
+<summary><b>Ollama</b> (easiest)</summary>
 
-3. Click **Test connection**, then **Refresh models**. Untick *vision* or *tools* for models that don't support them (Ollama reports this automatically). If a server doesn't list models, type a model id by hand.
-4. Save, pick the model from the top-left picker, and chat.
+```powershell
+winget install Ollama.Ollama
+ollama pull qwen3:8b        # or llama3.2, gemma3, mistral, ...
+```
+Ollama listens on `http://localhost:11434`.
+</details>
 
-## Tools and web search
+<details>
+<summary><b>llama.cpp</b> (llama-server)</summary>
 
-Open **Tools** in the composer (or **Settings → Tools**) to toggle web search, page reading, calculator and date/time. Web search uses DuckDuckGo with no key by default; Brave, Tavily or a self-hosted SearXNG can be configured instead. Tools are only sent to models flagged as supporting function calling.
+```powershell
+llama-server -m C:\models\your-model.gguf --port 8080 --jinja
+```
+`--jinja` enables the chat template's tool-calling support. [llama-swap](https://github.com/mostlygeek/llama-swap) also works; point ZeeChat at its port and every model it serves shows up.
+</details>
 
-## MCP servers
+<details>
+<summary><b>LM Studio</b></summary>
 
-**Settings → MCP servers → Add server** launches any [Model Context Protocol](https://modelcontextprotocol.io) server over stdio and exposes its tools to the model, e.g. `npx -y @modelcontextprotocol/server-filesystem C:\Users\me\Documents`. Tools appear as `mcp__<server>__<tool>` and are called like the built-in ones; results show in the same tool cards. Enabled servers start with the app.
+Load a model, open the **Developer** tab and start the server (default `http://localhost:1234`).
+</details>
+
+### 3. Connect it in ZeeChat
+
+1. Open **Settings → Providers → Add provider** and choose the **Ollama**, **llama.cpp server** or **LM Studio** preset. No API key is needed.
+2. Click **Test connection**, then **Refresh models**.
+3. Save, choose the model from the picker in the top-left, and start chatting.
+
+<p align="center"><img src="docs/screenshots/add-provider.png" alt="Add provider form with the Ollama preset selected and localhost base URL filled in" width="820"></p>
+
+---
+
+## Adding hosted models (optional)
+
+When you want a frontier model for a hard problem, add a hosted provider alongside your local ones. It takes a minute:
+
+<p align="center"><img src="docs/screenshots/providers.png" alt="Providers list with a local llama.cpp server alongside OpenAI and Anthropic" width="820"></p>
+
+| Preset | API type | Default base URL | Key |
+|---|---|---|---|
+| **Ollama** | Ollama native | `http://localhost:11434` | no |
+| **llama.cpp server** | OpenAI-compatible | `http://localhost:8080/v1` | no |
+| **LM Studio** | OpenAI-compatible | `http://localhost:1234/v1` | no |
+| OpenAI | OpenAI | `https://api.openai.com/v1` | yes |
+| Anthropic (Claude) | Anthropic | `https://api.anthropic.com` | yes |
+| Google Gemini | Gemini | `https://generativelanguage.googleapis.com` | yes |
+| OpenRouter / Groq / Mistral / DeepSeek / xAI / Together | OpenAI-compatible | preset | yes |
+| Custom (vLLM, TGI, Jan, LocalAI, ...) | OpenAI-compatible | any | optional |
+
+Keys go straight into **Windows Credential Manager**. If a server doesn't list its models, type a model id by hand. Untick *Vision* or *Tools* for models that don't support them.
+
+---
+
+## Privacy
+
+- **No telemetry, no analytics, no account.** ZeeChat doesn't phone home.
+- **With a local provider, your prompts, replies and attachments stay on your machine.** Requests go to `localhost` (or whatever server you point it at on your network).
+- **Network traffic only happens when you ask for it**: when you use a hosted provider, or when a model calls the web search / read page tools. You can switch those tools off in the composer or in Settings.
+- **Your data is a file you own**: `%APPDATA%\com.zeechat.app\zeechat.db` (SQLite). Back it up, move it, or delete it.
+- **API keys** are stored in Windows Credential Manager, not in the database or config files.
+
+---
 
 ## Keyboard shortcuts
 
@@ -55,9 +213,11 @@ Open **Tools** in the composer (or **Settings → Tools**) to toggle web search,
 | Esc | Stop generating |
 | Ctrl+Shift+C | Copy the last reply |
 
+---
+
 ## Development
 
-```
+```powershell
 npm install
 npm run tauri dev        # run the app with hot reload
 npm test                 # TypeScript tests (Vitest)
@@ -65,11 +225,13 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust tests
 npm run tauri build      # NSIS installer in src-tauri/target/release/bundle/nsis/
 ```
 
-Architecture: a Rust core (Tauri 2) owns networking (one streaming HTTP command), SQLite persistence, Credential Manager secrets, file text extraction and web search. The React/TypeScript front end owns the provider adapters, the tool-calling loop and the UI. See `docs/superpowers/specs/` for the design.
+**Architecture:** a Rust core (Tauri 2) owns networking (a single streaming HTTP command with cancellation), SQLite persistence with FTS search, Credential Manager secrets, file text extraction, web search and MCP server processes. The React/TypeScript front end owns the provider adapters (OpenAI-compatible, Ollama, Anthropic, Gemini), the tool-calling loop and the UI. See `docs/superpowers/specs/` for the design.
 
-Data lives in `%APPDATA%\com.zeechat.app\zeechat.db`.
+`scripts/dev/README.md` describes a mock OpenAI server and DevTools-protocol helpers for smoke-testing the app without a model or API key.
 
-See `scripts/dev/README.md` for a mock OpenAI server and DevTools-protocol helpers used to smoke-test the app without real API keys.
+<sub>Screenshots show Gemma 4 26B-A4B running locally through llama.cpp on a single consumer GPU. The OpenAI and Anthropic entries were added only to show how hosted providers sit alongside local ones.</sub>
+
+---
 
 ## Licence
 
