@@ -196,16 +196,18 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
         {status && <span className={cn("text-xs", status.ok ? "text-emerald-600" : "text-danger")}>{status.message}</span>}
       </div>
 
-      <div className="rounded-xl border border-line">
-        <div className="flex items-center justify-between border-b border-line px-3 py-2 text-xs font-semibold text-tertiary">
-          <span>Models ({models.length})</span>
-          <span>vision · tools</span>
-        </div>
-        <div className="max-h-56 overflow-auto">
-          {models.length === 0 ? (
-            <p className="px-3 py-4 text-center text-xs text-tertiary">No models yet. Refresh models, or add an id by hand below.</p>
-          ) : (
-            <table className="w-full text-sm">
+      <div className="overflow-hidden rounded-xl border border-line">
+        <div className="max-h-64 overflow-auto">
+          <table className="w-full table-fixed text-sm">
+            <thead className="sticky top-0 z-10 bg-main text-xs font-semibold text-tertiary">
+              <tr className="border-b border-line">
+                <th className="px-3 py-2 text-left font-semibold">Models ({models.length})</th>
+                <th className="w-16 py-2 text-center font-semibold" title="Model accepts image input">Vision</th>
+                <th className="w-16 py-2 text-center font-semibold" title="Model supports tool / function calling">Tools</th>
+                <th className="w-10 py-2" aria-label="Remove" />
+              </tr>
+            </thead>
+            {models.length > 0 && (
               <tbody>
                 {models.map((m) => (
                   <tr key={m.id} className="border-b border-line last:border-0">
@@ -213,13 +215,13 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
                       <span className="block truncate text-primary">{m.id}</span>
                       {m.label && <span className="block truncate text-xs text-tertiary">{m.label}</span>}
                     </td>
-                    <td className="w-10 text-center">
-                      <input type="checkbox" aria-label="vision" checked={!!m.vision} onChange={(e) => setFlag(m.id, "vision", e.target.checked)} />
+                    <td className="text-center">
+                      <input type="checkbox" aria-label="vision" title="Accepts image input" checked={!!m.vision} onChange={(e) => setFlag(m.id, "vision", e.target.checked)} />
                     </td>
-                    <td className="w-10 text-center">
-                      <input type="checkbox" aria-label="tools" checked={m.tools !== false} onChange={(e) => setFlag(m.id, "tools", e.target.checked)} />
+                    <td className="text-center">
+                      <input type="checkbox" aria-label="tools" title="Supports tool / function calling" checked={m.tools !== false} onChange={(e) => setFlag(m.id, "tools", e.target.checked)} />
                     </td>
-                    <td className="w-8 text-center">
+                    <td className="text-center">
                       <button type="button" aria-label={`Remove ${m.id}`} className="text-tertiary hover:text-danger" onClick={() => setModels((ms) => ms.filter((x) => x.id !== m.id))}>
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -227,7 +229,10 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            )}
+          </table>
+          {models.length === 0 && (
+            <p className="px-3 py-4 text-center text-xs text-tertiary">No models yet. Refresh models, or add an id by hand below.</p>
           )}
         </div>
         <div className="flex items-center gap-2 border-t border-line p-2">
