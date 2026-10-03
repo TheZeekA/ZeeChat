@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: Settings = {
     streamReasoning: true,
   },
   mcpServers: [],
+  appIcon: { variant: "classic", color: "#FF1744" },
 };
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };

@@ -129,3 +129,15 @@ export const logs = {
     }
   },
 };
+
+export interface AppIconResult {
+  /** Shortcuts re-pointed at the new icon (pinned taskbar, Start menu, desktop). */
+  shortcutsUpdated: number;
+  /** All-users shortcuts exist but the UAC prompt was declined or failed. */
+  elevationDeclined: boolean;
+}
+
+export const appIcon = {
+  /** `pngs` are base64 PNGs at several sizes; an empty list restores the built-in icon. */
+  apply: (pngs: { size: number; png: string }[]) => call<AppIconResult>("apply_app_icon", { pngs }),
+};
