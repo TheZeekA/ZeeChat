@@ -118,6 +118,8 @@ export interface Settings {
     streamReasoning: boolean;
   };
   mcpServers: McpServerConfig[];
+  /** Windows app icon picked in Settings → General (applied by the `apply_app_icon` command). */
+  appIcon: { variant: "classic" | "light" | "symbol"; color: string };
 }
 
 // ---- engine-level types --------------------------------------------------

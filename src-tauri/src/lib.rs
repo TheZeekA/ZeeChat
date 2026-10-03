@@ -1,3 +1,4 @@
+pub mod appicon;
 pub mod db;
 pub mod error;
 pub mod fetch;
@@ -40,6 +41,7 @@ pub fn run() {
             app.manage(db);
             app.manage(http::HttpState::new());
             app.manage(mcp::McpState::default());
+            appicon::restore_window_icon(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -75,6 +77,7 @@ pub fn run() {
             logs::log_line,
             write_text_file,
             app_data_dir,
+            appicon::apply_app_icon,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
