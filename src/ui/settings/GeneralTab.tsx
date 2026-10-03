@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useProviders } from "../../stores/providers";
 import { useSettings } from "../../stores/settings";
 import { Switch } from "../common/Switch";
+import { AppIconSection } from "./AppIconSection";
 import { Input, Row, Section, Select } from "./Field";
 
 export function GeneralTab() {
@@ -50,6 +51,8 @@ export function GeneralTab() {
           <Switch id="send-enter" label="Send with Enter" checked={settings.sendWithEnter} onChange={(v) => void update({ sendWithEnter: v })} />
         </Row>
       </Section>
+
+      <AppIconSection />
 
       <Section title="Custom instructions">
         <label htmlFor="custom-instructions" className="sr-only">
