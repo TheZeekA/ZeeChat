@@ -498,6 +498,7 @@ export const useChat = create<ChatState>((set, get) => {
       const title = await generateTitle(bg.adapter, bg.cfg, bg.apiKey, bg.modelId, firstUserText, new AbortController().signal, {
         numCtx: bg.params?.numCtx,
         keepAlive: bg.params?.keepAlive,
+        reasoning: bg.params?.reasoning,
       });
       const latest = useConversations.getState().find(conv.id);
       if (latest && latest.title === "New chat") await useConversations.getState().rename(conv.id, title);

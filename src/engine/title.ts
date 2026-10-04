@@ -27,12 +27,16 @@ export async function generateTitle(
   model: string,
   firstUserText: string,
   signal: AbortSignal,
-  /** Request params to keep in line with the chat (Ollama reloads the model if num_ctx differs). */
-  pinned?: Pick<ChatRequest, "numCtx" | "keepAlive">,
+  /**
+   * Request params to keep in line with the chat (Ollama reloads the model if num_ctx differs). `reasoning`
+   * is forced off when present: a thinking model would spend the small token budget on its reasoning.
+   */
+  pinned?: Pick<ChatRequest, "numCtx" | "keepAlive" | "reasoning">,
 ): Promise<string> {
   const req: ChatRequest = {
     ...(pinned?.numCtx !== undefined ? { numCtx: pinned.numCtx } : {}),
     ...(pinned?.keepAlive !== undefined ? { keepAlive: pinned.keepAlive } : {}),
+    ...(pinned?.reasoning !== undefined ? { reasoning: false } : {}),
     model,
     stream: true,
     maxTokens: 32,
