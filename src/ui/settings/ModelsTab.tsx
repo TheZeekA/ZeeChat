@@ -465,7 +465,8 @@ export function ModelsTab() {
                     )}
                     {m.status === "loading" && <span className="rounded-md border border-line px-1.5 py-0.5 text-[11px] text-secondary">Loading…</span>}
                     {m.status === "failed" && <span className="rounded-md border border-red-400/40 px-1.5 py-0.5 text-[11px] text-danger">Failed to load</span>}
-                    {fit && <FitBadge fit={fit} nCtx={numCtx} />}
+                    {/* A loaded model shows what it actually uses (the GPU share above), not the estimate. */}
+                    {fit && m.status !== "loaded" && <FitBadge fit={fit} nCtx={numCtx} />}
                   </div>
                   {meta && <div className="truncate text-xs text-secondary">{meta}</div>}
                   {m.loaded && (m.loaded.contextLength || expires !== undefined || m.loaded.sizeBytes) ? (

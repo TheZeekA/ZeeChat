@@ -716,6 +716,21 @@ describe("Phase 4: tree links, prefill, continue", () => {
     expect(partial.parts[1]).toEqual({ type: "text", text: "Once upon a time \n" });
   });
 
+  test("llama.cpp: a prefill or noThink always turns thinking off, even when the model isn't known to think", async () => {
+    const llama = { ...cfg([{ id: "m" }]), flavor: "llamacpp" as const };
+    const adapter = fakeAdapter([[{ type: "text", delta: "x" }, { type: "done", finishReason: "stop" }]]);
+    await runTurn(makeDeps(adapter, { prefill: "Sure", cfg: llama }).deps);
+    expect(adapter.requests[0].reasoning).toBe(false);
+    const partial: Message = { id: "a1", conversationId: "c", role: "assistant", parentId: "u1", createdAt: 20, parts: [{ type: "reasoning", text: "hm" }] };
+    const adapter2 = fakeAdapter([[{ type: "text", delta: "x" }, { type: "done", finishReason: "stop" }]]);
+    await runTurn(makeDeps(adapter2, { continueFrom: partial, noThink: true, cfg: llama }).deps);
+    expect(adapter2.requests[0].reasoning).toBe(false);
+    // Without a prefill nothing is forced.
+    const adapter3 = fakeAdapter([[{ type: "text", delta: "x" }, { type: "done", finishReason: "stop" }]]);
+    await runTurn(makeDeps(adapter3, { cfg: llama }).deps);
+    expect(adapter3.requests[0].reasoning).toBeUndefined();
+  });
+
   test("continue without visible text (Answer-now fallback) sends no prefill and can ask the model not to think", async () => {
     const partial: Message = { id: "a1", conversationId: "c", role: "assistant", parentId: "u1", createdAt: 20, parts: [{ type: "reasoning", text: "thinking…" }] };
     const adapter = fakeAdapter([[{ type: "text", delta: "Answer" }, { type: "done", finishReason: "stop" }]]);

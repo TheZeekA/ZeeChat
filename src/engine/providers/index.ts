@@ -1,7 +1,7 @@
 import type { ProviderAdapter, ProviderConfig, ProviderFlavor, ProviderKind } from "../types";
 import { openaiAdapter } from "./openai";
 import { ollamaAdapter } from "./ollama";
-import { anthropicAdapter } from "./anthropic";
+import { anthropicAdapter, anthropicPrefillSupported } from "./anthropic";
 import { geminiAdapter } from "./gemini";
 
 const registry: Partial<Record<ProviderKind, ProviderAdapter>> = {
@@ -13,12 +13,14 @@ const registry: Partial<Record<ProviderKind, ProviderAdapter>> = {
 
 /**
  * Whether the provider can continue a partial reply (assistant prefill): Ollama, llama.cpp and LM Studio
- * continue a trailing assistant message, Anthropic natively, Gemini a trailing model turn. Hosted
- * OpenAI-compatible APIs answer it instead, so Continue / "Start reply with…" are hidden for them.
+ * continue a trailing assistant message, Anthropic natively (Claude models before 4.6 only; newer ones
+ * reject it), Gemini a trailing model turn. Hosted OpenAI-compatible APIs answer it instead, so Continue /
+ * "Start reply with…" are hidden for them.
  */
-export function canContinue(cfg: Pick<ProviderConfig, "kind" | "flavor">): boolean {
+export function canContinue(cfg: Pick<ProviderConfig, "kind" | "flavor">, modelId: string): boolean {
   if (cfg.kind === "openai") return cfg.flavor === "llamacpp" || cfg.flavor === "lmstudio";
-  return cfg.kind === "ollama" || cfg.kind === "anthropic" || cfg.kind === "gemini";
+  if (cfg.kind === "anthropic") return anthropicPrefillSupported(modelId);
+  return cfg.kind === "ollama" || cfg.kind === "gemini";
 }
 
 /** Allows extra adapters (e.g. MCP-backed) to be registered at runtime. */

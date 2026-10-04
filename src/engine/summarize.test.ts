@@ -61,6 +61,8 @@ test("does not mention thinking for models that don't think; throws on errors an
   const ok = adapter([{ type: "text", delta: "S" }]);
   await summarizeMessages({ adapter: ok, cfg, modelId: "m" }, [msg("user", "x")], undefined, new AbortController().signal, 100);
   expect(ok.requests[0].reasoning).toBeUndefined();
+  await summarizeMessages({ adapter: ok, cfg: { ...cfg, kind: "openai", flavor: "llamacpp" }, modelId: "m" }, [msg("user", "x")], undefined, new AbortController().signal, 100);
+  expect(ok.requests[1].reasoning).toBe(false);
 
   const bad = adapter([{ type: "error", message: "model not found" }]);
   await expect(summarizeMessages({ adapter: bad, cfg, modelId: "m" }, [msg("user", "x")], undefined, new AbortController().signal, 100)).rejects.toThrow(

@@ -5,6 +5,7 @@ import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, ProviderF
 import { readAllText, streamRequest } from "../http";
 import { alignTokens, createTokenDecoder, isLogprobsRejection, LOGPROBS_NOTICE, logprobsRejected, markLogprobsRejected, TOP_LOGPROBS, withoutLogprobs, type RawLogprob } from "../logprobs";
 import { REASONING_SERIES_RE } from "../params";
+import { markSlotsUnknown } from "../slots";
 import { createSseParser } from "../sse";
 import { createThinkSplitter, thinkEvents } from "../think";
 import {
@@ -98,12 +99,12 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
     else body.max_tokens = req.maxTokens;
   }
   set("seed", req.seed);
-  if (req.stop?.length) body.stop = req.stop;
+  // OpenAI (and most hosted APIs) accept at most 4 stop sequences.
+  if (req.stop?.length) body.stop = flavor === "generic" ? req.stop.slice(0, 4) : req.stop;
   if (req.responseFormat) {
-    body.response_format =
-      req.responseFormat.type === "json"
-        ? { type: "json_object" }
-        : { type: "json_schema", json_schema: { name: "response", schema: req.responseFormat.schema } };
+    // LM Studio rejects `json_object`; any-object schema means the same there.
+    const schema = req.responseFormat.type === "json" ? (flavor === "lmstudio" ? { type: "object" } : undefined) : req.responseFormat.schema;
+    body.response_format = schema ? { type: "json_schema", json_schema: { name: "response", schema } } : { type: "json_object" };
   }
 
   if (flavor === "llamacpp" || flavor === "lmstudio") {
@@ -463,6 +464,8 @@ export const openaiAdapter: ProviderAdapter = {
         ctx,
       );
     let body = buildOpenAIBody(req, cfg.flavor);
+    // llama.cpp picks a slot itself for a request without id_slot, possibly a chat's persisted one.
+    if (cfg.flavor === "llamacpp" && req.idSlot === undefined) markSlotsUnknown(cfg);
     const notices: string[] = [];
     if (body.logprobs && logprobsRejected(cfg.id, req.model)) {
       body = withoutLogprobs(body);

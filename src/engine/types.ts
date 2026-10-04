@@ -373,7 +373,7 @@ export interface ChatRequest extends Omit<GenParams, "think"> {
   /**
    * Text the reply must start with (assistant prefill / "continue"). Adapters that support it send it
    * as a trailing assistant turn; the stream then carries only what comes after it. Only set when
-   * `canContinue(cfg)` (providers/index.ts) is true.
+   * `canContinue(cfg, modelId)` (providers/index.ts) is true.
    */
   prefill?: string;
   /** Ask for token log-probabilities (top 5 alternatives); only set for providers that support them. */

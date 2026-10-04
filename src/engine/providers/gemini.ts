@@ -25,6 +25,11 @@ export function sanitizeSchema(schema: unknown): unknown {
   return schema;
 }
 
+export const JSON_TOOLS_NOTICE = "Tools were turned off for this reply: Gemini can't combine JSON output mode with function calling.";
+
+/** Gemini rejects JSON output mode together with function declarations: the explicitly chosen JSON mode wins. */
+export const dropsToolsForJson = (req: ChatRequest) => !!req.responseFormat && !!req.tools?.length;
+
 export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
   const contents: GContent[] = [];
   const push = (role: GContent["role"], parts: GPart[]) => {
@@ -82,7 +87,7 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
   const body: Record<string, unknown> = {};
   if (systemParts.length) body.systemInstruction = { parts: [{ text: systemParts.join("\n\n") }] };
   body.contents = contents;
-  if (req.tools?.length) {
+  if (req.tools?.length && !dropsToolsForJson(req)) {
     body.tools = [
       {
         functionDeclarations: req.tools.map((t) => ({
@@ -235,6 +240,7 @@ export const geminiAdapter: ProviderAdapter = {
       yield opened.event;
       return;
     }
+    if (dropsToolsForJson(req)) yield { type: "notice", message: JSON_TOOLS_NOTICE };
     yield* parseGeminiStream(opened.res.body);
   },
 };

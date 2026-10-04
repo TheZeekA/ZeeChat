@@ -47,9 +47,11 @@ export function ThinkPicker() {
     }
   };
 
-  const effective = info.value ?? info.inherited;
+  // A level this model doesn't declare (picked for another model) is sent as plain "on": show that.
+  const sent = (t: ThinkSetting | undefined) => (typeof t === "string" && !info.levels.includes(t) ? true : t);
+  const effective = sent(info.value ?? info.inherited);
   const options: Array<{ key: string; label: string; value: ThinkSetting | undefined }> = [
-    { key: "default", label: `Default (${thinkLabel(info.inherited)})`, value: undefined },
+    { key: "default", label: `Default (${thinkLabel(sent(info.inherited))})`, value: undefined },
     { key: "off", label: "Off", value: false },
     { key: "on", label: "On", value: true },
     ...info.levels.map((l) => ({ key: `level:${l}`, label: thinkLabel(l), value: l })),

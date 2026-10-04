@@ -1,6 +1,6 @@
-import { buildAnthropicBody, parseAnthropicStream, anthropicAdapter } from "./anthropic";
+import { buildAnthropicBody, parseAnthropicStream, anthropicAdapter, anthropicRejectsSampling } from "./anthropic";
 import type { ChatRequest, ProviderConfig } from "../types";
-import { bodyOf, chunkedBody, collect, fakeHttp, fixture } from "../../test/helpers";
+import { bodyOf, chunkedBody, collect, fakeHttp, fakeHttpSequence, fixture } from "../../test/helpers";
 
 const cfg: ProviderConfig = {
   id: "p1",
@@ -154,7 +154,7 @@ test("listModels maps ids and display names with vision and tools", async () => 
 
 test("maps top_p, top_k and stop sequences; never seed or local-only params", () => {
   const body = buildAnthropicBody({
-    model: "claude-sonnet-5",
+    model: "claude-sonnet-4-5",
     stream: true,
     messages: [{ id: "u", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] }],
     topP: 0.9,
@@ -168,4 +168,29 @@ test("maps top_p, top_k and stop sequences; never seed or local-only params", ()
   });
   expect(body).toMatchObject({ top_p: 0.9, top_k: 40, stop_sequences: ["END"] });
   for (const k of ["seed", "min_p", "num_ctx", "keep_alive", "think", "options"]) expect(body[k]).toBeUndefined();
+});
+
+test("sampling params are left out for models that reject them (Opus 4.7+, Sonnet 5+, Fable)", () => {
+  for (const id of ["claude-opus-4-7", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-fable-5", "claude-fable-5-1"]) {
+    expect([id, anthropicRejectsSampling(id)]).toEqual([id, true]);
+  }
+  for (const id of ["claude-3-5-sonnet-20241022", "claude-sonnet-4-5", "claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"]) {
+    expect([id, anthropicRejectsSampling(id)]).toEqual([id, false]);
+  }
+  const user = { id: "u", conversationId: "c", role: "user" as const, createdAt: 1, parts: [{ type: "text" as const, text: "hi" }] };
+  const body = buildAnthropicBody({ model: "claude-opus-5", stream: true, messages: [user], temperature: 0.2, topP: 0.9, topK: 40 });
+  for (const k of ["temperature", "top_p", "top_k"]) expect(body[k]).toBeUndefined();
+});
+
+test("a 400 about sampling params is retried once without them", async () => {
+  const calls = fakeHttpSequence([
+    { status: 400, body: '{"type":"error","error":{"type":"invalid_request_error","message":"temperature is not supported for this model"}}' },
+    { status: 200, body: fixture("anthropic-stream.txt") },
+  ]);
+  const evs = await collect(anthropicAdapter.chat(cfg, "k", { ...mixedReq, model: "claude-new-model", temperature: 0.2 }, new AbortController().signal));
+  expect(evs.some((e) => e.type === "text")).toBe(true);
+  const bodies = calls.filter((c) => c.cmd === "stream_request").map((c) => JSON.parse((c.args.req as { body: string }).body));
+  expect(bodies).toHaveLength(2);
+  expect(bodies[0].temperature).toBe(0.2);
+  expect(bodies[1].temperature).toBeUndefined();
 });

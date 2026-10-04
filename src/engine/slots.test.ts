@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { fakeHttpRoutes, jsonBody, type RoutedRequest } from "../test/routes";
-import { __resetSlots, prepareSlot, saveSlot, slotCacheEnabled, slotFileName, slotIndex, slotSupport } from "./slots";
+import { __resetSlots, claimSlot, prepareSlot, saveSlot, slotCacheEnabled, slotFileName, markSlotsUnknown, slotIndex, slotSupport } from "./slots";
 import type { ProviderConfig } from "./types";
 
 const cfg: ProviderConfig = {
@@ -88,6 +88,25 @@ describe("prepareSlot / saveSlot", () => {
     reqs.length = 0;
     await prepareSlot(cfg, undefined, "A");
     expect(actions(reqs)).toEqual(["/slots/0?action=save zeechat-B.bin", "/slots/0?action=restore zeechat-A.bin"]);
+  });
+
+  it("after a request without id_slot the holder is unknown: no save under the chat's name, its cache is restored next", async () => {
+    const reqs = server();
+    await prepareSlot(cfg, undefined, "A");
+    await saveSlot(cfg, undefined, "A");
+    await prepareSlot(cfg, undefined, "A"); // A runs again (dirty)
+    markSlotsUnknown(cfg); // e.g. a title request on the same server
+    reqs.length = 0;
+    await saveSlot(cfg, undefined, "A");
+    expect(actions(reqs)).toEqual([]);
+    await prepareSlot(cfg, undefined, "A");
+    expect(actions(reqs)).toEqual(["/slots/0?action=restore zeechat-A.bin"]);
+    // The chat's own reply (with id_slot) after a side request claims the slot back.
+    markSlotsUnknown(cfg);
+    claimSlot(cfg, "A", 0);
+    reqs.length = 0;
+    await saveSlot(cfg, undefined, "A");
+    expect(actions(reqs)).toEqual(["/slots/0?action=save zeechat-A.bin"]);
   });
 
   it("uses total_slots from /props and sends nothing when /slots is unsupported", async () => {
