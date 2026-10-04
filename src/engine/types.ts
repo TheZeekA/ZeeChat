@@ -150,6 +150,8 @@ export type Part =
   | {
       type: "text";
       text: string;
+      /** Gemini thought signature attached to this text; sent back unchanged in later turns. */
+      signature?: string;
       /** Token log-probabilities ("Show token confidence"); they spell `text` from `tokensStart`. */
       tokens?: TokenProb[];
       /** Character offset in `text` where `tokens` start (prefill / untracked text before it). Default 0. */
@@ -167,6 +169,8 @@ export type Part =
       args: Record<string, unknown>;
       status: ToolCallStatus;
       result?: string;
+      /** Gemini thought signature of this function call; must be sent back unchanged or Gemini 3 rejects the turn. */
+      signature?: string;
     }
   | { type: "tool_result"; toolCallId: string; name: string; content: string; isError?: boolean };
 
@@ -403,9 +407,11 @@ export interface UsageEvent {
 }
 
 export type StreamEvent =
-  | { type: "text"; delta: string }
+  /** `signature`: Gemini thought signature carried by this text (stored on the text part). */
+  | { type: "text"; delta: string; signature?: string }
   | { type: "reasoning"; delta: string }
-  | { type: "tool_call"; id?: string; name?: string; argsDelta: string; index?: number }
+  /** `signature`: Gemini thought signature of the function call. */
+  | { type: "tool_call"; id?: string; name?: string; argsDelta: string; index?: number; signature?: string }
   | UsageEvent
   /** Prompt-processing progress (llama.cpp `return_progress`). Transient; never persisted. */
   | { type: "progress"; processed: number; total: number; cached?: number }

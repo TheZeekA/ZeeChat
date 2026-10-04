@@ -25,6 +25,12 @@ export function sanitizeSchema(schema: unknown): unknown {
   return schema;
 }
 
+/**
+ * Placeholder Google documents for function calls that have no real thought signature (history from before
+ * signatures were kept, or calls made by another model): https://ai.google.dev/gemini-api/docs/thought-signatures
+ */
+export const SKIP_SIGNATURE = "skip_thought_signature_validator";
+
 export const JSON_TOOLS_NOTICE = "Tools were turned off for this reply: Gemini can't combine JSON output mode with function calling.";
 
 /** Gemini rejects JSON output mode together with function declarations: the explicitly chosen JSON mode wins. */
@@ -44,6 +50,9 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
 
   // functionResponse needs the function name; look it up from the call id.
   const callNames = new Map<string, string>();
+  // Gemini 3 requires the thought signature it returned on the first function call of each model step. Calls stored
+  // without one (older chats, other providers, compare runs) get Google's documented placeholder instead.
+  let modelStepNeedsSignature = true;
 
   for (const m of req.messages) {
     if (m.role === "system") {
@@ -52,10 +61,11 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
       continue;
     }
     const parts: GPart[] = [];
+    if (m.role === "assistant") modelStepNeedsSignature = true;
     for (const p of m.parts) {
       switch (p.type) {
         case "text":
-          if (p.text) parts.push({ text: p.text });
+          if (p.text) parts.push(m.role === "assistant" && p.signature ? { text: p.text, thoughtSignature: p.signature } : { text: p.text });
           break;
         case "file":
           parts.push({ text: fileAsText(p) });
@@ -65,7 +75,13 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
           break;
         case "tool_call":
           callNames.set(p.id, p.name);
-          parts.push({ functionCall: { name: p.name, args: p.args ?? {} } });
+          {
+            const part: GPart = { functionCall: { name: p.name, args: p.args ?? {} } };
+            const signature = p.signature ?? (modelStepNeedsSignature ? SKIP_SIGNATURE : undefined);
+            if (signature) part.thoughtSignature = signature;
+            modelStepNeedsSignature = false;
+            parts.push(part);
+          }
           break;
         case "tool_result":
           parts.push({
@@ -117,7 +133,9 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
 
 interface GeminiChunk {
   candidates?: Array<{
-    content?: { parts?: Array<{ text?: string; thought?: boolean; functionCall?: { name?: string; args?: unknown } }> };
+    content?: {
+      parts?: Array<{ text?: string; thought?: boolean; thoughtSignature?: string; functionCall?: { name?: string; args?: unknown } }>;
+    };
     finishReason?: string;
   }>;
   usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
@@ -161,16 +179,21 @@ export async function* parseGeminiStream(body: AsyncIterable<Uint8Array>): Async
     for (const p of cand?.content?.parts ?? []) {
       if (p.functionCall) {
         sawToolCall = true;
-        yield {
+        const ev: StreamEvent = {
           type: "tool_call",
           index: toolIndex,
           id: `gemini_${toolIndex}`,
           name: p.functionCall.name ?? "",
           argsDelta: JSON.stringify(p.functionCall.args ?? {}),
         };
+        if (p.thoughtSignature) ev.signature = p.thoughtSignature;
+        yield ev;
         toolIndex++;
-      } else if (p.text) {
-        yield { type: p.thought ? "reasoning" : "text", delta: p.text };
+      } else if (p.thought) {
+        if (p.text) yield { type: "reasoning", delta: p.text };
+      } else if (p.text || p.thoughtSignature) {
+        // A signature can also arrive on the answer text, sometimes on a final part with empty text.
+        yield p.thoughtSignature ? { type: "text", delta: p.text ?? "", signature: p.thoughtSignature } : { type: "text", delta: p.text! };
       }
     }
     if (cand?.finishReason) finish = FINISH_MAP[cand.finishReason] ?? cand.finishReason.toLowerCase();

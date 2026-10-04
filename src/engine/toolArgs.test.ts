@@ -7,6 +7,15 @@ test("accumulates fragments by index and parses at finish", () => {
   expect(a.finish()).toEqual([{ id: "c1", name: "web_search", args: { query: "rust" } }]);
 });
 
+test("a provider thought signature is carried to the completed call", () => {
+  const acc = createToolCallAccumulator();
+  acc.push({ index: 0, id: "g0", name: "web_search", argsDelta: '{"q":"x"}', signature: "sigA" });
+  acc.push({ index: 1, id: "g1", name: "web_search", argsDelta: "{}" });
+  const [a, b] = acc.finish();
+  expect(a.signature).toBe("sigA");
+  expect(b.signature).toBeUndefined();
+});
+
 test("invalid final json yields {} plus parseError", () => {
   const a = createToolCallAccumulator();
   a.push({ index: 0, id: "c1", name: "x", argsDelta: '{"a":' });

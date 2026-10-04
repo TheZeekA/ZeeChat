@@ -443,6 +443,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
               assistant.parts.push(textPart);
             }
             textPart.text += ev.delta;
+            if (ev.signature) textPart.signature = ev.signature;
             break;
           case "reasoning":
             noteToken();
@@ -531,6 +532,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       name: c.name,
       args: c.args,
       status: "running",
+      ...(c.signature ? { signature: c.signature } : {}),
     }));
     assistant.parts.push(...callParts);
     deps.onAssistant(assistant);
