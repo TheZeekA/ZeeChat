@@ -5,6 +5,9 @@ import type { ModelInfo, ProviderConfig } from "../../engine/types";
 vi.mock("../../engine/ipc", async (orig) => ({
   ...(await orig<typeof import("../../engine/ipc")>()),
   db: { upsertProvider: vi.fn().mockResolvedValue(undefined), setSettings: vi.fn().mockResolvedValue(undefined) },
+  system: {
+    gpuInfo: vi.fn().mockResolvedValue({ adapters: [{ name: "GPU", vendorId: 0x10de, dedicatedVram: 8 * 1024 ** 3, sharedMemory: 0, budget: 8 * 1024 ** 3, currentUsage: 0 }] }),
+  },
 }));
 
 import { ModelSettingsDialog, ModelSettingsHost } from "./ModelSettingsDialog";
@@ -77,4 +80,22 @@ test("the store-connected host persists to the provider", async () => {
   await waitFor(() => expect(useUi.getState().modelSettings).toBeNull());
   expect(useProviders.getState().providers[0].models[0].params).toEqual({ topK: 30 });
   expect(db.upsertProvider).toHaveBeenCalled();
+});
+
+test("shows the VRAM fit at the effective context length for Ollama models", async () => {
+  const { fakeHttpRoutes, jsonBody } = await import("../../test/routes");
+  fakeHttpRoutes((r) =>
+    r.url.endsWith("/api/show")
+      ? jsonBody({ model_info: { "general.architecture": "llama", "llama.block_count": 32, "llama.attention.head_count": 32, "llama.attention.head_count_kv": 8, "llama.embedding_length": 4096 } })
+      : r.url.endsWith("/api/ps")
+        ? jsonBody({ models: [] })
+        : undefined,
+  );
+  const llama: ModelInfo = { id: "llama3.1:8b", contextLength: 131072, sizeBytes: 4.9e9 };
+  render(<ModelSettingsDialog open onClose={() => {}} provider={{ ...ollama, models: [llama] }} model={llama} onSave={() => {}} />);
+  expect(await screen.findByText("Fits on GPU")).toBeInTheDocument();
+  expect(screen.getByText(/VRAM at 8,192 tokens/)).toBeInTheDocument();
+  // 64k context: 8 GiB of KV cache no longer fits an 8 GiB card.
+  fireEvent.change(screen.getByLabelText(/context length/i), { target: { value: "65536" } });
+  expect(await screen.findByText(/Partial offload/)).toBeInTheDocument();
 });

@@ -6,6 +6,8 @@ import { useProviders, type ModelOption } from "../../stores/providers";
 import { useSettings } from "../../stores/settings";
 import { useUi } from "../../stores/ui";
 import { Popover } from "../common/Popover";
+import { shouldPreload, warmUp } from "../../engine/models/warmup";
+import { apiKeyFor } from "../models/hooks";
 import { cn } from "../../lib/cn";
 
 /** The provider/model the next message will go to (active conversation, else default, else first). */
@@ -26,6 +28,15 @@ export function useCurrentModel(): ModelOption | undefined {
   }, [conv, providers, settings.defaultProviderId, settings.defaultModelId]);
 }
 
+/** Fire-and-forget Ollama warm-up with the chat's context window (Settings → General → Preload). */
+function preload(providerId: string, modelId: string, conversationId: string | null | undefined) {
+  const cfg = useProviders.getState().find(providerId);
+  const settings = useSettings.getState().settings;
+  if (!cfg || !shouldPreload(cfg, settings)) return;
+  const conv = conversationId ? useConversations.getState().items.find((c) => c.id === conversationId) : undefined;
+  void apiKeyFor(cfg).then((key) => warmUp(cfg, modelId, settings, key, conv));
+}
+
 export function ModelPicker() {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
@@ -41,8 +52,10 @@ export function ModelPicker() {
 
   const choose = async (providerId: string, modelId: string) => {
     setOpen(false);
+    const changed = current?.providerId !== providerId || current?.model.id !== modelId;
     if (activeId) await useConversations.getState().setModel(activeId, providerId, modelId);
     else await useSettings.getState().update({ defaultProviderId: providerId, defaultModelId: modelId });
+    if (changed) preload(providerId, modelId, activeId);
   };
 
   if (!current) {

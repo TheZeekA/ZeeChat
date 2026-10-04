@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { Conversation, Message, ProviderConfig, SearchHit } from "./types";
+import type { GpuInfo } from "./vram";
 
 export type AppErrorKind = "network" | "auth" | "db" | "io" | "parse" | "cancelled" | "unknown";
 
@@ -235,4 +236,9 @@ export const kb = {
   getChunks: (ids: number[]) => call<KbChunk[]>("kb_get_chunks", { ids }),
   conversationList: (conversationId: string) => call<string[]>("kb_conversation_list", { conversationId }),
   conversationSet: (conversationId: string, kbIds: string[]) => call<void>("kb_conversation_set", { conversationId, kbIds }),
+};
+
+export const system = {
+  /** GPUs (software adapters skipped) with VRAM budget/usage, and physical RAM (Windows; empty elsewhere). */
+  gpuInfo: () => call<GpuInfo>("gpu_info"),
 };

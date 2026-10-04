@@ -40,6 +40,14 @@ test("custom instructions persist on blur and send-key toggle persists immediate
   await waitFor(() => expect(useSettings.getState().settings.sendWithEnter).toBe(false));
 });
 
+test("preload model on select defaults on and can be switched off", async () => {
+  render(<GeneralTab />);
+  const sw = screen.getByRole("switch", { name: /preload model when selected/i });
+  expect(sw).toHaveAttribute("aria-checked", "true");
+  fireEvent.click(sw);
+  await waitFor(() => expect(useSettings.getState().settings.preloadOnSelect).toBe(false));
+});
+
 test("default model select lists provider models and stores both ids", async () => {
   render(<GeneralTab />);
   fireEvent.change(screen.getByLabelText(/default model/i), { target: { value: "p1::llama3" } });

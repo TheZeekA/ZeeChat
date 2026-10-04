@@ -3,6 +3,7 @@ pub mod db;
 pub mod error;
 pub mod fetch;
 pub mod files;
+pub mod gpu;
 pub mod http;
 pub mod kb;
 pub mod logs;
@@ -98,6 +99,7 @@ pub fn run() {
             kb::kb_get_chunks,
             kb::kb_conversation_list,
             kb::kb_conversation_set,
+            gpu::gpu_info,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -8,6 +8,8 @@ import { useSettings } from "../../stores/settings";
 import { useUi } from "../../stores/ui";
 import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
+import { FitBadge } from "../models/FitBadge";
+import { useOllamaFit } from "../models/hooks";
 import { ParamRow, ParamsEditor, ResetButton, ThinkSelect } from "./ParamsEditor";
 import { PresetNote } from "./PresetNote";
 
@@ -39,6 +41,8 @@ export function ModelSettingsDialog({ open, onClose, provider, model, onSave }: 
   const levels = thinkLevelsFor(provider.kind, provider.flavor, model, model.id);
   const thinking = canThink(provider.kind, provider.flavor, model, model.id);
   const dirty = JSON.stringify(cleanParams(draft) ?? {}) !== JSON.stringify(model.params ?? {});
+  const nCtx = contextWindowFor(resolveParams({ modelId: model.id, model: { ...model, params: draft }, settings }), model, settings);
+  const fit = useOllamaFit(provider, model.id, model.sizeBytes, nCtx);
 
   const facts = [
     provider.name,
@@ -65,7 +69,21 @@ export function ModelSettingsDialog({ open, onClose, provider, model, onSave }: 
             <ThinkSelect id="ms-think" value={draft.think} inherited={inherited.think} levels={levels} onChange={(think) => setDraft((d) => ({ ...d, think }))} />
           </ParamRow>
         )}
-        <ParamsEditor value={draft} inherited={inherited} onChange={setDraft} fields={fields} idPrefix="ms" maxContext={model.contextLength} />
+        <ParamsEditor
+          value={draft}
+          inherited={inherited}
+          onChange={setDraft}
+          fields={fields}
+          idPrefix="ms"
+          maxContext={model.contextLength}
+          contextNote={
+            fit ? (
+              <div className="flex items-center justify-end gap-2 pb-1 pr-7 text-xs text-tertiary">
+                VRAM at {nCtx.toLocaleString()} tokens <FitBadge fit={fit} nCtx={nCtx} />
+              </div>
+            ) : null
+          }
+        />
         {provider.kind !== "ollama" && fields.has("numCtx") && (
           <p className="text-xs text-tertiary">This server sets its own context size; the value here is only used to budget the conversation.</p>
         )}

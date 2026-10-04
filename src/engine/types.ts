@@ -258,6 +258,10 @@ export interface Settings {
   utilityModel?: { providerId: string; modelId: string };
   /** Windows app icon picked in Settings → General (applied by the `apply_app_icon` command). */
   appIcon: { variant: "classic" | "light" | "symbol"; color: string };
+  /** Load an Ollama model as soon as it is picked (fire-and-forget warm-up). Unset = on. */
+  preloadOnSelect?: boolean;
+  /** KV cache type the local server is configured with (OLLAMA_KV_CACHE_TYPE / -ctk), for VRAM estimates. Unset = f16. */
+  kvCacheType?: "f16" | "q8_0" | "q4_0";
   /** Knowledge bases (Settings → Knowledge). */
   knowledge: KnowledgeSettings;
 }
