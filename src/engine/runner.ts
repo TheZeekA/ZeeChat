@@ -37,6 +37,14 @@ import type {
 
 export const MAX_TOOL_ROUNDS = 8;
 
+/** Transient per-stream state for the UI (never persisted). */
+export interface LiveState {
+  /** Prompt-processing progress until the first token arrives (llama.cpp `return_progress`). */
+  progress?: { processed: number; total: number; cached?: number };
+  /** The server's id for the running completion (llama.cpp "Answer now"). */
+  completionId?: string;
+}
+
 export interface RunnerDeps {
   adapter: ProviderAdapter;
   cfg: ProviderConfig;
@@ -60,6 +68,8 @@ export interface RunnerDeps {
   summarize?(messages: Message[], previous: string | undefined, signal: AbortSignal, maxTokens: number): Promise<string>;
   /** Persists a new conversation summary (Conversation.params.contextSummary). */
   onSummary?(summary: ContextSummary): Promise<void> | void;
+  /** Transient stream state (prompt progress, completion id) whenever it changes. */
+  onLive?(live: LiveState): void;
   signal: AbortSignal;
   now?: () => number;
   newId?: () => string;
@@ -129,11 +139,22 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   };
   let firstTokenAt: number | undefined;
   let evalMs: number | undefined;
+  /** Generation speed measured by the server (preferred over our own timing). */
+  let providerTps: number | undefined;
+  let live: LiveState = {};
+  /** No token yet in the current round (prompt progress is only meaningful until then). */
+  let awaitingToken = true;
+  const setLive = (next: LiveState) => {
+    live = next;
+    deps.onLive?.(live);
+  };
   const noteToken = () => {
     if (firstTokenAt === undefined) {
       firstTokenAt = now();
       setMeta({ firstTokenMs: firstTokenAt - started });
     }
+    awaitingToken = false;
+    if (live.progress) setLive({ ...live, progress: undefined });
   };
   const finish = async (patch: Partial<MessageMeta>): Promise<Message> => {
     const end = now();
@@ -148,7 +169,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       }
     }
     const genMs = evalMs ?? (firstTokenAt !== undefined ? end - firstTokenAt : undefined);
-    if (tokensOut !== undefined && genMs !== undefined && genMs > 0) {
+    if (providerTps !== undefined) {
+      setMeta({ tokensPerSecond: Math.round(providerTps * 10) / 10 });
+    } else if (tokensOut !== undefined && genMs !== undefined && genMs > 0) {
       setMeta({ tokensPerSecond: Math.round((tokensOut / (genMs / 1000)) * 10) / 10 });
     }
     deps.onAssistant(assistant);
@@ -253,6 +276,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     // Text/reasoning parts for this round are appended after any earlier tool_call parts.
     let textPart: Extract<Part, { type: "text" }> | undefined;
     let reasoningPart: Extract<Part, { type: "reasoning" }> | undefined;
+    awaitingToken = true;
+    if (live.progress || live.completionId) setLive({});
 
     try {
       for await (const ev of deps.adapter.chat(deps.cfg, deps.apiKey, req, deps.signal)) {
@@ -280,13 +305,39 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
             sawToolCall = true;
             acc.push(ev);
             break;
-          case "usage":
-            setMeta({
-              ...(ev.tokensIn !== undefined ? { tokensIn: ev.tokensIn } : {}),
-              ...(ev.tokensOut !== undefined ? { tokensOut: ev.tokensOut } : {}),
-            });
-            if (ev.evalMs !== undefined && ev.evalMs > 0) evalMs = ev.evalMs;
+          case "retro_reasoning":
+            // The template opened <think> in the prompt: this round's text so far was reasoning.
+            if (textPart) {
+              const idx = assistant.parts.indexOf(textPart);
+              if (reasoningPart) {
+                reasoningPart.text += textPart.text;
+                if (idx !== -1) assistant.parts.splice(idx, 1);
+              } else {
+                reasoningStart = firstTokenAt ?? started;
+                reasoningPart = { type: "reasoning", text: textPart.text, durationMs: now() - reasoningStart };
+                if (idx !== -1) assistant.parts[idx] = reasoningPart;
+              }
+              textPart = undefined;
+            }
             break;
+          case "progress":
+            if (awaitingToken) {
+              setLive({ ...live, progress: { processed: ev.processed, total: ev.total, ...(ev.cached ? { cached: ev.cached } : {}) } });
+            }
+            break;
+          case "response_id":
+            setLive({ ...live, completionId: ev.id });
+            break;
+          case "usage": {
+            const patch: Partial<MessageMeta> = {};
+            for (const k of ["tokensIn", "tokensOut", "promptMs", "promptTokensPerSecond", "cachedTokens", "loadMs"] as const) {
+              if (ev[k] !== undefined) patch[k] = ev[k];
+            }
+            setMeta(patch);
+            if (ev.evalMs !== undefined && ev.evalMs > 0) evalMs = ev.evalMs;
+            if (ev.tokensPerSecond !== undefined && ev.tokensPerSecond > 0) providerTps = ev.tokensPerSecond;
+            break;
+          }
           case "done":
             finishReason = ev.finishReason;
             break;

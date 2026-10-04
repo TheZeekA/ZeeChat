@@ -71,3 +71,20 @@ test("global overflow policy defaults to truncate and is editable", async () => 
   fireEvent.change(select, { target: { value: "summarize" } });
   await waitFor(() => expect(useSettings.getState().settings.generation.overflow).toBe("summarize"));
 });
+
+test("background tasks model defaults to the chat's model and can be set and cleared", async () => {
+  render(<GeneralTab />);
+  const select = screen.getByLabelText(/background tasks model/i) as HTMLSelectElement;
+  expect(select.value).toBe("");
+  expect(screen.getByRole("option", { name: "Same as chat" })).toBeInTheDocument();
+  fireEvent.change(select, { target: { value: "p1::llama3" } });
+  await waitFor(() => expect(useSettings.getState().settings.utilityModel).toEqual({ providerId: "p1", modelId: "llama3" }));
+  fireEvent.change(select, { target: { value: "" } });
+  await waitFor(() => expect(useSettings.getState().settings.utilityModel).toBeUndefined());
+});
+
+test("a background tasks model that disappeared is flagged", () => {
+  useSettings.setState({ settings: { ...structuredClone(DEFAULT_SETTINGS), utilityModel: { providerId: "gone", modelId: "old" } }, loaded: true });
+  render(<GeneralTab />);
+  expect(screen.getByText(/no longer available/i)).toBeInTheDocument();
+});

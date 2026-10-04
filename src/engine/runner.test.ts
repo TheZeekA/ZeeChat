@@ -1,4 +1,4 @@
-import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
+import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_ROUNDS, type LiveState, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
 import type { Tool } from "./tools/types";
@@ -525,4 +525,83 @@ test("tool definitions are sent sorted by name", async () => {
   const { deps } = makeDeps(adapter, { tools: [mk("web_search"), mk("calculator"), mk("fetch_url")] });
   await runTurn(deps);
   expect(adapter.requests[0].tools?.map((t) => t.name)).toEqual(["calculator", "fetch_url", "web_search"]);
+});
+
+describe("Phase 3: stats, live state, orphan reasoning", () => {
+  test("server-reported prompt stats land on the reply; provider tok/s wins", async () => {
+    const adapter = fakeAdapter([
+      [
+        { type: "text", delta: "x" },
+        { type: "usage", tokensIn: 1200, tokensOut: 40, evalMs: 2000, tokensPerSecond: 33.33, promptMs: 300, promptTokensPerSecond: 3333.3, cachedTokens: 200, loadMs: 4100 },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const { deps } = makeDeps(adapter);
+    const final = await runTurn(deps);
+    expect(final.meta).toMatchObject({ tokensIn: 1200, tokensOut: 40, tokensPerSecond: 33.3, promptMs: 300, promptTokensPerSecond: 3333.3, cachedTokens: 200, loadMs: 4100 });
+  });
+
+  test("progress and completion id are reported live and progress clears on the first token", async () => {
+    const lives: LiveState[] = [];
+    const adapter = fakeAdapter([
+      [
+        { type: "response_id", id: "cmpl-1" },
+        { type: "progress", processed: 100, total: 400, cached: 50 },
+        { type: "progress", processed: 400, total: 400, cached: 50 },
+        { type: "reasoning", delta: "hm" },
+        { type: "progress", processed: 400, total: 400 }, // late: ignored
+        { type: "text", delta: "ok" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const { deps, persisted } = makeDeps(adapter, { onLive: (l) => lives.push(structuredClone(l)) });
+    await runTurn(deps);
+    expect(lives).toEqual([
+      { completionId: "cmpl-1" },
+      { completionId: "cmpl-1", progress: { processed: 100, total: 400, cached: 50 } },
+      { completionId: "cmpl-1", progress: { processed: 400, total: 400, cached: 50 } },
+      { completionId: "cmpl-1", progress: undefined },
+    ]);
+    // never persisted
+    expect(JSON.stringify(persisted)).not.toMatch(/progress|cmpl-1/);
+  });
+
+  test("retro_reasoning turns the text streamed so far into a reasoning part", async () => {
+    let t = 1000;
+    const adapter = fakeAdapter([
+      async function* () {
+        t += 100;
+        yield { type: "text", delta: "let me think" } as StreamEvent;
+        t += 900;
+        yield { type: "retro_reasoning" } as StreamEvent;
+        yield { type: "reasoning", delta: " more" } as StreamEvent;
+        yield { type: "text", delta: "Answer" } as StreamEvent;
+        yield { type: "done", finishReason: "stop" } as StreamEvent;
+      },
+    ]);
+    const { deps } = makeDeps(adapter, { now: () => t });
+    const final = await runTurn(deps);
+    expect(final.parts).toEqual([
+      { type: "reasoning", text: "let me think more", durationMs: 900 },
+      { type: "text", text: "Answer" },
+    ]);
+  });
+
+  test("retro_reasoning after native reasoning folds the text into it", async () => {
+    const adapter = fakeAdapter([
+      [
+        { type: "reasoning", delta: "a" },
+        { type: "text", delta: "b" },
+        { type: "retro_reasoning" },
+        { type: "text", delta: "c" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const { deps } = makeDeps(adapter);
+    const final = await runTurn(deps);
+    expect(final.parts.map((p) => [p.type, (p as { text: string }).text])).toEqual([
+      ["reasoning", "ab"],
+      ["text", "c"],
+    ]);
+  });
 });

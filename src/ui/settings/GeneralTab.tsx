@@ -17,6 +17,20 @@ export function GeneralTab() {
   useEffect(() => setInstructions(settings.customInstructions), [settings.customInstructions]);
 
   const defaultValue = settings.defaultProviderId && settings.defaultModelId ? `${settings.defaultProviderId}::${settings.defaultModelId}` : "";
+  const utility = settings.utilityModel;
+  const utilityValue = utility ? `${utility.providerId}::${utility.modelId}` : "";
+  const modelGroups = providers
+    .filter((p) => p.enabled)
+    .map((p) => (
+      <optgroup key={p.id} label={p.name}>
+        {p.models.map((m) => (
+          <option key={m.id} value={`${p.id}::${m.id}`}>
+            {m.label ?? m.id}
+          </option>
+        ))}
+      </optgroup>
+    ));
+  const utilityMissing = !!utility && !providers.some((p) => p.enabled && p.id === utility.providerId && p.models.some((m) => m.id === utility.modelId));
 
   return (
     <div>
@@ -38,17 +52,29 @@ export function GeneralTab() {
             }}
           >
             <option value="">First available</option>
-            {providers
-              .filter((p) => p.enabled)
-              .map((p) => (
-                <optgroup key={p.id} label={p.name}>
-                  {p.models.map((m) => (
-                    <option key={m.id} value={`${p.id}::${m.id}`}>
-                      {m.label ?? m.id}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
+            {modelGroups}
+          </Select>
+        </Row>
+        <Row
+          label="Background tasks model"
+          hint={
+            utilityMissing
+              ? "The chosen model is no longer available; the chat's own model is used."
+              : "Writes chat titles and summaries of old messages. A small, fast model keeps your main model free."
+          }
+          htmlFor="utility-model"
+        >
+          <Select
+            id="utility-model"
+            value={utilityValue}
+            onChange={(e) => {
+              const [providerId, modelId] = e.target.value.split("::");
+              void update({ utilityModel: providerId && modelId ? { providerId, modelId } : undefined });
+            }}
+          >
+            <option value="">Same as chat</option>
+            {utilityMissing && <option value={utilityValue}>{utility!.modelId} (unavailable)</option>}
+            {modelGroups}
           </Select>
         </Row>
         <Row label="Send with Enter" hint="Off: Enter inserts a newline and Ctrl+Enter sends." htmlFor="send-enter">

@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { FastForward } from "lucide-react";
 import { BrandMark } from "../common/Brand";
 import type { Message } from "../../engine/types";
 import { useChat } from "../../stores/chat";
@@ -8,6 +9,7 @@ import { ErrorBanner } from "./ErrorBanner";
 import { Markdown } from "./Markdown";
 import { MessageActions, PinnedBadge } from "./MessageActions";
 import { MessageStats } from "./MessageStats";
+import { PendingStatus } from "./PendingStatus";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolCallCard } from "./ToolCallCard";
 
@@ -28,6 +30,11 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
   const showReasoning = useSettings((s) => s.settings.generation.streamReasoning);
   const hasContent = message.parts.some((p) => p.type !== "reasoning" || showReasoning);
   const regenerate = () => void useChat.getState().regenerate(message.id);
+  const live = useChat((s) => (streaming ? s.live : undefined));
+  const last = message.parts[message.parts.length - 1];
+  // Nothing streamed yet (the elapsed "Loading model…" state counts from the request start).
+  const awaiting = message.parts.length === 0;
+  const canAnswerNow = streaming && last?.type === "reasoning" && !!live?.completionId && live.reasoningControl && !live.answerNowSent;
 
   return (
     <div className="group flex gap-4 py-3 fade-in" data-role="assistant">
@@ -57,6 +64,17 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
               return null;
           }
         })}
+        {canAnswerNow && (
+          <button
+            type="button"
+            onClick={() => void useChat.getState().answerNow()}
+            title="Stop thinking and write the answer now"
+            className="mb-2 flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-xs text-secondary hover:bg-hover hover:text-primary"
+          >
+            <FastForward className="h-3.5 w-3.5" /> Answer now
+          </button>
+        )}
+        {streaming && <PendingStatus live={live} awaiting={awaiting} />}
         {streaming && !hasContent && (
           <div className="flex h-7 items-center">
             <span className="h-3 w-3 animate-pulse rounded-full bg-primary" />

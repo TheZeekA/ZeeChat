@@ -112,3 +112,28 @@ test("shows the context meter for the current model, counting the draft after a 
   fireEvent.mouseEnter(meter);
   await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/Draft204/));
 });
+
+describe("think picker", () => {
+  const thinker: ProviderConfig = { ...provider, models: [{ id: "gpt-oss", reasoning: true, thinkLevels: ["low", "medium", "high"] }, { id: "plain", reasoning: false }] };
+
+  test("is hidden for models that cannot think", () => {
+    useProviders.setState({ providers: [thinker] });
+    useSettings.setState({ settings: { ...useSettings.getState().settings, defaultModelId: "plain" } });
+    render(<Composer />);
+    expect(screen.queryByRole("button", { name: /thinking/i })).not.toBeInTheDocument();
+  });
+
+  test("offers the model's levels and writes the choice to the new-chat draft", async () => {
+    useProviders.setState({ providers: [thinker] });
+    useSettings.setState({ settings: { ...useSettings.getState().settings, defaultModelId: "gpt-oss" } });
+    useChat.setState({ draft: {} });
+    render(<Composer />);
+    const btn = screen.getByRole("button", { name: /thinking/i });
+    fireEvent.click(btn);
+    expect(screen.getByRole("menuitem", { name: /default \(on\)/i })).toBeInTheDocument();
+    for (const l of ["Off", "On", "Low", "Medium", "High"]) expect(screen.getByRole("menuitem", { name: l })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "High" }));
+    expect(useChat.getState().draft.params?.think).toBe("high");
+    expect(btn).toHaveTextContent("Think: High");
+  });
+});
