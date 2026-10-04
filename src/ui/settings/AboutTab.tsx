@@ -1,26 +1,23 @@
 import { useEffect, useState } from "react";
-import { Code2, ExternalLink, FolderOpen, Globe } from "lucide-react";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
-import { fs } from "../../engine/ipc";
-import { Button } from "../common/Button";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import licence from "../../../LICENSE.txt?raw";
 import { BRAND, BrandLockup } from "../common/Brand";
 
-export const REPO_URL = "https://github.com/TheZeekA/ZeeChat";
-export const WEBSITE_URL = "https://www.zeeka.nz";
+export const SUPPORT_EMAIL = "hello@zeeka.nz";
 
-async function readVersions(): Promise<{ app: string; tauri: string }> {
+async function readVersion(): Promise<string> {
   try {
-    const { getVersion, getTauriVersion } = await import("@tauri-apps/api/app");
-    return { app: await getVersion(), tauri: await getTauriVersion() };
+    const { getVersion } = await import("@tauri-apps/api/app");
+    return await getVersion();
   } catch {
-    return { app: "dev", tauri: "" };
+    return "dev";
   }
 }
 
 export function AboutTab() {
-  const [versions, setVersions] = useState<{ app: string; tauri: string } | null>(null);
+  const [version, setVersion] = useState<string | null>(null);
   useEffect(() => {
-    void readVersions().then(setVersions);
+    void readVersion().then(setVersion);
   }, []);
 
   return (
@@ -28,10 +25,7 @@ export function AboutTab() {
       <div className="flex flex-col items-start gap-3">
         <BrandLockup height={44} />
         <p className="text-base text-secondary">{BRAND.tagline}</p>
-        <p className="text-sm text-tertiary">
-          {versions ? `Version ${versions.app}` : "Version …"}
-          {versions?.tauri ? ` · Tauri ${versions.tauri}` : ""} · Windows x64
-        </p>
+        <p className="text-sm text-tertiary">{version ? `Version ${version}` : "Version …"} · Windows x64</p>
       </div>
 
       <p className="max-w-prose text-sm leading-relaxed text-secondary">
@@ -41,40 +35,35 @@ export function AboutTab() {
         database; API keys stay in Windows Credential Manager.
       </p>
 
-      <div className="flex flex-wrap gap-2">
-        <Button variant="secondary" size="sm" onClick={() => void openUrl(REPO_URL)}>
-          <Code2 className="h-4 w-4" /> GitHub
-        </Button>
-        <Button variant="secondary" size="sm" onClick={() => void openUrl(WEBSITE_URL)}>
-          <Globe className="h-4 w-4" /> Official Website
-        </Button>
-        <Button variant="secondary" size="sm" onClick={() => void openUrl(`${REPO_URL}/releases`)}>
-          <ExternalLink className="h-4 w-4" /> Releases
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() =>
-            void fs
-              .appDataDir()
-              .then((d) => openPath(d))
-              .catch(() => {})
-          }
-        >
-          <FolderOpen className="h-4 w-4" /> Data folder
-        </Button>
-      </div>
+      <p className="text-sm text-secondary">© 2026 Zeeka Limited. All Rights Reserved.</p>
 
-      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
-        <dt className="text-tertiary">Built with</dt>
-        <dd className="text-secondary">Tauri 2 · Rust · React · Tailwind CSS · SQLite</dd>
-        <dt className="text-tertiary">Web search</dt>
-        <dd className="text-secondary">DuckDuckGo (default), Brave Search, Tavily, SearXNG</dd>
-        <dt className="text-tertiary">Brand</dt>
-        <dd className="text-secondary">Signal Bloom mark · Electric Scarlet {BRAND.scarlet} on Ink {BRAND.ink}</dd>
-        <dt className="text-tertiary">Copyright</dt>
-        <dd className="text-secondary">© 2026 Zeeka Limited. All Rights Reserved.</dd>
-      </dl>
+      <section className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium text-primary">Contact Support</h3>
+        <p className="text-sm text-secondary">
+          Questions, feedback or problems? Email{" "}
+          <a
+            href={`mailto:${SUPPORT_EMAIL}`}
+            onClick={(e) => {
+              e.preventDefault();
+              void openUrl(`mailto:${SUPPORT_EMAIL}`);
+            }}
+            className="text-accent underline-offset-2 hover:underline"
+          >
+            {SUPPORT_EMAIL}
+          </a>
+        </p>
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium text-primary">Licence Agreement</h3>
+        <pre
+          aria-label="Licence agreement"
+          tabIndex={0}
+          className="max-h-64 overflow-auto whitespace-pre-wrap selectable rounded-lg border border-line bg-elevated p-3 font-mono text-xs leading-relaxed text-secondary"
+        >
+          {licence}
+        </pre>
+      </section>
     </div>
   );
 }
