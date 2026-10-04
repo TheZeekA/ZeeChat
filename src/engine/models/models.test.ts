@@ -26,7 +26,7 @@ const provider = (over: Partial<ProviderConfig>): ProviderConfig => ({
 beforeEach(() => __clearShowCache());
 
 describe("isManagedProvider", () => {
-  it("covers Ollama, llama.cpp and LM Studio only", () => {
+  it("covers Ollama, llama.cpp, llama-swap and LM Studio only", () => {
     expect(isManagedProvider({ kind: "ollama" })).toBe(true);
     expect(isManagedProvider({ kind: "openai", flavor: "llamacpp" })).toBe(true);
     expect(isManagedProvider({ kind: "openai", flavor: "lmstudio" })).toBe(true);
@@ -250,5 +250,102 @@ describe("LM Studio", () => {
 
   it("is undefined for hosted providers", async () => {
     expect(await createManager(provider({ kind: "openai", flavor: "generic", baseUrl: "https://api.openai.com/v1" }))).toBeUndefined();
+  });
+});
+
+describe("llama-swap manager", () => {
+  const ROOT = "http://127.0.0.1:9931";
+  const cfg = provider({ id: "swap", kind: "openai", flavor: "llamaswap", baseUrl: `${ROOT}/v1` });
+  const CMD = "C:\\llama\\llama-server.exe\n--port 6103\n--model C:\\m\\Qwen3-8B-Q4_K_M.gguf\n--ctx-size 65536\n--n-gpu-layers 999\n--cache-type-k q8_0\n--cache-type-v q8_0\n--jinja";
+
+  /** llama-swap with mutable running state; upstream /health starts a model (ready on the 2nd /running poll). */
+  function swapServer(initial: Record<string, string>) {
+    const running: Record<string, string> = { ...initial };
+    const reqs = serve((r: Req) => {
+      const path = r.url.replace(ROOT, "");
+      if (path === "/v1/models")
+        return json({
+          data: ["gemma", "qwen"].map((id) => ({
+            id,
+            name: id === "qwen" ? "Qwen 3 8B" : undefined,
+            owned_by: "llama-swap",
+            meta: { llamaswap: { type: "model" }, ...(running[id] === "ready" ? { n_ctx: 65536 } : {}) },
+            status: { value: running[id] ? "loaded" : "unloaded" },
+          })),
+        });
+      if (path === "/running") {
+        const out = Object.entries(running).map(([model, state]) => ({ model, state, cmd: CMD }));
+        for (const [k, v] of Object.entries(running)) if (v === "starting") running[k] = "ready";
+        return json({ running: out });
+      }
+      const up = /^\/upstream\/([^/]+)\/health$/.exec(path);
+      if (up && r.method === "GET") {
+        running[up[1]] = "starting";
+        return json({ status: "ok" });
+      }
+      const un = /^\/api\/models\/unload(?:\/(.+))?$/.exec(path);
+      if (un && r.method === "POST") {
+        if (un[1]) delete running[un[1]];
+        else for (const k of Object.keys(running)) delete running[k];
+        return { body: "OK" };
+      }
+      return undefined;
+    });
+    return { reqs, running };
+  }
+
+  beforeEach(async () => (await import("../llamaswap")).__resetLlamaSwap());
+
+  it("is managed and picked for llamaswap providers", async () => {
+    expect(isManagedProvider({ kind: "openai", flavor: "llamaswap" })).toBe(true);
+    swapServer({});
+    expect((await createManager(cfg))?.backend).toBe("llamaswap");
+  });
+
+  it("lists every model with status, display name and the running process's parsed launch flags", async () => {
+    swapServer({ qwen: "ready" });
+    const models = await (await createManager(cfg))!.list();
+    const qwen = models.find((m) => m.id === "qwen")!;
+    expect(qwen).toMatchObject({ status: "loaded", name: "Qwen 3 8B", quantization: "Q4_K_M", loaded: { contextLength: 65536 } });
+    expect(qwen.launch).toMatchObject({ port: 6103, ctxSize: 65536, cacheTypeK: "q8_0", cacheTypeV: "q8_0", gpuLayers: "999", modelFile: "Qwen3-8B-Q4_K_M.gguf" });
+    expect(qwen.launch!.cmd).toBe(CMD);
+    expect(models.find((m) => m.id === "gemma")).toEqual({ id: "gemma", status: "unloaded" });
+  });
+
+  it("maps starting / stopping to loading / unloading", async () => {
+    swapServer({ qwen: "stopping", gemma: "starting" });
+    const { parseSwapModels, swapStatus } = await import("./llamaswap");
+    expect(swapStatus({ model: "a", state: "starting" }, undefined)).toBe("loading");
+    expect(swapStatus({ model: "a", state: "stopping" }, undefined)).toBe("unloading");
+    expect(swapStatus(undefined, "loaded")).toBe("loaded");
+    expect(swapStatus(undefined, undefined)).toBe("unloaded");
+    const models = parseSwapModels({ data: [{ id: "a" }] }, new Map([["a", { model: "a", state: "starting" }]]));
+    expect(models[0]).toMatchObject({ status: "loading", serverState: "starting" });
+  });
+
+  it("load starts the model through its upstream health endpoint and waits until it is ready", async () => {
+    const { reqs, running } = swapServer({});
+    const { llamaSwapManager } = await import("./llamaswap");
+    const mgr = llamaSwapManager(cfg, undefined, { root: ROOT, headers: {} }, { pollMs: 1 });
+    await mgr.load!("gemma");
+    expect(running.gemma).toBe("ready");
+    expect(reqs.map((r) => `${r.method} ${r.url}`)).toContain(`GET ${ROOT}/upstream/gemma/health`);
+  });
+
+  it("load gives up when the model never becomes ready", async () => {
+    serve((r: Req) => (r.url.endsWith("/health") ? json({}) : r.url.endsWith("/running") ? json({ running: [] }) : undefined));
+    const { llamaSwapManager } = await import("./llamaswap");
+    const mgr = llamaSwapManager(cfg, undefined, { root: ROOT, headers: {} }, { pollMs: 1, loadTimeoutMs: 5 });
+    await expect(mgr.load!("gemma")).rejects.toThrow(/did not become ready/);
+  });
+
+  it("unloads one model or all of them", async () => {
+    const { reqs, running } = swapServer({ qwen: "ready", gemma: "ready" });
+    const mgr = (await createManager(cfg))!;
+    await mgr.unload!({ id: "qwen" });
+    expect(running).toEqual({ gemma: "ready" });
+    await mgr.unloadAll!();
+    expect(running).toEqual({});
+    expect(reqs.filter((r) => r.method === "POST").map((r) => r.url)).toEqual([`${ROOT}/api/models/unload/qwen`, `${ROOT}/api/models/unload`]);
   });
 });

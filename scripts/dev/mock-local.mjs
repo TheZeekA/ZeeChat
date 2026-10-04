@@ -4,8 +4,14 @@
 //   llama.cpp  on http://127.0.0.1:8091    (/props, /tokenize, /models, /v1/models, /v1/chat/completions,
 //                                           /v1/chat/completions/control, /completion, /v1/completions,
 //                                           /v1/embeddings, /v1/rerank, /slots)
+//   llama-swap on http://127.0.0.1:8092    (/v1/models with meta.llamaswap + status, /running with cmd,
+//                                           /health, /api/version, POST /api/models/unload[/<id>], GET /unload,
+//                                           /upstream/<model>/… and model-routed /v1/chat/completions,
+//                                           /completion… forwarded to the llama.cpp handlers; a request for a
+//                                           model that isn't running starts it (SWAP_LOAD_MS, default 1500)
+//                                           and swaps the running one out)
 // Every request (method, path, parsed JSON body) is appended to MOCK_LOG (default ./mock-local.jsonl), so a
-// smoke test can assert exactly what the app sent. Ports: OLLAMA_PORT / LLAMA_PORT.
+// smoke test can assert exactly what the app sent. Ports: OLLAMA_PORT / LLAMA_PORT / SWAP_PORT.
 //
 // Reply behaviour (keyed on the last user message):
 //   "slow"   → prompt progress (llama.cpp) / generation crawl slowly so progress UI can be inspected
@@ -17,6 +23,7 @@ import http from "node:http";
 
 const OLLAMA_PORT = Number(process.env.OLLAMA_PORT ?? 11435);
 const LLAMA_PORT = Number(process.env.LLAMA_PORT ?? 8091);
+const SWAP_PORT = Number(process.env.SWAP_PORT ?? 8092);
 const LOG = process.env.MOCK_LOG ?? "mock-local.jsonl";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -244,10 +251,11 @@ function sseWrite(res, obj) {
   res.write(`data: ${JSON.stringify(obj)}\n\n`);
 }
 
-async function llama(req, res) {
-  const url = new URL(req.url, "http://x");
-  const body = req.method === "GET" ? undefined : await readBody(req);
-  log("llama", req, body);
+/** `pre`: a request forwarded by the llama-swap mock (body already read, path rewritten). */
+async function llama(req, res, pre) {
+  const url = new URL(pre?.path ?? req.url, "http://x");
+  const body = pre ? pre.body : req.method === "GET" ? undefined : await readBody(req);
+  if (!pre) log("llama", req, body);
   const p = url.pathname;
   if (p === "/health") return json(res, 200, { status: "ok" });
   if (p === "/props") {
@@ -354,6 +362,126 @@ async function llama(req, res) {
   json(res, 404, { error: { code: 404, message: "File Not Found", type: "not_found_error" } });
 }
 
+// ---- llama-swap ----------------------------------------------------------------------------
+// One llama-server per model, started on demand (any request naming the model, or /upstream/<model>/…),
+// swapping out the running one. Upstream requests are answered by the llama.cpp mock above.
+
+const SWAP_LOAD_MS = Number(process.env.SWAP_LOAD_MS ?? 1500);
+const swapModels = new Map([
+  ["qwen3-8b", { name: "Qwen3 8B (mock)", file: "C:\\models\\Qwen3-8B-Q4_K_M.gguf", ctx: 32768, port: 6101, ctk: "q8_0" }],
+  ["gemma3-4b", { name: "Gemma 3 4B (mock)", file: "C:\\models\\gemma-3-4b-it-Q8_0.gguf", ctx: 16384, port: 6102, ctk: "f16" }],
+]);
+/** model → "starting" | "ready" | "stopping" */
+const swapState = new Map([["qwen3-8b", "ready"]]);
+
+const swapCmd = (id) => {
+  const m = swapModels.get(id);
+  return [
+    "C:\\llama\\bin\\llama-server.exe",
+    `--port ${m.port}`,
+    `--model ${m.file}`,
+    `--alias ${id}`,
+    `--ctx-size ${m.ctx}`,
+    "--n-gpu-layers 999",
+    "--flash-attn on",
+    `--cache-type-k ${m.ctk}`,
+    `--cache-type-v ${m.ctk}`,
+    "--jinja",
+  ].join("\n");
+};
+
+const swapError = (res, code, message) => json(res, code, { src: "llama-swap", error: { code, message, type: "not_found_error" } });
+
+async function swapLoad(id) {
+  const state = swapState.get(id);
+  if (state === "ready") return;
+  if (state === "starting") {
+    while (swapState.get(id) === "starting") await sleep(50);
+    return;
+  }
+  for (const other of [...swapState.keys()]) if (other !== id) swapState.delete(other); // swap the others out
+  swapState.set(id, "starting");
+  await sleep(SWAP_LOAD_MS);
+  swapState.set(id, "ready");
+}
+
+/** Forwards to the llama.cpp mock as `id`'s llama-server. */
+async function swapForward(req, res, id, path, body) {
+  await swapLoad(id);
+  return llama(req, res, { path, body: body && typeof body === "object" && body.model ? { ...body, model: id } : body });
+}
+
+const SWAP_MODEL_ROUTES = new Set(["/v1/chat/completions", "/v1/completions", "/completion", "/infill", "/v1/embeddings", "/v1/rerank", "/rerank", "/v1/reranking", "/reranking"]);
+
+async function llamaSwap(req, res) {
+  const url = new URL(req.url, "http://x");
+  const body = req.method === "GET" ? undefined : await readBody(req);
+  log("swap", req, body);
+  const p = url.pathname;
+  if (p === "/health") {
+    res.writeHead(200, { "content-type": "text/plain" });
+    return res.end("OK");
+  }
+  if (p === "/api/version") return json(res, 200, { build_date: "2026-10-01", commit: "mock", version: "v257" });
+  if (p === "/v1/models" || p === "/models") {
+    return json(res, 200, {
+      object: "list",
+      data: [...swapModels].map(([id, m]) => {
+        const running = swapState.has(id);
+        return {
+          id,
+          object: "model",
+          created: Math.floor(Date.now() / 1000),
+          owned_by: "llama-swap",
+          name: m.name,
+          meta: { llamaswap: { type: "model" }, ...(swapState.get(id) === "ready" ? { n_ctx: m.ctx } : {}) },
+          status: { value: running ? "loaded" : "unloaded" },
+        };
+      }),
+    });
+  }
+  if (p === "/running") {
+    return json(res, 200, {
+      running: [...swapState].map(([model, state]) => ({ model, state, cmd: swapCmd(model), proxy: `http://127.0.0.1:${swapModels.get(model).port}`, ttl: 0, name: swapModels.get(model).name, description: "" })),
+    });
+  }
+  if ((p === "/api/models/unload" && req.method === "POST") || (p === "/unload" && req.method === "GET")) {
+    swapState.clear();
+    if (p === "/unload") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      return res.end("OK");
+    }
+    return json(res, 200, { msg: "ok" });
+  }
+  const un = /^\/api\/models\/unload\/(.+)$/.exec(p);
+  if (un && req.method === "POST") {
+    const id = decodeURIComponent(un[1]);
+    if (!swapModels.has(id)) return swapError(res, 404, "model not found");
+    swapState.delete(id);
+    res.writeHead(200, { "content-type": "text/plain" });
+    return res.end("OK");
+  }
+  const up = /^\/upstream\/([^/]+)(\/.*)?$/.exec(p);
+  if (up) {
+    const id = decodeURIComponent(up[1]);
+    if (!swapModels.has(id)) return swapError(res, 404, `model ${id} not found`);
+    return swapForward(req, res, id, (up[2] ?? "/") + url.search, body);
+  }
+  if (p === "/props") {
+    const id = url.searchParams.get("model");
+    if (!id) return swapError(res, 404, "no model id could be identified");
+    if (!swapModels.has(id)) return swapError(res, 404, `could not find suitable inference handler for ${id}`);
+    return swapForward(req, res, id, "/props", undefined);
+  }
+  if (SWAP_MODEL_ROUTES.has(p) && req.method === "POST") {
+    const id = body?.model;
+    if (!id) return swapError(res, 400, "missing or invalid 'model' key");
+    if (!swapModels.has(id)) return swapError(res, 404, `could not find suitable inference handler for ${id}`);
+    return swapForward(req, res, id, p, body);
+  }
+  return swapError(res, 404, "no model id could be identified");
+}
+
 const wrap = (fn) => (req, res) =>
   fn(req, res).catch((e) => {
     console.error(e);
@@ -363,3 +491,4 @@ const wrap = (fn) => (req, res) =>
 
 http.createServer(wrap(ollama)).listen(OLLAMA_PORT, "127.0.0.1", () => console.log(`mock ollama on http://127.0.0.1:${OLLAMA_PORT}`));
 http.createServer(wrap(llama)).listen(LLAMA_PORT, "127.0.0.1", () => console.log(`mock llama.cpp on http://127.0.0.1:${LLAMA_PORT}/v1`));
+http.createServer(wrap(llamaSwap)).listen(SWAP_PORT, "127.0.0.1", () => console.log(`mock llama-swap on http://127.0.0.1:${SWAP_PORT}/v1`));

@@ -4,6 +4,8 @@
 import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, ProviderFlavor, StreamEvent, UsageEvent } from "../types";
 import { readAllText, streamRequest } from "../http";
 import { alignTokens, createTokenDecoder, isLogprobsRejection, LOGPROBS_NOTICE, logprobsRejected, markLogprobsRejected, TOP_LOGPROBS, withoutLogprobs, type RawLogprob } from "../logprobs";
+import { isLlamaServer } from "../flavor";
+import { isLlamaSwapListing, listStatus, llamaServerBase, parseLaunchCmd, runningModels, type SwapListEntry } from "../llamaswap";
 import { REASONING_SERIES_RE } from "../params";
 import { markSlotsUnknown } from "../slots";
 import { createSseParser } from "../sse";
@@ -15,6 +17,7 @@ import {
   isChatModelId,
   joinUrl,
   openStream,
+  serverRoot,
   textOf,
   toolCallsOf,
   toolResultsOf,
@@ -29,6 +32,7 @@ type OaiMessage =
 /**
  * Builds a Chat Completions body. Standard fields go to every server; llama.cpp / LM Studio extras only
  * when the provider's flavor says that server is behind the URL (hosted APIs reject unknown fields).
+ * llama-swap forwards the body untouched to llama-server, so it gets the llama.cpp extras too.
  */
 export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "generic"): Record<string, unknown> {
   const messages: OaiMessage[] = [];
@@ -69,7 +73,7 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
     }
   }
   // llama.cpp (and LM Studio) treat a final assistant message as a prefill to continue; hosted APIs don't.
-  if (req.prefill && (flavor === "llamacpp" || flavor === "lmstudio")) messages.push({ role: "assistant", content: req.prefill });
+  if (req.prefill && (isLlamaServer(flavor) || flavor === "lmstudio")) messages.push({ role: "assistant", content: req.prefill });
 
   const body: Record<string, unknown> = {
     model: req.model,
@@ -107,12 +111,12 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
     body.response_format = schema ? { type: "json_schema", json_schema: { name: "response", schema } } : { type: "json_object" };
   }
 
-  if (flavor === "llamacpp" || flavor === "lmstudio") {
+  if (isLlamaServer(flavor) || flavor === "lmstudio") {
     set("top_k", req.topK);
     set("min_p", req.minP);
     set("repeat_penalty", req.repeatPenalty);
   }
-  if (flavor === "llamacpp") {
+  if (isLlamaServer(flavor)) {
     set("repeat_last_n", req.repeatLastN);
     set("dry_multiplier", req.dryMultiplier);
     set("dry_base", req.dryBase);
@@ -292,17 +296,19 @@ export function headersFor(cfg: ProviderConfig, apiKey?: string): Record<string,
   return h;
 }
 
-/** Server root for native (non-/v1) endpoints: base URL without a trailing `/v1`. */
-export const serverRoot = (baseUrl: string) => baseUrl.replace(/\/+$/, "").replace(/\/v1$/i, "");
+export { serverRoot };
 
 /** GET that never throws: undefined on any failure (404 on servers without the endpoint, etc.). */
-async function probe<T>(cfg: ProviderConfig, apiKey: string | undefined, path: string): Promise<T | undefined> {
+async function probeUrl<T>(cfg: ProviderConfig, apiKey: string | undefined, url: string): Promise<T | undefined> {
   try {
-    return await fetchJson<T>({ url: joinUrl(serverRoot(cfg.baseUrl), path), method: "GET", headers: headersFor(cfg, apiKey), timeoutMs: 5000 });
+    return await fetchJson<T>({ url, method: "GET", headers: headersFor(cfg, apiKey), timeoutMs: 5000 });
   } catch {
     return undefined;
   }
 }
+
+/** probeUrl for a path on the server root. */
+const probe = <T,>(cfg: ProviderConfig, apiKey: string | undefined, path: string) => probeUrl<T>(cfg, apiKey, joinUrl(serverRoot(cfg.baseUrl), path));
 
 interface LlamaProps {
   n_ctx?: number;
@@ -355,11 +361,47 @@ async function lmStudioModels(cfg: ProviderConfig, apiKey: string | undefined): 
 const isLlamaProps = (p: LlamaProps | undefined) =>
   !!p && typeof p === "object" && (!!p.default_generation_settings || typeof p.n_ctx === "number");
 
-/** llama.cpp answers /props; LM Studio answers its native model listing; anything else is generic. */
+/**
+ * llama-swap marks its `/models` entries (`meta.llamaswap`, `owned_by: "llama-swap"`) — checked first, as its
+ * `/props` needs a model and would start one; llama.cpp answers /props; LM Studio answers its native model
+ * listing; anything else is generic. Every probe is a read-only GET that never loads a model.
+ */
 export async function detectFlavor(cfg: ProviderConfig, apiKey?: string): Promise<ProviderFlavor> {
+  if (isLlamaSwapListing(await probeUrl<unknown>(cfg, apiKey, joinUrl(cfg.baseUrl, "/models")))) return "llamaswap";
   if (isLlamaProps(await probe<LlamaProps>(cfg, apiKey, "/props"))) return "llamacpp";
   if (await lmStudioModels(cfg, apiKey)) return "lmstudio";
   return "generic";
+}
+
+/**
+ * llama-swap: label from `name`; n_ctx from the listing (`meta.n_ctx`, only while loaded), else the running
+ * process's `--ctx-size`; vision from the running model's own /props (upstream, ready models only — never
+ * starts one). Unloaded models keep their last known context length (mergeModelLists).
+ */
+async function llamaSwapModels(cfg: ProviderConfig, apiKey: string | undefined, entries: SwapListEntry[]): Promise<ModelInfo[]> {
+  const running = (await runningModels(cfg, apiKey, { fresh: true })) ?? new Map();
+  const models: ModelInfo[] = [];
+  for (const e of entries) {
+    if (!e || typeof e.id !== "string" || !isChatModelId(e.id)) continue;
+    const id = e.id;
+    const m: ModelInfo = { id, ...guessCapabilities(id) };
+    if (typeof e.name === "string" && e.name.trim() && e.name.trim() !== id) m.label = e.name.trim();
+    const run = running.get(id);
+    const nCtx = e.meta?.n_ctx;
+    const ctx = typeof nCtx === "number" && nCtx > 0 ? nCtx : run?.cmd ? parseLaunchCmd(run.cmd).ctxSize : undefined;
+    if (ctx) m.contextLength = ctx;
+    if (run?.state === "ready" && listStatus(e) !== "unloaded") {
+      const base = await llamaServerBase(cfg, apiKey, id);
+      const props = base ? await probeUrl<LlamaProps>(cfg, apiKey, joinUrl(base, "/props")) : undefined;
+      if (isLlamaProps(props)) {
+        const n = props!.default_generation_settings?.n_ctx ?? props!.n_ctx;
+        if (!m.contextLength && typeof n === "number" && n > 0) m.contextLength = n;
+        if (typeof props!.modalities?.vision === "boolean") m.vision = props!.modalities.vision;
+      }
+    }
+    models.push(m);
+  }
+  return models.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /** Adds what the local server knows (context length, vision, size) to the plain /models listing. */
@@ -399,8 +441,11 @@ async function enrichModels(cfg: ProviderConfig, apiKey: string | undefined, mod
 /** Providers whose server answered the control endpoint with 404/400 (this session). */
 const controlUnsupported = new Set<string>();
 
-export const reasoningControlSupported = (cfg: Pick<ProviderConfig, "id" | "kind" | "flavor">) =>
-  cfg.kind === "openai" && cfg.flavor === "llamacpp" && !controlUnsupported.has(cfg.id);
+const controlKey = (cfg: Pick<ProviderConfig, "id" | "flavor">, modelId?: string) => (cfg.flavor === "llamaswap" ? `${cfg.id}|${modelId ?? ""}` : cfg.id);
+
+/** llama.cpp (llama-swap: per model, as every model runs its own llama-server). */
+export const reasoningControlSupported = (cfg: Pick<ProviderConfig, "id" | "kind" | "flavor">, modelId?: string) =>
+  cfg.kind === "openai" && isLlamaServer(cfg.flavor) && !controlUnsupported.has(controlKey(cfg, modelId));
 
 /** Test hook. */
 export const __resetReasoningControl = () => controlUnsupported.clear();
@@ -408,6 +453,7 @@ export const __resetReasoningControl = () => controlUnsupported.clear();
 /**
  * Asks llama.cpp to end the reasoning of a running completion now (`POST {root}/v1/chat/completions/control`,
  * needs `reasoning_control: true` on the request). 404/400 mark the server unsupported for the session.
+ * llama-swap: through the model's upstream passthrough, only while it is running ("unsupported" otherwise).
  */
 export async function endReasoning(
   cfg: ProviderConfig,
@@ -415,10 +461,12 @@ export async function endReasoning(
   completionId: string,
   model: string,
 ): Promise<"ok" | "unsupported" | "failed"> {
-  if (!reasoningControlSupported(cfg)) return "unsupported";
+  if (!reasoningControlSupported(cfg, model)) return "unsupported";
+  const base = await llamaServerBase(cfg, apiKey, model, { fresh: true });
+  if (!base) return "unsupported";
   try {
     const res = await streamRequest({
-      url: joinUrl(serverRoot(cfg.baseUrl), "/v1/chat/completions/control"),
+      url: joinUrl(base, "/v1/chat/completions/control"),
       method: "POST",
       headers: headersFor(cfg, apiKey),
       body: JSON.stringify({ id: completionId, action: "reasoning_end", model }),
@@ -427,7 +475,7 @@ export async function endReasoning(
     await readAllText(res.body).catch(() => "");
     if (res.status >= 200 && res.status < 300) return "ok";
     if (res.status === 404 || res.status === 400 || res.status === 405 || res.status === 501) {
-      controlUnsupported.add(cfg.id);
+      controlUnsupported.add(controlKey(cfg, model));
       return "unsupported";
     }
     return "failed";
@@ -446,6 +494,7 @@ export const openaiAdapter: ProviderAdapter = {
       headers: headersFor(cfg, apiKey),
       timeoutMs: 15000,
     });
+    if (cfg.flavor === "llamaswap") return llamaSwapModels(cfg, apiKey, (data.data ?? []) as SwapListEntry[]);
     const models: ModelInfo[] = (data.data ?? [])
       .map((m) => m.id)
       .filter((id) => typeof id === "string" && isChatModelId(id))
@@ -465,7 +514,7 @@ export const openaiAdapter: ProviderAdapter = {
       );
     let body = buildOpenAIBody(req, cfg.flavor);
     // llama.cpp picks a slot itself for a request without id_slot, possibly a chat's persisted one.
-    if (cfg.flavor === "llamacpp" && req.idSlot === undefined) markSlotsUnknown(cfg);
+    if (isLlamaServer(cfg.flavor) && req.idSlot === undefined) markSlotsUnknown(cfg, req.model);
     const notices: string[] = [];
     if (body.logprobs && logprobsRejected(cfg.id, req.model)) {
       body = withoutLogprobs(body);
@@ -490,6 +539,6 @@ export const openaiAdapter: ProviderAdapter = {
       return;
     }
     for (const message of notices) yield { type: "notice", message };
-    yield* parseOpenAIStream(opened.res.body, { completionId: cfg.flavor === "llamacpp" });
+    yield* parseOpenAIStream(opened.res.body, { completionId: isLlamaServer(cfg.flavor) });
   },
 };

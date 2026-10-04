@@ -2,6 +2,7 @@
 // plus the provider capability tables the UI and runner share.
 
 import { findPreset, presetParams } from "./presets";
+import { isLlamaServer, isLlamaServerProvider } from "./flavor";
 import type { ChatRequest, Conversation, GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind, Settings, ThinkSetting } from "./types";
 
 export type ParamKey = keyof GenParams;
@@ -105,7 +106,7 @@ export function contextWindowFor(params: GenParams, model: ModelInfo | undefined
 /**
  * The window the context meter and overflow policy work against. Explicit numCtx wins. Ollama and
  * LM Studio get the window we request/assume (contextWindowFor); llama.cpp's is fixed by the server
- * (`/props` n_ctx → contextLength). Hosted APIs only have one when the provider reports it — without
+ * (`/props` n_ctx → contextLength; llama-swap: the listing's n_ctx / the running `--ctx-size`, last known value). Hosted APIs only have one when the provider reports it — without
  * one, nothing is trimmed (never cut a 128k-token cloud chat down to the local default).
  */
 export function contextLimitFor(
@@ -118,7 +119,7 @@ export function contextLimitFor(
   const resolved = resolveParams({ modelId, model, settings, chat: conv?.params });
   if (resolved.numCtx && resolved.numCtx > 0) return Math.round(resolved.numCtx);
   if (cfg.kind === "ollama" || (cfg.kind === "openai" && cfg.flavor === "lmstudio")) return contextWindowFor(resolved, model, settings);
-  if (cfg.kind === "openai" && cfg.flavor === "llamacpp") return model?.contextLength || contextWindowFor(resolved, model, settings);
+  if (isLlamaServerProvider(cfg)) return model?.contextLength || contextWindowFor(resolved, model, settings);
   return model?.contextLength && model.contextLength > 0 ? model.contextLength : undefined;
 }
 
@@ -137,7 +138,7 @@ export function supportedParams(kind: ProviderKind, flavor?: ProviderFlavor): Re
     case "gemini":
       return new Set<ParamKey>([...STANDARD, "topK"]);
     case "openai":
-      if (flavor === "llamacpp") {
+      if (isLlamaServer(flavor)) {
         return new Set<ParamKey>([
           ...STANDARD,
           ...LOCAL_SAMPLERS,
@@ -159,7 +160,7 @@ export const REASONING_SERIES_RE = /^(o[1-9](-|$)|gpt-5)/i;
 /** Effort levels offered in the think picker (empty = on/off only). */
 export function thinkLevelsFor(kind: ProviderKind, flavor: ProviderFlavor | undefined, model: ModelInfo | undefined, modelId: string): string[] {
   if (model?.thinkLevels?.length) return model.thinkLevels;
-  if (kind === "openai" && (flavor === "llamacpp" || REASONING_SERIES_RE.test(modelId))) return ["low", "medium", "high"];
+  if (kind === "openai" && (isLlamaServer(flavor) || REASONING_SERIES_RE.test(modelId))) return ["low", "medium", "high"];
   return [];
 }
 
@@ -167,7 +168,7 @@ export function thinkLevelsFor(kind: ProviderKind, flavor: ProviderFlavor | unde
 export function canThink(kind: ProviderKind, flavor: ProviderFlavor | undefined, model: ModelInfo | undefined, modelId: string): boolean {
   if (model?.reasoning === false && !model.thinkLevels?.length) return false;
   if (kind === "anthropic") return false; // extended thinking not wired up yet
-  return model?.reasoning === true || thinkLevelsFor(kind, flavor, model, modelId).length > 0 || flavor === "llamacpp";
+  return model?.reasoning === true || thinkLevelsFor(kind, flavor, model, modelId).length > 0 || isLlamaServer(flavor);
 }
 
 /** Ollama only accepts the level strings a model declares; anything else degrades to plain "on". */

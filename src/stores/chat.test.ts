@@ -612,13 +612,13 @@ describe("Phase 8: per-chat tools, llama.cpp slots", () => {
 
     await useSettings.getState().update({ llamacppSlotCache: true });
     await useChat.getState().send("again", []);
-    expect(prepareSlot).toHaveBeenCalledWith(llama, undefined, "c1");
+    expect(prepareSlot).toHaveBeenCalledWith(llama, undefined, "c1", expect.any(String));
     expect(vi.mocked(runTurn).mock.calls[1][0].idSlot).toBe(1);
 
     await useChat.getState().open("c1"); // same chat: nothing to save
     expect(saveSlot).not.toHaveBeenCalled();
     await useChat.getState().open("c2");
-    expect(saveSlot).toHaveBeenCalledWith(llama, undefined, "c1");
+    expect(saveSlot).toHaveBeenCalledWith(llama, undefined, "c1", expect.any(String));
     useChat.getState().newChat();
     expect(saveSlot).toHaveBeenCalledTimes(1);
   });

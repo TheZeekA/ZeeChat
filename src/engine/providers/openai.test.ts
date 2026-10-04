@@ -366,7 +366,8 @@ test("serverRoot strips a trailing /v1", () => {
 test("detects llama.cpp from /props", async () => {
   const urls = routeHttp({ "http://localhost:8080/props": { status: 200, body: '{"default_generation_settings":{"n_ctx":16384},"modalities":{"vision":true}}' } });
   expect(await detectFlavor(local("http://localhost:8080/v1"))).toBe("llamacpp");
-  expect(urls).toEqual(["http://localhost:8080/props"]);
+  // the listing is checked for llama-swap first (read-only), then /props
+  expect(urls).toEqual(["http://localhost:8080/v1/models", "http://localhost:8080/props"]);
 });
 
 test("detects LM Studio from its native model listing (v1, then v0)", async () => {

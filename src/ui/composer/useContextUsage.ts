@@ -63,7 +63,7 @@ export function useContextUsage(text: string, attachments: Part[]): ContextMeter
     if (providerId) useProviders.getState().ensureFlavor(providerId);
   }, [providerId]);
   useEffect(() => {
-    if (!provider || !modelId || !history.length || !canTokenize(provider)) return;
+    if (!provider || !modelId || !history.length || !canTokenize(provider, modelId)) return;
     const ac = new AbortController();
     void (async () => {
       const apiKey = provider.hasApiKey ? ((await secrets.get(secretKeyFor(provider.id)).catch(() => null)) ?? undefined) : undefined;
@@ -93,7 +93,7 @@ export function useContextUsage(text: string, attachments: Part[]): ContextMeter
       modelId,
       draftText,
       draftParts: attachments,
-      exact: exactRev > 0 && canTokenize(provider) ? exactCounter(provider, modelId) : undefined,
+      exact: exactRev > 0 && canTokenize(provider, modelId) ? exactCounter(provider, modelId) : undefined,
       knowledge,
     });
     return { usage: limit ? usage : undefined, tokens: usage.used, policy: overflowPolicyFor(source, settings) };

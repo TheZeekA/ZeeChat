@@ -13,7 +13,7 @@ import { useOllamaFit } from "../models/hooks";
 import { ParamRow, ParamsEditor, ResetButton, ThinkSelect } from "./ParamsEditor";
 import { PresetNote } from "./PresetNote";
 
-const FLAVOR_LABEL = { llamacpp: "llama.cpp", lmstudio: "LM Studio", generic: "OpenAI-compatible" } as const;
+const FLAVOR_LABEL = { llamacpp: "llama.cpp", llamaswap: "llama-swap", lmstudio: "LM Studio", generic: "OpenAI-compatible" } as const;
 
 const formatBytes = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
 

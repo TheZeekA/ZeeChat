@@ -1,12 +1,13 @@
 // Generates a short conversation title from the first user message.
 
+import { isLlamaServerProvider } from "./flavor";
 import type { ChatRequest, ProviderAdapter, ProviderConfig } from "./types";
 
 /**
  * llama.cpp doesn't report whether a model thinks, and a thinking template (Qwen3…) thinks unless told
  * otherwise: side requests (titles, summaries) always send enable_thinking: false there.
  */
-export const thinksUnasked = (cfg: Pick<ProviderConfig, "kind" | "flavor">) => cfg.kind === "openai" && cfg.flavor === "llamacpp";
+export const thinksUnasked = (cfg: Pick<ProviderConfig, "kind" | "flavor">) => isLlamaServerProvider(cfg);
 
 const MAX_WORDS = 6;
 

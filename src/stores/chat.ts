@@ -142,14 +142,14 @@ const runs = new Set<Run>();
 /** The compare send in progress: aborting it drops its queued runs. */
 let batch: AbortController | null = null;
 /** Last chat that ran on a llama.cpp server with slot persistence: its cache is saved when the user leaves it. */
-let slotRun: { cfg: ProviderConfig; apiKey?: string; convId: string } | null = null;
+let slotRun: { cfg: ProviderConfig; apiKey?: string; convId: string; modelId?: string } | null = null;
 
 /** Leaving a chat (opening another / a new one): save its llama.cpp slot cache in the background. */
 function leaveSlot(nextId: string | null) {
   const run = slotRun;
   if (!run || run.convId === nextId) return;
   slotRun = null;
-  void saveSlot(run.cfg, run.apiKey, run.convId).catch(() => {});
+  void saveSlot(run.cfg, run.apiKey, run.convId, run.modelId).catch(() => {});
 }
 
 /** provider::model → when a reply from it last finished (this session). */
@@ -288,7 +288,7 @@ export const useChat = create<ChatState>((set, get) => {
     const usedKey = `${cfg.id}::${modelId}`;
     const local = isLocalProvider(cfg);
     const warm = Date.now() - (lastUsed.get(usedKey) ?? -Infinity) < WARM_MS;
-    const canLoad = cfg.kind === "ollama" || (cfg.kind === "openai" && cfg.flavor === "lmstudio");
+    const canLoad = cfg.kind === "ollama" || (cfg.kind === "openai" && (cfg.flavor === "lmstudio" || cfg.flavor === "llamaswap"));
     // Registered before the first await, so Stop / switching chats / a second click see it right away.
     const run: Run = {
       controller: new AbortController(),
@@ -298,7 +298,7 @@ export const useChat = create<ChatState>((set, get) => {
         startedAt: Date.now(),
         local,
         maybeLoading: local && canLoad && !warm,
-        reasoningControl: reasoningControlSupported(cfg),
+        reasoningControl: reasoningControlSupported(cfg, modelId),
         // The Answer-now fallback continues the reply afterwards, which has to wait for every reply to end.
         canContinue: canContinue(cfg, modelId) && !opts.compareGroup,
       },
@@ -363,8 +363,8 @@ export const useChat = create<ChatState>((set, get) => {
       // Compared replies leave the chat's slot alone.
       let idSlot: number | undefined;
       if (primary && slotCacheEnabled(cfg, settings)) {
-        idSlot = await prepareSlot(cfg, apiKey, conv.id).catch(() => undefined);
-        if (idSlot !== undefined) slotRun = { cfg, apiKey, convId: conv.id };
+        idSlot = await prepareSlot(cfg, apiKey, conv.id, modelId).catch(() => undefined);
+        if (idSlot !== undefined) slotRun = { cfg, apiKey, convId: conv.id, modelId };
         if (signal.aborted) return;
       }
 
@@ -392,10 +392,10 @@ export const useChat = create<ChatState>((set, get) => {
         idSlot,
         signal,
         ...(opts.compareGroup ? { meta: { compareGroup: opts.compareGroup } } : {}),
-        countTokens: canTokenize(cfg)
+        countTokens: canTokenize(cfg, modelId)
           ? async (msgs) => {
               await primeTokenCounts(cfg, apiKey, modelId, msgs, signal);
-              return canTokenize(cfg) ? exactCounter(cfg, modelId) : undefined;
+              return canTokenize(cfg, modelId) ? exactCounter(cfg, modelId) : undefined;
             }
           : undefined,
         ...summaryDeps,
@@ -438,7 +438,7 @@ export const useChat = create<ChatState>((set, get) => {
         },
       });
       // A summary request earlier in the turn may have marked the slot unknown; the reply refilled it.
-      if (idSlot !== undefined) claimSlot(cfg, conv.id, idSlot);
+      if (idSlot !== undefined) claimSlot(cfg, conv.id, idSlot, modelId);
       void useConversations.getState().touch(conv.id);
     } catch (e) {
       set({ error: toAppError(e).message });

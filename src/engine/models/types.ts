@@ -10,7 +10,9 @@ export type ManagerBackend =
   /** LM Studio REST API v1: list with loaded instances, load/unload. */
   | "lmstudio"
   /** Older LM Studio (/api/v0): read-only listing with state. */
-  | "lmstudio-v0";
+  | "lmstudio-v0"
+  /** llama-swap: listing with status + /running launch commands, load (start) / unload / unload all. */
+  | "llamaswap";
 
 export interface LoadedState {
   /** Memory the loaded model takes (weights + KV cache + buffers), bytes. */
@@ -25,7 +27,22 @@ export interface LoadedState {
   instanceIds?: string[];
 }
 
-export type ModelStatus = "loaded" | "loading" | "unloaded" | "failed";
+export type ModelStatus = "loaded" | "loading" | "unloading" | "unloaded" | "failed";
+
+/** How llama-swap launched a running model (parsed from its `cmd`). */
+export interface LaunchDetails {
+  /** Raw command line from the llama-swap config. */
+  cmd: string;
+  /** `-flag value` pairs in order ("" for switches). */
+  flags: Array<[string, string]>;
+  port?: number;
+  modelFile?: string;
+  ctxSize?: number;
+  cacheTypeK?: string;
+  cacheTypeV?: string;
+  gpuLayers?: string;
+  parallel?: number;
+}
 
 export interface ManagedModel {
   id: string;
@@ -41,6 +58,12 @@ export interface ManagedModel {
   type?: string;
   status?: ModelStatus;
   loaded?: LoadedState;
+  /** Display name from the server (llama-swap `name`). */
+  name?: string;
+  /** The server's own state word when it says more than `status` (llama-swap: "starting", "stopping"…). */
+  serverState?: string;
+  /** llama-swap: launch command of the running process. */
+  launch?: LaunchDetails;
 }
 
 export interface LoadOptions {
@@ -79,6 +102,8 @@ export interface ModelManager {
   loaded(): Promise<Map<string, LoadedState>>;
   load?(id: string, opts?: LoadOptions): Promise<void>;
   unload?(model: ManagedModel): Promise<void>;
+  /** Unloads every model (llama-swap). */
+  unloadAll?(): Promise<void>;
   remove?(id: string): Promise<void>;
   copy?(source: string, destination: string): Promise<void>;
   pull?(name: string, onProgress: (p: PullProgress) => void, signal?: AbortSignal): Promise<void>;
