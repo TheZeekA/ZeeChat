@@ -95,6 +95,8 @@ export interface RunnerDeps {
   retrieve?(query: string, maxTokens: number, signal: AbortSignal): Promise<Retrieval | undefined>;
   /** llama.cpp slot for this chat (slot persistence); sent as `id_slot`. */
   idSlot?: number;
+  /** Extra meta for the new assistant message (compare mode: its compare group). */
+  meta?: MessageMeta;
   signal: AbortSignal;
   now?: () => number;
   newId?: () => string;
@@ -196,7 +198,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         parts: [],
         createdAt: now(),
         ...(parentId ? { parentId } : {}),
-        meta: { model: deps.conv.modelId, provider: deps.cfg.name },
+        meta: { ...deps.meta, model: deps.conv.modelId, provider: deps.cfg.name },
       };
   if (notices.length) assistant.meta!.notices = [...notices];
   /** Stats of the earlier part of a continued message (merged into the final ones). */

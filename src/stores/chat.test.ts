@@ -598,3 +598,265 @@ describe("Phase 8: per-chat tools, llama.cpp slots", () => {
     expect(useChat.getState().messages.at(-1)?.parts).toEqual([{ type: "text", text: "ok" }]);
   });
 });
+
+describe("Phase 9: compare mode", () => {
+  const anthropic: ProviderConfig = {
+    id: "pa",
+    kind: "anthropic",
+    name: "Anthropic",
+    baseUrl: "https://api.anthropic.com",
+    hasApiKey: false,
+    enabled: true,
+    models: [{ id: "claude" }],
+  };
+  const gemini: ProviderConfig = {
+    id: "pg",
+    kind: "gemini",
+    name: "Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com",
+    hasApiKey: false,
+    enabled: true,
+    models: [{ id: "gem" }],
+  };
+  const ollama: ProviderConfig = {
+    id: "po",
+    kind: "ollama",
+    name: "Ollama",
+    baseUrl: "http://localhost:11434",
+    hasApiKey: false,
+    enabled: true,
+    models: [{ id: "llama3" }, { id: "qwen3" }],
+  };
+
+  beforeEach(() => {
+    useChat.setState({ liveById: {}, comparing: undefined });
+    useProviders.setState({ providers: [provider, anthropic, gemini, ollama], loaded: true });
+  });
+
+  /** Opens chat c1 (no messages) with these settings. */
+  async function openChat(c: Partial<Conversation>) {
+    useConversations.setState({ items: [{ ...conv("c1"), ...c }], loaded: true });
+    await useChat.getState().open("c1");
+  }
+
+  /** runTurn mock: each run creates reply `r-<model>` at once and finishes when released (or stopped). */
+  function gatedRunTurn() {
+    const started: RunnerDeps[] = [];
+    const gates = new Map<string, () => void>();
+    vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
+      started.push(deps);
+      const m: Message = {
+        id: `r-${deps.conv.modelId}`,
+        parentId: deps.messages.at(-1)?.id,
+        conversationId: deps.conv.id,
+        role: "assistant",
+        parts: [{ type: "text", text: "" }],
+        createdAt: 10 + started.length,
+        meta: { ...deps.meta, model: deps.conv.modelId },
+      };
+      deps.onAssistant(m);
+      await new Promise<void>((resolve) => {
+        gates.set(deps.conv.modelId, resolve);
+        deps.signal.addEventListener("abort", () => resolve());
+      });
+      (m.parts[0] as { text: string }).text = deps.signal.aborted ? "partial" : `answer from ${deps.conv.modelId}`;
+      m.meta = { ...m.meta, finishReason: deps.signal.aborted ? "aborted" : "stop" };
+      deps.onAssistant(m);
+      await deps.persist(m);
+      return m;
+    });
+    return { started, release: (model: string) => gates.get(model)?.() };
+  }
+
+  const savedLeaves = () => vi.mocked(db.setActiveLeaf).mock.calls.map((c) => c[1]);
+
+  test("hosted models stream in parallel as sibling replies; the leaf stays on the chat's own reply", async () => {
+    const { started, release } = gatedRunTurn();
+    await openChat({
+      params: {
+        numCtx: 32768,
+        compare: [
+          { providerId: "pa", modelId: "claude" },
+          { providerId: "pg", modelId: "gem" },
+        ],
+      },
+    });
+    const sending = useChat.getState().send("hi", []);
+    await vi.waitFor(() => expect(started).toHaveLength(3));
+
+    let s = useChat.getState();
+    expect(s.streaming).toBe(true);
+    const user = s.nodes.find((m) => m.role === "user")!;
+    const replies = s.nodes.filter((m) => m.role === "assistant");
+    expect(replies.map((m) => m.id).sort()).toEqual(["r-claude", "r-gem", "r-m1"]);
+    expect(replies.every((m) => m.parentId === user.id)).toBe(true);
+    const group = replies[0].meta?.compareGroup;
+    expect(group).toBeTruthy();
+    expect(replies.every((m) => m.meta?.compareGroup === group)).toBe(true);
+    expect(s.leafId).toBe("r-m1");
+    expect(s.messages.map((m) => m.id)).toEqual([user.id, "r-m1"]);
+    expect(Object.keys(s.liveById).sort()).toEqual(["r-claude", "r-gem", "r-m1"]);
+    expect(s.comparing).toMatchObject({ groupId: group, anchorId: user.id });
+    expect(s.comparing!.runs.map((r) => [r.modelId, r.messageId])).toEqual([
+      ["m1", "r-m1"],
+      ["claude", "r-claude"],
+      ["gem", "r-gem"],
+    ]);
+
+    // One run finishing leaves the others streaming; nothing runs in the background yet.
+    release("claude");
+    await vi.waitFor(() => expect(useChat.getState().liveById["r-claude"]).toBeUndefined());
+    s = useChat.getState();
+    expect(s.streaming).toBe(true);
+    expect(s.nodes.find((m) => m.id === "r-claude")!.parts).toEqual([{ type: "text", text: "answer from claude" }]);
+    expect(generateTitle).not.toHaveBeenCalled();
+
+    release("m1");
+    release("gem");
+    await sending;
+    s = useChat.getState();
+    expect(s.streaming).toBe(false);
+    expect(s.comparing).toBeUndefined();
+    expect(s.liveById).toEqual({});
+    expect(s.leafId).toBe("r-m1");
+    expect(s.branches["r-m1"]).toMatchObject({ count: 3 });
+    expect(savedLeaves()).not.toContain("r-claude");
+    expect(savedLeaves()).not.toContain("r-gem");
+    expect(savedLeaves().at(-1)).toBe("r-m1");
+    // Title generation runs once, after every reply finished.
+    await vi.waitFor(() => expect(generateTitle).toHaveBeenCalledTimes(1));
+
+    // Each compared model runs on its own provider with its own context window; one summary per send.
+    const byModel = Object.fromEntries(started.map((d) => [d.conv.modelId, d]));
+    expect(byModel.claude.cfg.id).toBe("pa");
+    expect(byModel.gem.cfg.id).toBe("pg");
+    expect(byModel.m1.conv.params?.numCtx).toBe(32768);
+    expect(byModel.claude.conv.params?.numCtx).toBeUndefined();
+    expect(byModel.m1.summarize).toBeTypeOf("function");
+    expect(byModel.claude.summarize).toBeUndefined();
+    // The chat's own model is unchanged.
+    expect(useConversations.getState().find("c1")).toMatchObject({ providerId: "p1", modelId: "m1" });
+  });
+
+  test("local models on the same host run one after another; others in parallel", async () => {
+    const { started, release } = gatedRunTurn();
+    await openChat({
+      providerId: "po",
+      modelId: "llama3",
+      params: {
+        compare: [
+          { providerId: "po", modelId: "qwen3" },
+          { providerId: "pa", modelId: "claude" },
+        ],
+      },
+    });
+    const sending = useChat.getState().send("hi", []);
+    await vi.waitFor(() => expect(started.map((d) => d.conv.modelId).sort()).toEqual(["claude", "llama3"]));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(started).toHaveLength(2); // qwen3 waits for llama3 (same Ollama host)
+    expect(useChat.getState().comparing!.runs.find((r) => r.modelId === "qwen3")!.messageId).toBeUndefined();
+
+    release("llama3");
+    await vi.waitFor(() => expect(started).toHaveLength(3));
+    expect(started[2].conv.modelId).toBe("qwen3");
+    release("qwen3");
+    release("claude");
+    await sending;
+    expect(useChat.getState().leafId).toBe("r-llama3");
+    expect(useChat.getState().streaming).toBe(false);
+  });
+
+  test("stop aborts every running reply and drops the queued ones", async () => {
+    const { started } = gatedRunTurn();
+    await openChat({
+      providerId: "po",
+      modelId: "llama3",
+      params: {
+        compare: [
+          { providerId: "po", modelId: "qwen3" },
+          { providerId: "pa", modelId: "claude" },
+        ],
+      },
+    });
+    const sending = useChat.getState().send("hi", []);
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    useChat.getState().stop();
+    await sending;
+    expect(started.every((d) => d.signal.aborted)).toBe(true);
+    expect(started).toHaveLength(2); // qwen3 never started
+    const s = useChat.getState();
+    expect(s.streaming).toBe(false);
+    expect(s.nodes.filter((m) => m.role === "assistant").map((m) => m.meta?.finishReason)).toEqual(["aborted", "aborted"]);
+  });
+
+  test("a compared reply's tool loop chains under it without moving the leaf; Keep this one shows its branch", async () => {
+    vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
+      const id = `r-${deps.conv.modelId}`;
+      const m: Message = {
+        id,
+        parentId: deps.messages.at(-1)?.id,
+        conversationId: deps.conv.id,
+        role: "assistant",
+        parts: [],
+        createdAt: 10,
+        meta: { ...deps.meta, model: deps.conv.modelId },
+      };
+      deps.onAssistant(m);
+      if (deps.conv.modelId === "claude") {
+        m.parts.push({ type: "tool_call", id: "t1", name: "calculator", args: {}, status: "done", result: "2" });
+        deps.onAssistant(m);
+        const tool: Message = {
+          id: "tool-claude",
+          conversationId: deps.conv.id,
+          role: "tool",
+          parentId: id,
+          createdAt: 20,
+          parts: [{ type: "tool_result", toolCallId: "t1", name: "calculator", content: "2" }],
+        };
+        deps.onToolMessage(tool);
+        await deps.persist(tool);
+      }
+      m.parts.push({ type: "text", text: "done" });
+      deps.onAssistant(m);
+      await deps.persist(m);
+      return m;
+    });
+    await openChat({ params: { compare: [{ providerId: "pa", modelId: "claude" }] } });
+    await useChat.getState().send("hi", []);
+
+    let s = useChat.getState();
+    const user = s.nodes.find((m) => m.role === "user")!;
+    expect(s.nodes.find((m) => m.id === "tool-claude")?.parentId).toBe("r-claude");
+    expect(s.leafId).toBe("r-m1");
+    expect(s.messages.map((m) => m.id)).toEqual([user.id, "r-m1"]);
+    expect(savedLeaves()).not.toContain("tool-claude");
+
+    vi.mocked(db.updateMessage).mockClear();
+    await useChat.getState().keepReply("r-claude");
+    s = useChat.getState();
+    expect(s.leafId).toBe("tool-claude");
+    expect(s.messages.map((m) => m.id)).toEqual([user.id, "r-claude", "tool-claude"]);
+    expect(s.nodes.find((m) => m.id === "r-claude")!.meta?.compareKept).toBe(true);
+    expect(db.updateMessage).toHaveBeenCalledWith(expect.objectContaining({ id: "r-claude", meta: expect.objectContaining({ compareKept: true }) }));
+    expect(savedLeaves().at(-1)).toBe("tool-claude");
+    expect(s.branches["r-claude"]).toMatchObject({ count: 2 });
+  });
+
+  test("Answer now targets the reply it was pressed on", async () => {
+    const { started, release } = gatedRunTurn();
+    vi.mocked(endReasoning).mockReset().mockResolvedValue("ok");
+    const llama: ProviderConfig = { ...provider, id: "pl", flavor: "llamacpp", baseUrl: "http://127.0.0.1:8080/v1", models: [{ id: "q" }] };
+    useProviders.setState({ providers: [provider, anthropic, llama] });
+    await openChat({ params: { compare: [{ providerId: "pl", modelId: "q" }] } });
+    const sending = useChat.getState().send("hi", []);
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    started.find((d) => d.conv.modelId === "q")!.onLive?.({ completionId: "cmp-1" });
+    await useChat.getState().answerNow("r-q");
+    expect(endReasoning).toHaveBeenCalledWith(llama, "sk", "cmp-1", "q");
+    expect(useChat.getState().liveById["r-q"].answerNowSent).toBe(true);
+    expect(useChat.getState().live?.answerNowSent).toBeFalsy();
+    release("m1");
+    release("q");
+    await sending;
+  });
+});
