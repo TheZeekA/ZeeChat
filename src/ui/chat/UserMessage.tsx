@@ -1,17 +1,25 @@
 import { memo, useState } from "react";
 import { FileText } from "lucide-react";
+import type { BranchInfo } from "../../engine/tree";
 import type { Message, Part } from "../../engine/types";
 import { useChat } from "../../stores/chat";
 import { Button } from "../common/Button";
+import { BranchNav, DeleteBranchDialog } from "./BranchNav";
 import { MessageActions, PinnedBadge } from "./MessageActions";
 
 export interface UserMessageProps {
   message: Message;
   editable: boolean;
-  /** False for earlier messages: editing one discards and reprocesses everything after it. */
+  /** False for earlier messages (an edit there makes a local server re-process the prompt from that point). */
   isLast?: boolean;
+  /** The chat runs on a local server (shows the re-processing hint when editing an earlier message). */
+  local?: boolean;
   /** Offer the "Keep in context" action. */
   pinnable?: boolean;
+  /** Sibling versions (edits) of this message. */
+  branch?: BranchInfo;
+  /** A reply is streaming (disables the version navigator). */
+  busy?: boolean;
 }
 
 function fileLabel(p: Extract<Part, { type: "file" }>): string {
@@ -19,7 +27,16 @@ function fileLabel(p: Extract<Part, { type: "file" }>): string {
   return ext && ext !== p.name.toUpperCase() ? ext : "FILE";
 }
 
-export const UserMessage = memo(function UserMessage({ message, editable, isLast = true, pinnable = false }: UserMessageProps) {
+export const UserMessage = memo(function UserMessage({
+  message,
+  editable,
+  isLast = true,
+  local = false,
+  pinnable = false,
+  branch,
+  busy = false,
+}: UserMessageProps) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const text = message.parts
     .filter((p) => p.type === "text")
     .map((p) => (p as { text: string }).text)
@@ -71,9 +88,10 @@ export const UserMessage = memo(function UserMessage({ message, editable, isLast
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void save();
             }}
           />
-          {!isLast && (
+          <p className="px-2 pt-1 text-xs text-tertiary">Sends as a new version; the original stays available with ‹ ›.</p>
+          {!isLast && local && (
             <p role="note" className="px-2 pt-1 text-xs text-secondary">
-              Everything after this point will be reprocessed: later messages in this chat are replaced by the new reply.
+              The local model re-reads the conversation from this point, which can take a while in a long chat.
             </p>
           )}
           <div className="mt-2 flex justify-end gap-2">
@@ -92,17 +110,22 @@ export const UserMessage = memo(function UserMessage({ message, editable, isLast
       )}
       {!editing && message.meta?.pinned && <PinnedBadge className="mt-1" />}
       {!editing && (
-        <MessageActions
-          message={message}
-          text={text}
-          onTogglePin={pinnable ? () => void useChat.getState().togglePin(message.id) : undefined}
-          onEdit={editable ? () => {
-            setDraft(text);
-            setEditing(true);
-          } : undefined}
-          className="mt-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
-        />
+        <div className="mt-1 flex items-center gap-1">
+          <MessageActions
+            message={message}
+            text={text}
+            onTogglePin={pinnable ? () => void useChat.getState().togglePin(message.id) : undefined}
+            onEdit={editable ? () => {
+              setDraft(text);
+              setEditing(true);
+            } : undefined}
+            onDeleteBranch={branch && !busy ? () => setConfirmDelete(true) : undefined}
+            className="opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+          />
+          {branch && <BranchNav messageId={message.id} branch={branch} disabled={busy} />}
+        </div>
       )}
+      {branch && <DeleteBranchDialog messageId={message.id} open={confirmDelete} onClose={() => setConfirmDelete(false)} />}
     </div>
   );
 });

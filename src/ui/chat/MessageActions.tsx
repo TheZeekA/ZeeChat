@@ -1,4 +1,4 @@
-import { Check, Copy, Pencil, Pin, PinOff, RotateCw } from "lucide-react";
+import { Check, Copy, FastForward, Pencil, Pin, PinOff, RotateCw, Trash2 } from "lucide-react";
 import type { Message } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { Tooltip } from "../common/Tooltip";
@@ -11,6 +11,10 @@ export interface MessageActionsProps {
   onEdit?(): void;
   /** "Keep in context" toggle (meta.pinned). */
   onTogglePin?(): void;
+  /** Continue a reply that ended (offered here when it isn't obviously cut off). */
+  onContinue?(): void;
+  /** Delete this version and everything after it (messages with siblings). */
+  onDeleteBranch?(): void;
   className?: string;
 }
 
@@ -24,7 +28,7 @@ function metaLabel(m: Message): string | undefined {
   return bits.length ? bits.join(" · ") : undefined;
 }
 
-export function MessageActions({ message, text, onRegenerate, onEdit, onTogglePin, className }: MessageActionsProps) {
+export function MessageActions({ message, text, onRegenerate, onEdit, onTogglePin, onContinue, onDeleteBranch, className }: MessageActionsProps) {
   const { copied, copy } = useCopy(text);
   const meta = metaLabel(message);
   const btn = "flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-hover hover:text-primary";
@@ -59,6 +63,20 @@ export function MessageActions({ message, text, onRegenerate, onEdit, onTogglePi
         <Tooltip label="Regenerate">
           <button type="button" aria-label="Regenerate response" className={btn} onClick={onRegenerate}>
             <RotateCw className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      )}
+      {onContinue && (
+        <Tooltip label="Continue">
+          <button type="button" aria-label="Continue response" className={btn} onClick={onContinue}>
+            <FastForward className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      )}
+      {onDeleteBranch && (
+        <Tooltip label="Delete this version">
+          <button type="button" aria-label="Delete this version" className={btn} onClick={onDeleteBranch}>
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
       )}

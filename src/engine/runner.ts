@@ -51,8 +51,20 @@ export interface RunnerDeps {
   apiKey?: string;
   settings: Settings;
   conv: Conversation;
-  /** Full history up to and including the latest user message. */
+  /**
+   * Linear history (the active branch) up to and including the latest user message. The new assistant
+   * message's parentId is the last of these; tool messages chain after it.
+   */
   messages: Message[];
+  /** "Start reply with…": the reply starts with this text, sent as an assistant prefill (canContinue providers). */
+  prefill?: string;
+  /**
+   * Continue this (partial) assistant message instead of starting a new one: its visible text is sent as
+   * the prefill and streamed text is appended to it. `messages` must not include it.
+   */
+  continueFrom?: Message;
+  /** Ask the model not to think (Answer-now fallback); implied whenever a prefill is sent. */
+  noThink?: boolean;
   tools: Tool[];
   /** Called with the (mutating) assistant message on creation and after every event. */
   onAssistant(m: Message): void;
@@ -104,6 +116,22 @@ export function foldSystemIntoFirstUser(system: string, messages: Message[]): Me
   return out;
 }
 
+/** A continued message's meta without the previous run's outcome and per-request figures. */
+function continuedMeta(meta: MessageMeta | undefined): MessageMeta {
+  const {
+    error: _e,
+    finishReason: _f,
+    tokensOut: _o,
+    tokensEstimated: _te,
+    tokensPerSecond: _t,
+    durationMs: _d,
+    notices: _n,
+    contextDropped: _c,
+    ...rest
+  } = meta ?? {};
+  return rest;
+}
+
 export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const now = deps.now ?? Date.now;
   const newId = deps.newId ?? nanoid;
@@ -119,15 +147,39 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const history: Message[] = stripUnsupported([...deps.messages], supportsVision, notices);
   const baseNotices = [...notices];
 
-  const assistant: Message = {
-    id: newId(),
-    conversationId: deps.conv.id,
-    role: "assistant",
-    parts: [],
-    createdAt: now(),
-    meta: { model: deps.conv.modelId, provider: deps.cfg.name },
-  };
+  const cont = deps.continueFrom;
+  const parentId = deps.messages[deps.messages.length - 1]?.id;
+  const assistant: Message = cont
+    ? { ...cont, parts: cont.parts.map((p) => ({ ...p })), meta: { ...continuedMeta(cont.meta), model: deps.conv.modelId, provider: deps.cfg.name } }
+    : {
+        id: newId(),
+        conversationId: deps.conv.id,
+        role: "assistant",
+        parts: [],
+        createdAt: now(),
+        ...(parentId ? { parentId } : {}),
+        meta: { model: deps.conv.modelId, provider: deps.cfg.name },
+      };
   if (notices.length) assistant.meta!.notices = [...notices];
+  /** Stats of the earlier part of a continued message (merged into the final ones). */
+  const prev = cont ? { tokensOut: cont.meta?.tokensOut, durationMs: cont.meta?.durationMs, estimated: cont.meta?.tokensEstimated } : undefined;
+
+  // The prefill is the visible text only (reasoning is never sent back); trailing whitespace is trimmed
+  // (Anthropic rejects it, and it tokenizes badly everywhere).
+  let prefillPart: Extract<Part, { type: "text" }> | undefined;
+  if (cont) {
+    const last = assistant.parts[assistant.parts.length - 1];
+    if (last?.type === "text") {
+      last.text = last.text.trimEnd();
+      prefillPart = last;
+    }
+  } else if (deps.prefill?.trim()) {
+    prefillPart = { type: "text", text: deps.prefill.trimEnd() };
+    assistant.parts.push(prefillPart);
+  }
+  const prefill = prefillPart?.text || undefined;
+  const charsOf = () => assistant.parts.reduce((n, p) => n + (p.type === "text" || p.type === "reasoning" ? p.text.length : 0), 0);
+  const charsAtStart = charsOf();
   deps.onAssistant(assistant);
 
   const setMeta = (patch: Partial<MessageMeta>) => {
@@ -162,7 +214,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     // tokens per second over the generation phase (after the first token)
     let tokensOut = assistant.meta?.tokensOut;
     if (tokensOut === undefined) {
-      const chars = assistant.parts.reduce((n, p) => n + (p.type === "text" || p.type === "reasoning" ? p.text.length : 0), 0);
+      const chars = charsOf() - charsAtStart;
       if (chars > 0) {
         tokensOut = Math.max(1, Math.round(chars / 4));
         setMeta({ tokensOut, tokensEstimated: true });
@@ -173,6 +225,15 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       setMeta({ tokensPerSecond: Math.round(providerTps * 10) / 10 });
     } else if (tokensOut !== undefined && genMs !== undefined && genMs > 0) {
       setMeta({ tokensPerSecond: Math.round((tokensOut / (genMs / 1000)) * 10) / 10 });
+    }
+    if (prev) {
+      // Continued: totals cover the whole message; speed and timings describe the latest part.
+      const m = assistant.meta!;
+      setMeta({
+        tokensOut: prev.tokensOut !== undefined || m.tokensOut !== undefined ? (prev.tokensOut ?? 0) + (m.tokensOut ?? 0) : undefined,
+        durationMs: (prev.durationMs ?? 0) + (m.durationMs ?? 0),
+        tokensEstimated: prev.estimated || m.tokensEstimated || undefined,
+      });
     }
     deps.onAssistant(assistant);
     await deps.persist(assistant);
@@ -191,13 +252,13 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   let summaryError: string | undefined;
 
   /** Fits the history into the context window per the overflow policy; a string = refuse to send. */
-  const prepare = async (): Promise<{ system?: string; messages: Message[] } | string> => {
+  const prepare = async (firstRound: boolean): Promise<{ system?: string; messages: Message[] } | string> => {
     let system = baseSystem;
     let messages = history;
     const toolTokens = estimateToolTokens(toolDefs);
     if (limit !== undefined) {
       const budget = contextBudget(limit, params.maxTokens);
-      const fixed = estimateSystemTokens(system) + toolTokens;
+      const fixed = estimateSystemTokens(system) + toolTokens + (prefill && firstRound ? estimateSystemTokens(prefill) : 0);
       let count: TokenCounter | undefined;
       try {
         count = await deps.countTokens?.(history);
@@ -256,14 +317,21 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     return { system, messages };
   };
 
+  /** Last message of this turn's chain (tool messages hang below the assistant, one after another). */
+  let tail = assistant.id;
+
   for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
-    const prepared = await prepare();
+    const prepared = await prepare(round === 1);
     if (deps.signal.aborted) return finish({ finishReason: "aborted" });
     if (typeof prepared === "string") return finish({ error: prepared, finishReason: "context_overflow" });
 
     // `reasoning` is only set for models that may think (see effectiveThink): Ollama 400s otherwise, and an
     // explicit false matters because thinking models (qwen3, deepseek-r1…) think when the flag is omitted.
     const req: ChatRequest = { ...params, model: deps.conv.modelId, stream: true, messages: prepared.messages };
+    // A prefilled reply is answer text: thinking can't come first any more.
+    if (req.reasoning !== undefined && (deps.noThink || prefill)) req.reasoning = false;
+    // Later tool rounds resend this message (prefix included) as history instead.
+    if (round === 1 && prefill) req.prefill = prefill;
     if (prepared.system) req.system = prepared.system;
     if (toolDefs) req.tools = toolDefs;
 
@@ -274,7 +342,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     let errored = false;
 
     // Text/reasoning parts for this round are appended after any earlier tool_call parts.
-    let textPart: Extract<Part, { type: "text" }> | undefined;
+    let textPart: Extract<Part, { type: "text" }> | undefined = round === 1 ? prefillPart : undefined;
     let reasoningPart: Extract<Part, { type: "reasoning" }> | undefined;
     awaitingToken = true;
     if (live.progress || live.completionId) setLive({});
@@ -307,7 +375,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
             break;
           case "retro_reasoning":
             // The template opened <think> in the prompt: this round's text so far was reasoning.
-            if (textPart) {
+            if (textPart && textPart !== prefillPart) {
               const idx = assistant.parts.indexOf(textPart);
               if (reasoningPart) {
                 reasoningPart.text += textPart.text;
@@ -394,6 +462,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       conversationId: deps.conv.id,
       role: "tool",
       createdAt: now(),
+      parentId: tail,
       parts: results.map((r) => ({
         type: "tool_result",
         toolCallId: r.part.id,
@@ -405,6 +474,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     deps.onToolMessage(toolMessage);
     await deps.persist(toolMessage);
     history.push(assistantSnapshot, toolMessage);
+    tail = toolMessage.id;
 
     if (deps.signal.aborted) return finish({ finishReason: "aborted" });
   }

@@ -76,6 +76,8 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
     }
     push(m.role === "assistant" ? "model" : "user", parts);
   }
+  // A final model turn is continued (best effort: Gemini has no documented prefill).
+  if (req.prefill) push("model", [{ text: req.prefill }]);
 
   const body: Record<string, unknown> = {};
   if (systemParts.length) body.systemInstruction = { parts: [{ text: systemParts.join("\n\n") }] };

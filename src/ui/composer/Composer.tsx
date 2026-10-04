@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Paperclip, Plus, SlidersHorizontal, Square } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { ArrowUp, Paperclip, PenLine, Plus, SlidersHorizontal, Square, X } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { filesFromDataTransfer, partsFromFiles, partsFromPaths, pickFiles } from "../../engine/attachments";
 import type { Part } from "../../engine/types";
 import { cn } from "../../lib/cn";
-import { useChat } from "../../stores/chat";
+import { chatCapabilities, useChat } from "../../stores/chat";
+import { useConversations } from "../../stores/conversations";
+import { useProviders } from "../../stores/providers";
 import { useSettings } from "../../stores/settings";
 import { MenuItem, Popover } from "../common/Popover";
 import { Tooltip } from "../common/Tooltip";
@@ -29,6 +31,9 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
   const [plusOpen, setPlusOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  /** "Start reply with…": text the reply must begin with (assistant prefill), when the provider can continue. */
+  const [replyStartOn, setReplyStartOn] = useState(false);
+  const [replyStart, setReplyStart] = useState("");
   const textarea = useRef<HTMLTextAreaElement>(null);
   const plusBtn = useRef<HTMLButtonElement>(null);
   const toolsBtn = useRef<HTMLButtonElement>(null);
@@ -37,6 +42,11 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
   const sendWithEnter = useSettings((s) => s.settings.sendWithEnter);
   const canSend = !streaming && (text.trim().length > 0 || attachments.length > 0);
   const context = useContextUsage(text, attachments);
+  const activeId = useChat((s) => s.activeId);
+  const providers = useProviders((s) => s.providers);
+  const conversations = useConversations((s) => s.items);
+  // Recomputed when the chat or its provider changes.
+  const canPrefill = useMemo(() => chatCapabilities(activeId).canContinue, [activeId, providers, conversations]);
 
   useEffect(() => {
     if (prefill) {
@@ -92,10 +102,17 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
     if (!canSend) return;
     const t = text;
     const a = attachments;
+    const prefill = canPrefill && replyStartOn ? replyStart.trim() : "";
     setText("");
     setAttachments([]);
     setErrors([]);
-    await useChat.getState().send(t, a);
+    if (prefill) {
+      setReplyStart("");
+      setReplyStartOn(false);
+      await useChat.getState().send(t, a, { prefill });
+    } else {
+      await useChat.getState().send(t, a);
+    }
     textarea.current?.focus();
   };
 
@@ -150,6 +167,30 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
             ))}
           </div>
         )}
+        {canPrefill && replyStartOn && (
+          <div className="flex items-center gap-2 px-5 pt-3 text-sm">
+            <PenLine className="h-3.5 w-3.5 shrink-0 text-tertiary" />
+            <input
+              aria-label="Start reply with"
+              placeholder="Start reply with…"
+              value={replyStart}
+              onChange={(e) => setReplyStart(e.target.value)}
+              className="selectable min-w-0 flex-1 bg-transparent text-secondary outline-none placeholder:text-tertiary"
+            />
+            <button
+              type="button"
+              aria-label="Remove reply start"
+              onClick={() => {
+                setReplyStartOn(false);
+                setReplyStart("");
+                textarea.current?.focus();
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded-full text-tertiary hover:bg-hover hover:text-primary"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         <textarea
           ref={textarea}
           aria-label="Message"
@@ -183,6 +224,22 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
             <SlidersHorizontal className="h-4 w-4" /> Tools
           </button>
           <ThinkPicker />
+          {canPrefill && (
+            <Tooltip label="Start the reply with your own words">
+              <button
+                type="button"
+                aria-label="Start reply with"
+                aria-pressed={replyStartOn}
+                onClick={() => setReplyStartOn((on) => !on)}
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-full text-primary hover:bg-hover",
+                  replyStartOn && "bg-hover",
+                )}
+              >
+                <PenLine className="h-4 w-4" />
+              </button>
+            </Tooltip>
+          )}
           <div className="flex-1" />
           {context && <ContextMeter data={context} />}
           {streaming ? (

@@ -1,9 +1,10 @@
-// Active conversation: messages, streaming state, send/stop/regenerate/edit.
+// Active conversation: the message tree, its visible branch, streaming state, and the actions on it
+// (send/stop/regenerate/edit/continue, branch switching and deletion).
 
 import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { db, secrets, toAppError } from "../engine/ipc";
-import { getAdapter, isLocalUrl } from "../engine/providers";
+import { canContinue, getAdapter, isLocalUrl } from "../engine/providers";
 import { endReasoning, reasoningControlSupported } from "../engine/providers/openai";
 import { requestParams } from "../engine/params";
 import { runTurn, type LiveState } from "../engine/runner";
@@ -12,6 +13,18 @@ import { utilityTarget } from "../engine/utility";
 import { generateTitle } from "../engine/title";
 import { canTokenize, exactCounter, primeTokenCounts } from "../engine/tokenize";
 import { enabledTools } from "../engine/tools/registry";
+import {
+  branchInfo,
+  buildTree,
+  latestLeaf,
+  leafAfterDelete,
+  pathTo,
+  regenerateAnchor,
+  resolveLeaf,
+  siblingsOf,
+  subtreeIds,
+  type BranchInfo,
+} from "../engine/tree";
 import type { Conversation, Message, Part, ProviderConfig } from "../engine/types";
 import { useConversations } from "./conversations";
 import { secretKeyFor, useProviders } from "./providers";
@@ -32,11 +45,28 @@ export interface ChatLive extends LiveState {
   reasoningControl: boolean;
   /** "Answer now" was sent for this completion. */
   answerNowSent?: boolean;
+  /** The provider can continue a partial reply (Answer-now fallback: stop, then continue without thinking). */
+  canContinue?: boolean;
+}
+
+/** Options for a reply run (Phases 5/9 reuse these through `regenerate`). */
+export interface ReplyOptions {
+  /** "Start reply with…": assistant prefill (ignored when the provider can't continue). */
+  prefill?: string;
+  /** Run on this provider/model instead of the chat's (the chat's own model is left unchanged). */
+  target?: { providerId: string; modelId: string };
 }
 
 interface ChatState {
   activeId: string | null;
+  /** The visible branch: root → active leaf. What the UI renders and the runner receives. */
   messages: Message[];
+  /** Every message of the conversation (all branches). */
+  nodes: Message[];
+  /** Leaf of the visible branch. */
+  leafId?: string;
+  /** Sibling navigation for the messages on the visible branch that have siblings. */
+  branches: Record<string, BranchInfo>;
   streaming: boolean;
   /** Transient state of the running reply. */
   live?: ChatLive;
@@ -45,12 +75,23 @@ interface ChatState {
   draft: ChatDraft;
   open(id: string): Promise<void>;
   newChat(): void;
-  send(text: string, attachments: Part[]): Promise<void>;
+  send(text: string, attachments: Part[], opts?: Pick<ReplyOptions, "prefill">): Promise<void>;
   stop(): void;
-  /** llama.cpp: ends the model's reasoning now so it starts answering. */
+  /**
+   * Ends the model's reasoning so it starts answering: llama.cpp's reasoning control when available,
+   * else (providers that can continue) stop, then continue the same reply without thinking.
+   */
   answerNow(): Promise<void>;
-  regenerate(messageId: string): Promise<void>;
+  /** New sibling reply to the user message that prompted `messageId` (earlier replies are kept). */
+  regenerate(messageId: string, opts?: ReplyOptions): Promise<void>;
+  /** New sibling user message with `text` (attachments kept), then a reply to it. */
   edit(messageId: string, text: string): Promise<void>;
+  /** Continues the partial assistant reply at the end of the visible branch (providers where `canContinue`). */
+  continueMessage(messageId: string, opts?: { noThink?: boolean }): Promise<void>;
+  /** Shows a sibling branch of `messageId`: -1/+1 = previous/next, or a sibling id. Lands on its latest leaf. */
+  switchBranch(messageId: string, to: -1 | 1 | string): Promise<void>;
+  /** Deletes `messageId` and everything below it. */
+  deleteBranch(messageId: string): Promise<void>;
   /** "Keep in context": toggles meta.pinned so the overflow policy never drops the message. */
   togglePin(messageId: string): Promise<void>;
   clearError(): void;
@@ -62,10 +103,24 @@ export type ChatDraft = Pick<Conversation, "systemPrompt" | "params">;
 let controller: AbortController | null = null;
 /** Target of the running reply, for "Answer now". */
 let liveTarget: { cfg: ProviderConfig; apiKey?: string; modelId: string } | null = null;
+/** Set by the Answer-now fallback: once this run has stopped, continue the reply without thinking. */
+let answerNowAfter: AbortSignal | null = null;
 /** provider::model → when a reply from it last finished (this session). */
 const lastUsed = new Map<string, number>();
 
 const apiKeyFor = async (cfg: ProviderConfig) => (cfg.hasApiKey ? ((await secrets.get(secretKeyFor(cfg.id))) ?? undefined) : undefined);
+
+/** State showing `leafId`'s branch of `nodes` (falls back to the latest activity when it is unknown). */
+function view(nodes: Message[], leafId: string | undefined) {
+  const tree = buildTree(nodes);
+  const leaf = resolveLeaf(tree, leafId);
+  const messages = pathTo(tree, leaf);
+  return { nodes, leafId: leaf, messages, branches: branchInfo(tree, messages) };
+}
+
+const saveLeaf = (conversationId: string, leafId: string | undefined) => db.setActiveLeaf(conversationId, leafId ?? null).catch(() => {});
+
+const clone = (m: Message): Message => ({ ...m, parts: m.parts.map((p) => ({ ...p })), meta: m.meta ? { ...m.meta } : undefined });
 
 /**
  * Where background tasks (titles, summaries) run: the utility model when one is set, else the chat's.
@@ -94,15 +149,37 @@ function resolveTarget(conv: Conversation | undefined): { cfg: ProviderConfig; m
   return { cfg, modelId };
 }
 
+/**
+ * What the chat's provider supports, for the UI: `canContinue` (Continue button, "Start reply with…"),
+ * `local` (edits of earlier messages make a local server re-process the prompt from there).
+ */
+export function chatCapabilities(conversationId: string | null): { canContinue: boolean; local: boolean } {
+  const conv = conversationId ? useConversations.getState().find(conversationId) : undefined;
+  const target = resolveTarget(conv);
+  return { canContinue: !!target && canContinue(target.cfg), local: !!target && isLocalProvider(target.cfg) };
+}
+
 export const useChat = create<ChatState>((set, get) => {
-  /** Runs one assistant turn for the active conversation with the given history. */
-  const runFor = async (conv: Conversation, history: Message[]) => {
-    const target = resolveTarget(conv);
+  /**
+   * Runs one assistant turn for the active conversation with the given linear history (the visible branch
+   * up to the prompting message). New messages hang below the history's last message and become the leaf.
+   */
+  const runFor = async (
+    conv: Conversation,
+    history: Message[],
+    opts: ReplyOptions & { continueFrom?: Message; noThink?: boolean } = {},
+  ): Promise<void> => {
+    const override = opts.target
+      ? useProviders.getState().providers.find((p) => p.id === opts.target!.providerId && p.enabled)
+      : undefined;
+    const target = override ? { cfg: override, modelId: opts.target!.modelId } : resolveTarget(conv);
     if (!target) {
       set({ error: "No provider or model is configured. Add one in Settings → Providers.", streaming: false });
       return;
     }
-    if (conv.providerId !== target.cfg.id || conv.modelId !== target.modelId) {
+    if (override) {
+      conv = { ...conv, providerId: target.cfg.id, modelId: target.modelId };
+    } else if (conv.providerId !== target.cfg.id || conv.modelId !== target.modelId) {
       await useConversations.getState().setModel(conv.id, target.cfg.id, target.modelId);
       conv = { ...conv, providerId: target.cfg.id, modelId: target.modelId };
     }
@@ -125,21 +202,29 @@ export const useChat = create<ChatState>((set, get) => {
     set({
       streaming: true,
       error: undefined,
-      live: { startedAt: Date.now(), local, maybeLoading: local && canLoad && !warm, reasoningControl: reasoningControlSupported(cfg) },
+      live: {
+        startedAt: Date.now(),
+        local,
+        maybeLoading: local && canLoad && !warm,
+        reasoningControl: reasoningControlSupported(cfg),
+        canContinue: canContinue(cfg),
+      },
     });
 
     let lastPersist = 0;
     let persistTimer: ReturnType<typeof setTimeout> | undefined;
-    const inserted = new Set<string>();
+    // A continued message is already in the database.
+    const inserted = new Set<string>(opts.continueFrom ? [opts.continueFrom.id] : []);
 
+    // A new message extends the visible branch (it hangs below the current leaf) and becomes the leaf.
     const upsert = (m: Message) => {
       set((s) => {
-        const idx = s.messages.findIndex((x) => x.id === m.id);
-        const copy = { ...m, parts: m.parts.map((p) => ({ ...p })), meta: m.meta ? { ...m.meta } : undefined };
-        if (idx === -1) return { messages: [...s.messages, copy] };
-        const next = s.messages.slice();
-        next[idx] = copy;
-        return { messages: next };
+        const copy = clone(m);
+        const idx = s.nodes.findIndex((x) => x.id === m.id);
+        if (idx === -1) return view([...s.nodes, copy], copy.id);
+        const nodes = s.nodes.slice();
+        nodes[idx] = copy;
+        return { nodes, messages: s.messages.map((x) => (x.id === m.id ? copy : x)) };
       });
     };
 
@@ -149,19 +234,24 @@ export const useChat = create<ChatState>((set, get) => {
       if (!inserted.has(m.id)) {
         inserted.add(m.id);
         await db.appendMessage(snapshot);
+        await saveLeaf(conv.id, m.id);
       } else {
         await db.updateMessage(snapshot);
       }
     };
 
+    let final: Message | undefined;
     try {
-      await runTurn({
+      final = await runTurn({
         adapter,
         cfg,
         apiKey,
         settings,
         conv,
         messages: history,
+        prefill: canContinue(cfg) ? opts.prefill : undefined,
+        continueFrom: opts.continueFrom,
+        noThink: opts.noThink,
         tools: enabledTools(settings),
         signal,
         countTokens: canTokenize(cfg)
@@ -220,6 +310,18 @@ export const useChat = create<ChatState>((set, get) => {
       }
       set({ streaming: false, live: undefined });
     }
+    // Answer-now fallback: the stream was stopped mid-reasoning; continue the reply without thinking.
+    if (answerNowAfter === signal) {
+      answerNowAfter = null;
+      if (final && get().activeId === conv.id) await get().continueMessage(final.id, { noThink: true });
+    }
+  };
+
+  /** The active conversation, when actions on it are allowed (not while streaming). */
+  const activeConv = () => {
+    const { activeId, streaming } = get();
+    if (!activeId || streaming) return undefined;
+    return useConversations.getState().find(activeId);
   };
 
   const maybeTitle = (conv: Conversation, firstUserText: string) => {
@@ -241,16 +343,20 @@ export const useChat = create<ChatState>((set, get) => {
   return {
     activeId: null,
     messages: [],
+    nodes: [],
+    leafId: undefined,
+    branches: {},
     streaming: false,
     error: undefined,
     draft: {},
 
     async open(id) {
       if (get().streaming) get().stop();
-      set({ activeId: id, messages: [], error: undefined });
+      set({ activeId: id, ...view([], undefined), error: undefined });
       try {
-        const messages = await db.listMessages(id);
-        if (get().activeId === id) set({ messages });
+        const [nodes, stored] = await Promise.all([db.listMessages(id), db.getConversation(id).catch(() => undefined)]);
+        const leaf = stored?.activeLeafId ?? useConversations.getState().find(id)?.activeLeafId;
+        if (get().activeId === id) set(view(nodes, leaf));
       } catch (e) {
         set({ error: toAppError(e).message });
       }
@@ -258,10 +364,10 @@ export const useChat = create<ChatState>((set, get) => {
 
     newChat() {
       if (get().streaming) get().stop();
-      set({ activeId: null, messages: [], error: undefined, draft: {} });
+      set({ activeId: null, ...view([], undefined), error: undefined, draft: {} });
     },
 
-    async send(text, attachments) {
+    async send(text, attachments, opts) {
       const trimmed = text.trim();
       if (!trimmed && attachments.length === 0) return;
       if (get().streaming) return;
@@ -274,23 +380,25 @@ export const useChat = create<ChatState>((set, get) => {
           return;
         }
         conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
-        set({ activeId: conv.id, messages: [], draft: {} });
+        set({ activeId: conv.id, ...view([], undefined), draft: {} });
       }
 
       const parts: Part[] = [];
       if (trimmed) parts.push({ type: "text", text: trimmed });
       parts.push(...attachments);
-      const user: Message = { id: nanoid(), conversationId: conv.id, role: "user", parts, createdAt: Date.now() };
-      set((s) => ({ messages: [...s.messages, user], error: undefined }));
+      const parentId = get().leafId;
+      const user: Message = { id: nanoid(), conversationId: conv.id, role: "user", parts, createdAt: Date.now(), ...(parentId ? { parentId } : {}) };
+      set((s) => ({ ...view([...s.nodes, user], user.id), error: undefined }));
       try {
         await db.appendMessage(user);
+        await saveLeaf(conv.id, user.id);
       } catch (e) {
         set({ error: toAppError(e).message });
         return;
       }
 
       const isFirst = get().messages.filter((m) => m.role === "user").length === 1;
-      await runFor(conv, get().messages);
+      await runFor(conv, get().messages, { prefill: opts?.prefill });
       // Background tasks start only after the reply finished (a local server would otherwise interleave them).
       if (isFirst) maybeTitle(conv, trimmed);
     },
@@ -302,7 +410,15 @@ export const useChat = create<ChatState>((set, get) => {
     async answerNow() {
       const live = get().live;
       const target = liveTarget;
-      if (!live?.completionId || !live.reasoningControl || live.answerNowSent || !target) return;
+      if (!live || live.answerNowSent || !target) return;
+      if (!live.completionId || !live.reasoningControl) {
+        // Fallback: stop, then continue the same reply without thinking (see the end of runFor).
+        if (!live.canContinue || !controller) return;
+        set((s) => (s.live ? { live: { ...s.live, answerNowSent: true } } : {}));
+        answerNowAfter = controller.signal;
+        controller.abort();
+        return;
+      }
       const id = live.completionId;
       set((s) => (s.live ? { live: { ...s.live, answerNowSent: true } } : {}));
       const r = await endReasoning(target.cfg, target.apiKey, id, target.modelId);
@@ -314,49 +430,107 @@ export const useChat = create<ChatState>((set, get) => {
       });
     },
 
-    async regenerate(messageId) {
-      const { activeId, messages } = get();
-      if (!activeId || get().streaming) return;
-      const conv = useConversations.getState().find(activeId);
+    async regenerate(messageId, opts) {
+      const conv = activeConv();
       if (!conv) return;
-      const idx = messages.findIndex((m) => m.id === messageId);
-      if (idx === -1) return;
-      // Regenerate from the assistant message: keep everything before it.
-      const keep = messages.slice(0, idx);
-      await db.deleteMessagesFrom(activeId, messageId);
-      set({ messages: keep });
-      await runFor(conv, keep);
+      let tree = buildTree(get().nodes);
+      // Re-run from the prompting user message (past any tool-loop assistant/tool messages).
+      const anchor = regenerateAnchor(tree, messageId);
+      if (!anchor) return;
+      // A failed reply with nothing in it is replaced rather than kept as a branch ("Retry").
+      const old = tree.byId.get(messageId);
+      const empty = old?.role === "assistant" && !!old.meta?.error && !old.parts.some((p) => p.type === "text" && p.text.trim());
+      if (empty && !tree.children.get(messageId)?.length) {
+        try {
+          await db.deleteSubtree(conv.id, messageId);
+          set((s) => view(s.nodes.filter((m) => m.id !== messageId), anchor.id));
+          tree = buildTree(get().nodes);
+        } catch {
+          // kept as a branch then
+        }
+      }
+      set((s) => view(s.nodes, anchor.id));
+      await runFor(conv, pathTo(tree, anchor.id), opts);
     },
 
     async edit(messageId, text) {
-      const { activeId, messages } = get();
-      if (!activeId || get().streaming) return;
-      const conv = useConversations.getState().find(activeId);
+      const conv = activeConv();
       if (!conv) return;
-      const idx = messages.findIndex((m) => m.id === messageId && m.role === "user");
-      if (idx === -1) return;
-      const old = messages[idx];
+      const tree = buildTree(get().nodes);
+      const old = tree.byId.get(messageId);
+      if (!old || old.role !== "user") return;
       const nonText = old.parts.filter((p) => p.type !== "text");
       const parts: Part[] = [{ type: "text", text: text.trim() }, ...nonText];
-      const replaced: Message = { ...old, id: nanoid(), parts, createdAt: Date.now() };
-      await db.deleteMessagesFrom(activeId, messageId);
-      const keep = [...messages.slice(0, idx), replaced];
-      set({ messages: keep });
-      await db.appendMessage(replaced);
-      await runFor(conv, keep);
+      // A sibling of the original: the old branch stays reachable with the ‹ › navigator.
+      const sibling: Message = { ...old, id: nanoid(), parts, createdAt: Date.now() };
+      const history = [...(old.parentId ? pathTo(tree, old.parentId) : []), sibling];
+      set((s) => ({ ...view([...s.nodes, sibling], sibling.id), error: undefined }));
+      try {
+        await db.appendMessage(sibling);
+        await saveLeaf(conv.id, sibling.id);
+      } catch (e) {
+        set({ error: toAppError(e).message });
+        return;
+      }
+      await runFor(conv, history);
+    },
+
+    async continueMessage(messageId, opts) {
+      const conv = activeConv();
+      if (!conv) return;
+      const { leafId, messages } = get();
+      const m = messages[messages.length - 1];
+      // Only the reply at the end of the visible branch, and not one waiting on tool results.
+      if (!m || m.id !== messageId || leafId !== messageId || m.role !== "assistant" || m.parts.some((p) => p.type === "tool_call")) return;
+      const target = resolveTarget(conv);
+      if (!target || !canContinue(target.cfg)) return;
+      await runFor(conv, messages.slice(0, -1), { continueFrom: m, noThink: opts?.noThink });
+    },
+
+    async switchBranch(messageId, to) {
+      const conv = activeConv();
+      if (!conv) return;
+      const tree = buildTree(get().nodes);
+      const sibs = siblingsOf(tree, messageId);
+      const idx = sibs.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+      const target = typeof to === "string" ? sibs.find((m) => m.id === to) : sibs[idx + to];
+      if (!target) return;
+      set((s) => view(s.nodes, latestLeaf(tree, target.id)));
+      await saveLeaf(conv.id, get().leafId);
+    },
+
+    async deleteBranch(messageId) {
+      const conv = activeConv();
+      if (!conv) return;
+      const { nodes, leafId } = get();
+      const tree = buildTree(nodes);
+      const ids = new Set(subtreeIds(tree, messageId));
+      if (!ids.size) return;
+      const onPath = !!leafId && ids.has(leafId);
+      const nextLeaf = onPath ? leafAfterDelete(tree, messageId) : leafId;
+      try {
+        await db.deleteSubtree(conv.id, messageId);
+      } catch (e) {
+        set({ error: toAppError(e).message });
+        return;
+      }
+      set((s) => view(s.nodes.filter((m) => !ids.has(m.id)), nextLeaf));
+      if (onPath) await saveLeaf(conv.id, get().leafId);
     },
 
     async togglePin(messageId) {
-      const m = get().messages.find((x) => x.id === messageId);
+      const m = get().nodes.find((x) => x.id === messageId);
       if (!m) return;
       const { pinned: _old, ...rest } = m.meta ?? {};
       const meta = m.meta?.pinned ? rest : { ...rest, pinned: true };
       const next: Message = { ...m, meta: Object.keys(meta).length ? meta : undefined };
-      set((s) => ({ messages: s.messages.map((x) => (x.id === messageId ? next : x)) }));
+      const swap = (to: Message) => (x: Message) => (x.id === messageId ? to : x);
+      set((s) => ({ nodes: s.nodes.map(swap(next)), messages: s.messages.map(swap(next)) }));
       try {
         await db.updateMessage(next);
       } catch (e) {
-        set((s) => ({ messages: s.messages.map((x) => (x.id === messageId ? m : x)), error: toAppError(e).message }));
+        set((s) => ({ nodes: s.nodes.map(swap(m)), messages: s.messages.map(swap(m)), error: toAppError(e).message }));
       }
     },
 
