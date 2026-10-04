@@ -15,6 +15,7 @@ import { useProviders } from "../../stores/providers";
 import { useConversations } from "../../stores/conversations";
 import { useChat } from "../../stores/chat";
 import { useSettings } from "../../stores/settings";
+import { useUi } from "../../stores/ui";
 import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
 
 const providers: ProviderConfig[] = [
@@ -93,4 +94,12 @@ test("with no providers it prompts to add one", () => {
   useChat.setState({ activeId: null });
   render(<ModelPicker />);
   expect(screen.getByRole("button", { name: /add a provider/i })).toBeInTheDocument();
+});
+
+test("the picker links to the current model's settings", () => {
+  render(<ModelPicker />);
+  fireEvent.click(screen.getByRole("button", { name: /qwen3:8b/ }));
+  fireEvent.click(screen.getByRole("button", { name: /settings for qwen3:8b/i }));
+  expect(useUi.getState().modelSettings).toEqual({ providerId: "p1", modelId: "qwen3:8b" });
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
 });

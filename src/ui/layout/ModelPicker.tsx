@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Eye, Wrench, Plus } from "lucide-react";
+import { Check, ChevronDown, Eye, Wrench, Plus, SlidersHorizontal } from "lucide-react";
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
 import { useProviders, type ModelOption } from "../../stores/providers";
@@ -112,6 +112,16 @@ export function ModelPicker() {
           </div>
         ))}
         <div className="mt-1 border-t border-line pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              useUi.getState().openModelSettings(current.providerId, current.model.id);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-secondary hover:bg-hover"
+          >
+            <SlidersHorizontal className="h-4 w-4" /> <span className="min-w-0 truncate">Settings for {label}…</span>
+          </button>
           <button
             type="button"
             onClick={() => {

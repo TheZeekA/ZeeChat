@@ -1,4 +1,4 @@
-import { runTurn, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
+import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
 import type { Tool } from "./tools/types";
@@ -351,4 +351,44 @@ test("estimates tokens from text when the provider reports no usage", async () =
   expect(final.meta?.tokensOut).toBe(100);
   expect(final.meta?.tokensEstimated).toBe(true);
   expect(final.meta?.tokensPerSecond).toBeCloseTo(50, 1);
+});
+
+test("per-model and per-chat params reach the request with a pinned context window", async () => {
+  const adapter = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+  const { deps } = makeDeps(adapter, {
+    cfg: cfg([{ id: "m", contextLength: 131072, params: { topK: 30, keepAlive: "1h" } }]),
+    conv: { ...conv, params: { seed: 9, responseFormat: { type: "json" } } },
+  });
+  await runTurn(deps);
+  expect(adapter.requests[0]).toMatchObject({ topK: 30, keepAlive: "1h", seed: 9, responseFormat: { type: "json" }, numCtx: 8192 });
+  expect("think" in adapter.requests[0]).toBe(false);
+});
+
+test("model-card presets apply under the user's settings", async () => {
+  const adapter = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.generation.temperature = 0.2;
+  const { deps } = makeDeps(adapter, { settings, conv: { ...conv, modelId: "gemma3:12b" }, cfg: cfg([{ id: "gemma3:12b" }]) });
+  await runTurn(deps);
+  expect(adapter.requests[0]).toMatchObject({ temperature: 0.2, topP: 0.95, topK: 64, minP: 0.01 });
+});
+
+test("DeepSeek R1 gets the system prompt folded into the first user turn", async () => {
+  const adapter = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+  const { deps } = makeDeps(adapter, {
+    conv: { ...conv, modelId: "deepseek-r1:14b", systemPrompt: "Answer in French." },
+    cfg: cfg([{ id: "deepseek-r1:14b", tools: false }]),
+  });
+  await runTurn(deps);
+  const req = adapter.requests[0];
+  expect(req.system).toBeUndefined();
+  expect(req.messages[0].parts[0]).toEqual({ type: "text", text: "Answer in French." });
+  expect(req.messages[0].parts[1]).toEqual({ type: "text", text: "hi" });
+  // the caller's history is not mutated
+  expect(deps.messages[0].parts).toHaveLength(1);
+});
+
+test("foldSystemIntoFirstUser leaves histories without a user turn alone", () => {
+  const sys: Message = { id: "s", conversationId: "c", role: "system", createdAt: 1, parts: [{ type: "text", text: "x" }] };
+  expect(foldSystemIntoFirstUser("p", [sys])).toEqual([sys]);
 });

@@ -77,3 +77,17 @@ test("search delegates to the db and empty queries short-circuit", async () => {
   expect(db.searchConversations).not.toHaveBeenCalled();
   expect(await useConversations.getState().search("x")).toHaveLength(1);
 });
+
+test("create applies draft chat settings; setParams persists cleaned overrides and clears them", async () => {
+  const c = await useConversations.getState().create("p1", "m1", { systemPrompt: "  be terse ", params: { temperature: 0.3, stop: [] } });
+  expect(c.systemPrompt).toBe("be terse");
+  expect(c.params).toEqual({ temperature: 0.3 });
+  expect(db.createConversation).toHaveBeenCalledWith(expect.objectContaining({ params: { temperature: 0.3 } }));
+
+  await useConversations.getState().setParams(c.id, { think: "high", seed: undefined });
+  expect(useConversations.getState().find(c.id)?.params).toEqual({ think: "high" });
+  expect(db.updateConversation).toHaveBeenLastCalledWith(expect.objectContaining({ id: c.id, params: { think: "high" } }));
+
+  await useConversations.getState().setParams(c.id, {});
+  expect(useConversations.getState().find(c.id)?.params).toBeUndefined();
+});

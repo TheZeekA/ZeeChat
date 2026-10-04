@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   generation: {
     streamReasoning: true,
+    defaultNumCtx: 8192,
+    usePresets: true,
   },
   mcpServers: [],
   appIcon: { variant: "classic", color: "#FF1744" },

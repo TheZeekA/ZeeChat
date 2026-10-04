@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { exportConversation } from "./engine/export";
 import type { Conversation } from "./engine/types";
+import { ChatSettingsDialog } from "./ui/chat/ChatSettingsDialog";
 import { ChatView } from "./ui/chat/ChatView";
+import { ModelSettingsHost } from "./ui/params/ModelSettingsDialog";
 import { Composer } from "./ui/composer/Composer";
 import { AppShell } from "./ui/layout/AppShell";
 import { SearchPalette } from "./ui/search/SearchPalette";
@@ -19,6 +21,8 @@ export default function App() {
     <AppShell onExport={onExport}>
       <ChatView composer={composer} onSuggestion={(text) => setPrefill({ text, nonce: Date.now() })} />
       <SettingsModal />
+      <ModelSettingsHost />
+      <ChatSettingsDialog />
       <SearchPalette />
     </AppShell>
   );

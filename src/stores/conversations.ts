@@ -1,18 +1,22 @@
 import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { db } from "../engine/ipc";
-import type { Conversation, SearchHit } from "../engine/types";
+import { cleanParams } from "../engine/params";
+import type { Conversation, ConversationParams, SearchHit } from "../engine/types";
 
 interface ConversationsState {
   items: Conversation[];
   loaded: boolean;
   load(): Promise<void>;
-  create(providerId: string, modelId: string): Promise<Conversation>;
+  /** `init`: chat settings chosen before the first message (system prompt, params). */
+  create(providerId: string, modelId: string, init?: Pick<Conversation, "systemPrompt" | "params">): Promise<Conversation>;
   rename(id: string, title: string): Promise<void>;
   pin(id: string, pinned: boolean): Promise<void>;
   archive(id: string, archived: boolean): Promise<void>;
   setModel(id: string, providerId: string, modelId: string): Promise<void>;
   setSystemPrompt(id: string, systemPrompt: string | undefined): Promise<void>;
+  /** Replaces the per-chat overrides (undefined/empty clears them). */
+  setParams(id: string, params: ConversationParams | undefined): Promise<void>;
   remove(id: string): Promise<void>;
   touch(id: string, at?: number): Promise<void>;
   search(q: string): Promise<SearchHit[]>;
@@ -46,7 +50,7 @@ export const useConversations = create<ConversationsState>((set, get) => {
       }
     },
 
-    async create(providerId, modelId) {
+    async create(providerId, modelId, init) {
       const now = Date.now();
       const c: Conversation = {
         id: nanoid(),
@@ -58,6 +62,10 @@ export const useConversations = create<ConversationsState>((set, get) => {
         pinned: false,
         archived: false,
       };
+      const systemPrompt = init?.systemPrompt?.trim();
+      if (systemPrompt) c.systemPrompt = systemPrompt;
+      const params = cleanParams(init?.params);
+      if (params) c.params = params;
       await db.createConversation(c);
       set((s) => ({ items: sortConversations([c, ...s.items]) }));
       return c;
@@ -68,6 +76,7 @@ export const useConversations = create<ConversationsState>((set, get) => {
     archive: (id, archived) => patch(id, { archived }),
     setModel: (id, providerId, modelId) => patch(id, { providerId, modelId }),
     setSystemPrompt: (id, systemPrompt) => patch(id, { systemPrompt: systemPrompt?.trim() || undefined }),
+    setParams: (id, params) => patch(id, { params: cleanParams(params) }),
 
     async remove(id) {
       await db.deleteConversation(id);

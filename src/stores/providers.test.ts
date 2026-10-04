@@ -6,7 +6,8 @@ vi.mock("../engine/ipc", async (orig) => ({
   db: { listProviders: vi.fn(), upsertProvider: vi.fn(), deleteProvider: vi.fn() },
   secrets: { set: vi.fn(), get: vi.fn(), delete: vi.fn() },
 }));
-vi.mock("../engine/providers", () => ({
+vi.mock("../engine/providers", async (orig) => ({
+  ...(await orig<typeof import("../engine/providers")>()),
   getAdapter: vi.fn(),
 }));
 
@@ -108,4 +109,53 @@ test("modelOptions flattens enabled providers only", () => {
   expect(useProviders.getState().modelOptions()).toEqual([
     { providerId: "p1", providerName: "OpenAI", kind: "openai", model: { id: "gpt-4o" } },
   ]);
+});
+
+test("refreshModels keeps user params but takes server facts (context, think levels) from the fresh list", async () => {
+  useProviders.setState({
+    providers: [{ ...p1, kind: "ollama", models: [{ id: "q", contextLength: 2048, reasoning: false, params: { topK: 5 }, label: "Mine" }] }],
+  });
+  const listModels = vi.fn().mockResolvedValue([{ id: "q", contextLength: 40960, reasoning: true, thinkLevels: ["low"] }]);
+  vi.mocked(getAdapter).mockReturnValue({ kind: "ollama", listModels, chat: vi.fn() });
+  expect(await useProviders.getState().refreshModels("p1")).toEqual([
+    { id: "q", contextLength: 40960, reasoning: true, thinkLevels: ["low"], params: { topK: 5 }, label: "Mine" },
+  ]);
+});
+
+test("refreshModels detects the flavor of an unknown OpenAI-compatible server and re-lists with it", async () => {
+  const local = { ...p1, baseUrl: "http://localhost:9000/v1" };
+  useProviders.setState({ providers: [local] });
+  const listModels = vi.fn().mockImplementation(async (cfg: ProviderConfig) =>
+    cfg.flavor === "llamacpp" ? [{ id: "m", contextLength: 4096 }] : [{ id: "m" }],
+  );
+  const detectFlavor = vi.fn().mockResolvedValue("llamacpp");
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn(), detectFlavor });
+  const models = await useProviders.getState().refreshModels("p1");
+  expect(models).toEqual([{ id: "m", contextLength: 4096 }]);
+  expect(useProviders.getState().providers[0].flavor).toBe("llamacpp");
+  expect(db.upsertProvider).toHaveBeenCalledWith(expect.objectContaining({ flavor: "llamacpp" }));
+
+  // a known flavor is never re-probed
+  detectFlavor.mockClear();
+  await useProviders.getState().refreshModels("p1");
+  expect(detectFlavor).not.toHaveBeenCalled();
+});
+
+test("hosted preset URLs are generic without probing; testConnection reports a new flavor", async () => {
+  const detectFlavor = vi.fn().mockResolvedValue("lmstudio");
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels: vi.fn().mockResolvedValue([{ id: "a" }]), chat: vi.fn(), detectFlavor });
+  expect(await useProviders.getState().testConnection(p1)).toEqual({ ok: true, message: "Connected. 1 model available.", flavor: "generic" });
+  expect(detectFlavor).not.toHaveBeenCalled();
+  const local = { ...p1, baseUrl: "http://localhost:1234/v1" };
+  expect((await useProviders.getState().testConnection(local)).flavor).toBe("lmstudio");
+  expect((await useProviders.getState().testConnection({ ...local, flavor: "lmstudio" })).flavor).toBeUndefined();
+});
+
+test("setModelParams stores cleaned per-model overrides and clears them", async () => {
+  useProviders.setState({ providers: [{ ...p1, models: [{ id: "a" }, { id: "b" }] }] });
+  await useProviders.getState().setModelParams("p1", "a", { numCtx: 16384, stop: [] });
+  expect(useProviders.getState().providers[0].models).toEqual([{ id: "a", params: { numCtx: 16384 } }, { id: "b" }]);
+  expect(db.upsertProvider).toHaveBeenLastCalledWith(expect.objectContaining({ models: [{ id: "a", params: { numCtx: 16384 } }, { id: "b" }] }));
+  await useProviders.getState().setModelParams("p1", "a", undefined);
+  expect(useProviders.getState().providers[0].models[0]).toEqual({ id: "a" });
 });

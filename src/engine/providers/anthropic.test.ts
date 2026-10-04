@@ -151,3 +151,21 @@ test("listModels maps ids and display names with vision and tools", async () => 
     { id: "claude-sonnet-5", label: "Claude Sonnet 5", vision: true, tools: true },
   ]);
 });
+
+test("maps top_p, top_k and stop sequences; never seed or local-only params", () => {
+  const body = buildAnthropicBody({
+    model: "claude-sonnet-5",
+    stream: true,
+    messages: [{ id: "u", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] }],
+    topP: 0.9,
+    topK: 40,
+    stop: ["END"],
+    seed: 3,
+    minP: 0.1,
+    numCtx: 8192,
+    keepAlive: "5m",
+    reasoning: true,
+  });
+  expect(body).toMatchObject({ top_p: 0.9, top_k: 40, stop_sequences: ["END"] });
+  for (const k of ["seed", "min_p", "num_ctx", "keep_alive", "think", "options"]) expect(body[k]).toBeUndefined();
+});

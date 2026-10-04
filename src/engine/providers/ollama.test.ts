@@ -212,3 +212,82 @@ test("usage carries the model's own generation time from eval_duration", async (
   const evs = await collect(parseOllamaStream(bodyOf(s)));
   expect(evs).toContainEqual({ type: "usage", tokensIn: 7, tokensOut: 30, evalMs: 1500 });
 });
+
+const hi = [{ id: "u", conversationId: "c", role: "user" as const, createdAt: 1, parts: [{ type: "text" as const, text: "hi" }] }];
+
+test("maps every sampler to options, keep_alive and format to the top level", () => {
+  const body = buildOllamaBody({
+    model: "qwen3",
+    stream: true,
+    messages: hi,
+    numCtx: 8192,
+    temperature: 0.6,
+    topP: 0.95,
+    topK: 20,
+    minP: 0,
+    repeatPenalty: 1.1,
+    repeatLastN: 64,
+    presencePenalty: 0.5,
+    frequencyPenalty: 0.2,
+    seed: 42,
+    stop: ["</s>"],
+    maxTokens: 512,
+    keepAlive: "30m",
+    reasoning: "high",
+    responseFormat: { type: "json" },
+    // llama.cpp-only knobs are not Ollama options
+    dryMultiplier: 0.8,
+    xtcProbability: 0.5,
+  });
+  expect(body.options).toEqual({
+    num_ctx: 8192,
+    temperature: 0.6,
+    top_p: 0.95,
+    top_k: 20,
+    min_p: 0,
+    repeat_penalty: 1.1,
+    repeat_last_n: 64,
+    presence_penalty: 0.5,
+    frequency_penalty: 0.2,
+    seed: 42,
+    stop: ["</s>"],
+    num_predict: 512,
+  });
+  expect(body.keep_alive).toBe("30m");
+  expect(body.think).toBe("high");
+  expect(body.format).toBe("json");
+  expect(JSON.stringify(body)).not.toMatch(/dry|xtc/);
+});
+
+test("keep_alive numbers are sent as numbers (Ollama parses strings as durations) and a schema becomes format", () => {
+  const schema = { type: "object", properties: { a: { type: "string" } } };
+  const body = buildOllamaBody({ model: "m", stream: true, messages: hi, keepAlive: "-1", responseFormat: { type: "json_schema", schema } });
+  expect(body.keep_alive).toBe(-1);
+  expect(body.format).toEqual(schema);
+  expect(buildOllamaBody({ model: "m", stream: true, messages: hi, keepAlive: "0" }).keep_alive).toBe(0);
+});
+
+test("listModels records think levels from /api/show and sizes from /api/tags", async () => {
+  __transport.createChannel = () => ({ onmessage: () => {} });
+  __transport.invoke = async (cmd, args) => {
+    if (cmd !== "stream_request") return undefined;
+    const req = args.req as { url: string; body?: string };
+    const ch = args.onEvent as { onmessage: (e: HttpEvent) => void };
+    const model = JSON.parse(req.body ?? "{}").model as string | undefined;
+    const body = req.url.endsWith("/api/tags")
+      ? '{"models":[{"name":"gpt-oss:20b","size":13780000000},{"name":"llama3.2"}]}'
+      : model === "gpt-oss:20b"
+        ? '{"capabilities":["completion","tools","thinking"],"model_info":{},"thinking":{"values":["low","medium","high"],"default":"medium"}}'
+        : '{"capabilities":["completion"],"model_info":{},"thinking":{"values":[false]}}';
+    await Promise.resolve();
+    ch.onmessage({ type: "status", code: 200, headers: {} });
+    ch.onmessage({ type: "chunk", data: [...new TextEncoder().encode(body)] });
+    ch.onmessage({ type: "done" });
+    return undefined;
+  };
+  const models = await ollamaAdapter.listModels(cfg);
+  expect(models).toEqual([
+    { id: "gpt-oss:20b", vision: false, tools: true, reasoning: true, thinkLevels: ["low", "medium", "high"], sizeBytes: 13780000000 },
+    { id: "llama3.2", vision: false, tools: false, reasoning: false },
+  ]);
+});

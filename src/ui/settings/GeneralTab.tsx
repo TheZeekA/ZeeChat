@@ -5,6 +5,8 @@ import { Switch } from "../common/Switch";
 import { AppIconSection } from "./AppIconSection";
 import { Input, Row, Section, Select } from "./Field";
 
+const CONTEXT_CHOICES = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
+
 export function GeneralTab() {
   const settings = useSettings((s) => s.settings);
   const update = useSettings((s) => s.update);
@@ -102,6 +104,37 @@ export function GeneralTab() {
             className="w-32"
             value={settings.generation.maxTokens ?? ""}
             onChange={(e) => void update({ generation: { maxTokens: e.target.value ? Number(e.target.value) : undefined } })}
+          />
+        </Row>
+        <Row
+          label="Default context length"
+          hint="Context window requested from Ollama when a model or chat doesn't set one (capped at the model's maximum). Larger windows use more memory."
+          htmlFor="default-ctx"
+        >
+          <Select
+            id="default-ctx"
+            value={String(settings.generation.defaultNumCtx)}
+            onChange={(e) => void update({ generation: { defaultNumCtx: Number(e.target.value) } })}
+          >
+            {[...new Set([...CONTEXT_CHOICES, settings.generation.defaultNumCtx])]
+              .sort((a, b) => a - b)
+              .map((n) => (
+                <option key={n} value={n}>
+                  {n.toLocaleString()} tokens
+                </option>
+              ))}
+          </Select>
+        </Row>
+        <Row
+          label="Apply recommended presets"
+          hint="Use the sampler settings from each model family's model card (Qwen3, Gemma, Llama…) wherever you haven't set a value."
+          htmlFor="use-presets"
+        >
+          <Switch
+            id="use-presets"
+            label="Apply recommended presets"
+            checked={settings.generation.usePresets}
+            onChange={(v) => void update({ generation: { usePresets: v } })}
           />
         </Row>
         <Row label="Show reasoning" hint="Ask reasoning models to stream their thinking and show it in a collapsible block." htmlFor="stream-reasoning">

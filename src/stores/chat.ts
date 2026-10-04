@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { db, secrets, toAppError } from "../engine/ipc";
 import { getAdapter } from "../engine/providers";
+import { requestParams } from "../engine/params";
 import { runTurn } from "../engine/runner";
 import { generateTitle } from "../engine/title";
 import { enabledTools } from "../engine/tools/registry";
@@ -19,6 +20,8 @@ interface ChatState {
   messages: Message[];
   streaming: boolean;
   error?: string;
+  /** Chat settings picked before the first message of a new chat; applied when it is created. */
+  draft: ChatDraft;
   open(id: string): Promise<void>;
   newChat(): void;
   send(text: string, attachments: Part[]): Promise<void>;
@@ -26,7 +29,10 @@ interface ChatState {
   regenerate(messageId: string): Promise<void>;
   edit(messageId: string, text: string): Promise<void>;
   clearError(): void;
+  setDraft(draft: ChatDraft): void;
 }
+
+export type ChatDraft = Pick<Conversation, "systemPrompt" | "params">;
 
 let controller: AbortController | null = null;
 
@@ -140,6 +146,8 @@ export const useChat = create<ChatState>((set, get) => {
     if (!target) return;
     void (async () => {
       const apiKey = target.cfg.hasApiKey ? ((await secrets.get(secretKeyFor(target.cfg.id))) ?? undefined) : undefined;
+      const current = useConversations.getState().find(conv.id) ?? conv;
+      const { numCtx, keepAlive } = requestParams(target.cfg, target.modelId, useSettings.getState().settings, current);
       const title = await generateTitle(
         getAdapter(target.cfg.kind),
         target.cfg,
@@ -147,9 +155,10 @@ export const useChat = create<ChatState>((set, get) => {
         target.modelId,
         firstUserText,
         new AbortController().signal,
+        { numCtx, keepAlive },
       );
-      const current = useConversations.getState().find(conv.id);
-      if (current && current.title === "New chat") await useConversations.getState().rename(conv.id, title);
+      const latest = useConversations.getState().find(conv.id);
+      if (latest && latest.title === "New chat") await useConversations.getState().rename(conv.id, title);
     })().catch(() => {});
   };
 
@@ -158,6 +167,7 @@ export const useChat = create<ChatState>((set, get) => {
     messages: [],
     streaming: false,
     error: undefined,
+    draft: {},
 
     async open(id) {
       if (get().streaming) get().stop();
@@ -172,7 +182,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     newChat() {
       if (get().streaming) get().stop();
-      set({ activeId: null, messages: [], error: undefined });
+      set({ activeId: null, messages: [], error: undefined, draft: {} });
     },
 
     async send(text, attachments) {
@@ -187,8 +197,8 @@ export const useChat = create<ChatState>((set, get) => {
           set({ error: "No provider or model is configured. Add one in Settings → Providers." });
           return;
         }
-        conv = await useConversations.getState().create(target.cfg.id, target.modelId);
-        set({ activeId: conv.id, messages: [] });
+        conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
+        set({ activeId: conv.id, messages: [], draft: {} });
       }
 
       const parts: Part[] = [];
@@ -242,6 +252,10 @@ export const useChat = create<ChatState>((set, get) => {
       set({ messages: keep });
       await db.appendMessage(replaced);
       await runFor(conv, keep);
+    },
+
+    setDraft(draft) {
+      set({ draft });
     },
 
     clearError() {
