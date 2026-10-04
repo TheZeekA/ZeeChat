@@ -14,6 +14,7 @@ import { useSettings } from "../../stores/settings";
 import { MenuItem, Popover } from "../common/Popover";
 import { Tooltip } from "../common/Tooltip";
 import { AttachmentChip } from "./AttachmentChip";
+import { CompareButton, CompareChips } from "./ComparePicker";
 import { ContextMeter } from "./ContextMeter";
 import { KnowledgeChips, KnowledgePopover } from "./KnowledgePopover";
 import { ThinkPicker } from "./ThinkPicker";
@@ -207,6 +208,7 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
           </div>
         )}
         <KnowledgeChips />
+        <CompareChips />
         {largeFiles.map((p) => (
           <div key={`large-${attachments.indexOf(p)}`} className="mx-4 mt-2 flex items-center gap-2 rounded-xl bg-hover px-3 py-2 text-xs text-secondary">
             <span className="min-w-0 flex-1">
@@ -288,6 +290,7 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
             <BookOpen className="h-4 w-4" /> Knowledge{attachedKbs > 0 ? ` · ${attachedKbs}` : ""}
           </button>
           <ThinkPicker />
+          <CompareButton />
           {canPrefill && (
             <Tooltip label="Start the reply with your own words">
               <button

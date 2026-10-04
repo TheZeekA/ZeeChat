@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ProviderConfig } from "../../engine/types";
 
 vi.mock("../../engine/ipc", async (orig) => ({
@@ -241,4 +241,21 @@ describe("knowledge", () => {
     await waitFor(() => expect(indexAttachment).toHaveBeenCalledWith(expect.objectContaining({ name: "huge.txt" }), undefined));
     await waitFor(() => expect(screen.queryByRole("button", { name: /remove huge\.txt/i })).toBeNull());
   });
+});
+
+test("Compare: models picked for a new chat go into its draft and show as removable chips", async () => {
+  useChat.setState({ draft: {} });
+  render(<Composer />);
+  fireEvent.click(screen.getByRole("button", { name: /compare models/i }));
+  const list = await screen.findByRole("listbox", { name: /models to compare/i });
+  // The chat's own model is not offered.
+  expect(within(list).queryByRole("option", { name: /m-tools/ })).not.toBeInTheDocument();
+  fireEvent.click(within(list).getByRole("option", { name: /m-plain/ }));
+  expect(useChat.getState().draft.params?.compare).toEqual([{ providerId: "p1", modelId: "m-plain" }]);
+  expect(screen.getByLabelText("Compared models")).toHaveTextContent("m-plain");
+  expect(screen.getByRole("button", { name: /compare models/i })).toHaveTextContent("Compare · 2");
+
+  fireEvent.click(screen.getByRole("button", { name: /stop comparing with m-plain/i }));
+  expect(useChat.getState().draft.params?.compare).toBeUndefined();
+  expect(screen.queryByLabelText("Compared models")).not.toBeInTheDocument();
 });

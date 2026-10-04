@@ -1,5 +1,6 @@
 // Active conversation: the message tree, its visible branch, streaming state, and the actions on it
-// (send/stop/regenerate/edit/continue, branch switching and deletion).
+// (send/stop/regenerate/edit/continue, branch switching and deletion). Several replies can stream at
+// once (compare mode): each run has its own abort controller and upserts its own messages by id.
 
 import { create } from "zustand";
 import { nanoid } from "nanoid";
@@ -15,6 +16,7 @@ import { generateTitle } from "../engine/title";
 import { canTokenize, exactCounter, primeTokenCounts } from "../engine/tokenize";
 import { enabledTools } from "../engine/tools/registry";
 import { prepareSlot, saveSlot, slotCacheEnabled } from "../engine/slots";
+import { comparedParams, compareTargets, runLanes, scheduleLanes } from "../engine/compare";
 import {
   branchInfo,
   buildTree,
@@ -60,6 +62,14 @@ export interface ReplyOptions {
   target?: { providerId: string; modelId: string };
 }
 
+/** A compare send in progress: one reply per model under `anchorId` (queued runs have no message yet). */
+export interface ComparingState {
+  groupId: string;
+  /** The user message the replies answer. */
+  anchorId: string;
+  runs: Array<{ providerId: string; modelId: string; label: string; messageId?: string }>;
+}
+
 interface ChatState {
   activeId: string | null;
   /** The visible branch: root → active leaf. What the UI renders and the runner receives. */
@@ -71,20 +81,27 @@ interface ChatState {
   /** Sibling navigation for the messages on the visible branch that have siblings. */
   branches: Record<string, BranchInfo>;
   streaming: boolean;
-  /** Transient state of the running reply. */
+  /** Transient state of the running reply (the chat's own one when several stream). */
   live?: ChatLive;
+  /** Transient state of every streaming reply, by assistant message id (compare mode). */
+  liveById: Record<string, ChatLive>;
+  /** The compare send in progress (cleared when all its replies finished). */
+  comparing?: ComparingState;
   error?: string;
   /** Chat settings picked before the first message of a new chat; applied when it is created. */
   draft: ChatDraft;
   open(id: string): Promise<void>;
   newChat(): void;
+  /** Sends a user message; with compare models set for the chat, every model answers it (siblings). */
   send(text: string, attachments: Part[], opts?: Pick<ReplyOptions, "prefill">): Promise<void>;
+  /** Stops every streaming reply (and drops queued compare runs). */
   stop(): void;
   /**
    * Ends the model's reasoning so it starts answering: llama.cpp's reasoning control when available,
    * else (providers that can continue) stop, then continue the same reply without thinking.
+   * `messageId` picks the streaming reply (default: the chat's own).
    */
-  answerNow(): Promise<void>;
+  answerNow(messageId?: string): Promise<void>;
   /** New sibling reply to the user message that prompted `messageId` (earlier replies are kept). */
   regenerate(messageId: string, opts?: ReplyOptions): Promise<void>;
   /** New sibling user message with `text` (attachments kept), then a reply to it. */
@@ -93,6 +110,8 @@ interface ChatState {
   continueMessage(messageId: string, opts?: { noThink?: boolean }): Promise<void>;
   /** Shows a sibling branch of `messageId`: -1/+1 = previous/next, or a sibling id. Lands on its latest leaf. */
   switchBranch(messageId: string, to: -1 | 1 | string): Promise<void>;
+  /** Compare mode "Keep this one": shows this reply's branch and ends the side-by-side view for its group. */
+  keepReply(messageId: string): Promise<void>;
   /** Deletes `messageId` and everything below it. */
   deleteBranch(messageId: string): Promise<void>;
   /** "Keep in context": toggles meta.pinned so the overflow policy never drops the message. */
@@ -103,11 +122,23 @@ interface ChatState {
 
 export type ChatDraft = Pick<Conversation, "systemPrompt" | "params">;
 
-let controller: AbortController | null = null;
-/** Target of the running reply, for "Answer now". */
-let liveTarget: { cfg: ProviderConfig; apiKey?: string; modelId: string } | null = null;
-/** Set by the Answer-now fallback: once this run has stopped, continue the reply without thinking. */
-let answerNowAfter: AbortSignal | null = null;
+/** One streaming reply. */
+interface Run {
+  controller: AbortController;
+  /** For "Answer now". */
+  target: { cfg: ProviderConfig; apiKey?: string; modelId: string };
+  /** The chat's own reply: its new messages become the visible branch's leaf. Compared replies don't. */
+  primary: boolean;
+  /** The assistant message it streams into (once created). */
+  messageId?: string;
+  live: ChatLive;
+  /** Set by the Answer-now fallback: once this run has stopped, continue the reply without thinking. */
+  answerNowAfter?: boolean;
+}
+
+const runs = new Set<Run>();
+/** The compare send in progress: aborting it drops its queued runs. */
+let batch: AbortController | null = null;
 /** Last chat that ran on a llama.cpp server with slot persistence: its cache is saved when the user leaves it. */
 let slotRun: { cfg: ProviderConfig; apiKey?: string; convId: string } | null = null;
 
@@ -194,25 +225,49 @@ export function chatCapabilities(conversationId: string | null): { canContinue: 
 }
 
 export const useChat = create<ChatState>((set, get) => {
+  /** Something is still streaming (or queued in a compare send). */
+  const busy = () => runs.size > 0 || batch !== null;
+
+  /** Updates a run's transient state (and the store's copies of it). */
+  const setRunLive = (run: Run, live: ChatLive) => {
+    run.live = live;
+    set((s) => ({
+      ...(run.primary ? { live } : {}),
+      ...(run.messageId ? { liveById: { ...s.liveById, [run.messageId]: live } } : {}),
+    }));
+  };
+
   /**
    * Runs one assistant turn for the active conversation with the given linear history (the visible branch
-   * up to the prompting message). New messages hang below the history's last message and become the leaf.
+   * up to the prompting message). New messages hang below the history's last message; those of the
+   * primary run (the default) become the leaf, those of a compared run (`primary: false`) don't.
    */
   const runFor = async (
     conv: Conversation,
     history: Message[],
-    opts: ReplyOptions & { continueFrom?: Message; noThink?: boolean } = {},
+    opts: ReplyOptions & {
+      continueFrom?: Message;
+      noThink?: boolean;
+      primary?: boolean;
+      /** Compare send: the group id stamped on the reply. */
+      compareGroup?: string;
+      /** Called once with the id of the reply this run streams into. */
+      onReply?(id: string): void;
+    } = {},
   ): Promise<void> => {
+    const primary = opts.primary ?? true;
     const override = opts.target
       ? useProviders.getState().providers.find((p) => p.id === opts.target!.providerId && p.enabled)
       : undefined;
     const target = override ? { cfg: override, modelId: opts.target!.modelId } : resolveTarget(conv);
     if (!target) {
-      set({ error: "No provider or model is configured. Add one in Settings → Providers.", streaming: false });
+      set({ error: "No provider or model is configured. Add one in Settings → Providers.", streaming: busy() });
       return;
     }
     if (override) {
-      conv = { ...conv, providerId: target.cfg.id, modelId: target.modelId };
+      const other = conv.providerId !== target.cfg.id || conv.modelId !== target.modelId;
+      // Another model keeps its own pinned context window / keep-alive (see comparedParams).
+      conv = { ...conv, providerId: target.cfg.id, modelId: target.modelId, ...(other ? { params: comparedParams(conv.params) } : {}) };
     } else if (conv.providerId !== target.cfg.id || conv.modelId !== target.modelId) {
       await useConversations.getState().setModel(conv.id, target.cfg.id, target.modelId);
       conv = { ...conv, providerId: target.cfg.id, modelId: target.modelId };
@@ -225,37 +280,41 @@ export const useChat = create<ChatState>((set, get) => {
     const apiKey = await apiKeyFor(target.cfg);
     const { cfg, modelId } = target;
     const adapter = getAdapter(cfg.kind);
-    controller?.abort();
-    controller = new AbortController();
-    const signal = controller.signal;
     const usedKey = `${cfg.id}::${modelId}`;
     const local = isLocalProvider(cfg);
     const warm = Date.now() - (lastUsed.get(usedKey) ?? -Infinity) < WARM_MS;
     const canLoad = cfg.kind === "ollama" || (cfg.kind === "openai" && cfg.flavor === "lmstudio");
-    liveTarget = { cfg, apiKey, modelId };
-    set({
-      streaming: true,
-      error: undefined,
+    const run: Run = {
+      controller: new AbortController(),
+      target: { cfg, apiKey, modelId },
+      primary,
       live: {
         startedAt: Date.now(),
         local,
         maybeLoading: local && canLoad && !warm,
         reasoningControl: reasoningControlSupported(cfg),
-        canContinue: canContinue(cfg),
+        // The Answer-now fallback continues the reply afterwards, which has to wait for every reply to end.
+        canContinue: canContinue(cfg) && !opts.compareGroup,
       },
-    });
+    };
+    // The compare send was stopped while this run was being set up.
+    if (opts.compareGroup && (!batch || batch.signal.aborted)) run.controller.abort();
+    runs.add(run);
+    const signal = run.controller.signal;
+    set({ streaming: true, error: undefined, ...(primary ? { live: run.live } : {}) });
 
     let lastPersist = 0;
     let persistTimer: ReturnType<typeof setTimeout> | undefined;
     // A continued message is already in the database.
     const inserted = new Set<string>(opts.continueFrom ? [opts.continueFrom.id] : []);
 
-    // A new message extends the visible branch (it hangs below the current leaf) and becomes the leaf.
+    // Upserts by id. A new message of the primary run extends the visible branch (it hangs below the
+    // current leaf) and becomes the leaf; a compared run's messages are added without moving the leaf.
     const upsert = (m: Message) => {
       set((s) => {
         const copy = clone(m);
         const idx = s.nodes.findIndex((x) => x.id === m.id);
-        if (idx === -1) return view([...s.nodes, copy], copy.id);
+        if (idx === -1) return view([...s.nodes, copy], primary ? copy.id : s.leafId);
         const nodes = s.nodes.slice();
         nodes[idx] = copy;
         return { nodes, messages: s.messages.map((x) => (x.id === m.id ? copy : x)) };
@@ -268,18 +327,27 @@ export const useChat = create<ChatState>((set, get) => {
       if (!inserted.has(m.id)) {
         inserted.add(m.id);
         await db.appendMessage(snapshot);
-        await saveLeaf(conv.id, m.id);
+        if (primary) await saveLeaf(conv.id, m.id);
       } else {
         await db.updateMessage(snapshot);
       }
     };
 
     // llama.cpp slot persistence: the chat's own slot, its saved cache restored first (never blocks the reply).
+    // Compared replies leave the chat's slot alone.
     let idSlot: number | undefined;
-    if (slotCacheEnabled(cfg, settings)) {
+    if (primary && slotCacheEnabled(cfg, settings)) {
       idSlot = await prepareSlot(cfg, apiKey, conv.id).catch(() => undefined);
       if (idSlot !== undefined) slotRun = { cfg, apiKey, convId: conv.id };
     }
+
+    const summaryDeps: Pick<RunnerDeps, "summarize" | "onSummary"> = primary
+      ? {
+          // Summaries run on the utility model (Settings → General), else the chat's own.
+          summarize: async (msgs, previous, sig, maxTokens) => summarizeMessages(await backgroundTarget(cfg, modelId, conv), msgs, previous, sig, maxTokens),
+          onSummary: (summary) => useConversations.getState().setContextSummary(conv.id, summary),
+        }
+      : {}; // once per send: compared replies leave out what doesn't fit instead of summarising again
 
     let final: Message | undefined;
     try {
@@ -296,28 +364,28 @@ export const useChat = create<ChatState>((set, get) => {
         tools: enabledTools(settings, conv.params?.tools),
         idSlot,
         signal,
+        ...(opts.compareGroup ? { meta: { compareGroup: opts.compareGroup } } : {}),
         countTokens: canTokenize(cfg)
           ? async (msgs) => {
               await primeTokenCounts(cfg, apiKey, modelId, msgs, signal);
               return canTokenize(cfg) ? exactCounter(cfg, modelId) : undefined;
             }
           : undefined,
-        // Summaries run on the utility model (Settings → General), else the chat's own.
-        summarize: async (msgs, previous, sig, maxTokens) =>
-          summarizeMessages(await backgroundTarget(cfg, modelId, conv), msgs, previous, sig, maxTokens),
-        onSummary: (summary) => useConversations.getState().setContextSummary(conv.id, summary),
+        ...summaryDeps,
         retrieve: await knowledgeRetriever(conv.id),
         onLive: (l) => {
-          if (controller?.signal !== signal) return;
-          set((s) => {
-            if (!s.live) return {};
-            // A new completion id (next tool round) re-enables "Answer now".
-            const fresh = l.completionId !== s.live.completionId;
-            return { live: { ...s.live, progress: l.progress, completionId: l.completionId, ...(fresh ? { answerNowSent: false } : {}) } };
-          });
+          if (!runs.has(run)) return;
+          // A new completion id (next tool round) re-enables "Answer now".
+          const fresh = l.completionId !== run.live.completionId;
+          setRunLive(run, { ...run.live, progress: l.progress, completionId: l.completionId, ...(fresh ? { answerNowSent: false } : {}) });
         },
         onAssistant: (m) => {
           if (get().activeId !== conv.id) return;
+          if (!run.messageId) {
+            run.messageId = m.id;
+            opts.onReply?.(m.id);
+            set((s) => ({ liveById: { ...s.liveById, [m.id]: run.live } }));
+          }
           upsert(m);
           const now = Date.now();
           if (now - lastPersist >= PERSIST_INTERVAL_MS) {
@@ -347,23 +415,76 @@ export const useChat = create<ChatState>((set, get) => {
       set({ error: toAppError(e).message });
     } finally {
       lastUsed.set(usedKey, Date.now());
-      if (controller?.signal === signal) {
-        controller = null;
-        liveTarget = null;
-      }
-      set({ streaming: false, live: undefined });
+      runs.delete(run);
+      set((s) => {
+        const liveById = { ...s.liveById };
+        if (run.messageId) delete liveById[run.messageId];
+        return { liveById, streaming: busy(), ...(primary ? { live: undefined } : {}) };
+      });
     }
     // Answer-now fallback: the stream was stopped mid-reasoning; continue the reply without thinking.
-    if (answerNowAfter === signal) {
-      answerNowAfter = null;
-      if (final && get().activeId === conv.id) await get().continueMessage(final.id, { noThink: true });
+    if (run.answerNowAfter && final && get().activeId === conv.id) await get().continueMessage(final.id, { noThink: true });
+  };
+
+  /**
+   * Compare send: the chat's own model and every compared model answer `history` (sibling replies under
+   * its last message, stamped with one compare group). Local models on the same host run one after
+   * another (they share its VRAM); everything else runs in parallel. The leaf stays on the chat's reply.
+   */
+  const runCompare = async (
+    conv: Conversation,
+    history: Message[],
+    primary: { cfg: ProviderConfig; modelId: string },
+    others: Array<{ cfg: ProviderConfig; modelId: string }>,
+    prefill: string | undefined,
+  ) => {
+    const groupId = nanoid();
+    const label = (t: { cfg: ProviderConfig; modelId: string }) => t.cfg.models.find((m) => m.id === t.modelId)?.label ?? t.modelId;
+    const all = [{ ...primary, primary: true }, ...others.map((t) => ({ ...t, primary: false }))].map((t, i) => ({ ...t, i }));
+    const controller = new AbortController();
+    batch = controller;
+    set({
+      streaming: true,
+      error: undefined,
+      comparing: {
+        groupId,
+        anchorId: history[history.length - 1].id,
+        runs: all.map((t) => ({ providerId: t.cfg.id, modelId: t.modelId, label: label(t) })),
+      },
+    });
+    const noteReply = (i: number) => (id: string) =>
+      set((s) =>
+        s.comparing?.groupId === groupId
+          ? { comparing: { ...s.comparing, runs: s.comparing.runs.map((r, j) => (j === i ? { ...r, messageId: id } : r)) } }
+          : {},
+      );
+    try {
+      await runLanes(
+        scheduleLanes(all, (t) => t.cfg),
+        async (t) => {
+          if (get().activeId !== conv.id) return;
+          // A run queued behind another sees what that one changed (a new context summary).
+          const fresh = useConversations.getState().find(conv.id) ?? conv;
+          await runFor(fresh, history, {
+            prefill,
+            primary: t.primary,
+            compareGroup: groupId,
+            onReply: noteReply(t.i),
+            ...(t.primary ? {} : { target: { providerId: t.cfg.id, modelId: t.modelId } }),
+          });
+        },
+        controller.signal,
+      );
+    } finally {
+      if (batch === controller) batch = null;
+      set((s) => ({ streaming: busy(), comparing: s.comparing?.groupId === groupId ? undefined : s.comparing }));
     }
   };
 
   /** The active conversation, when actions on it are allowed (not while streaming). */
   const activeConv = () => {
     const { activeId, streaming } = get();
-    if (!activeId || streaming) return undefined;
+    if (!activeId || streaming || busy()) return undefined;
     return useConversations.getState().find(activeId);
   };
 
@@ -390,6 +511,8 @@ export const useChat = create<ChatState>((set, get) => {
     leafId: undefined,
     branches: {},
     streaming: false,
+    liveById: {},
+    comparing: undefined,
     error: undefined,
     draft: {},
 
@@ -445,36 +568,40 @@ export const useChat = create<ChatState>((set, get) => {
       }
 
       const isFirst = get().messages.filter((m) => m.role === "user").length === 1;
-      await runFor(conv, get().messages, { prefill: opts?.prefill });
-      // Background tasks start only after the reply finished (a local server would otherwise interleave them).
+      const primary = resolveTarget(conv);
+      const others = primary
+        ? compareTargets(conv.params?.compare, { providerId: primary.cfg.id, modelId: primary.modelId }, useProviders.getState().providers)
+        : [];
+      if (primary && others.length) await runCompare(conv, get().messages, primary, others, opts?.prefill);
+      else await runFor(conv, get().messages, { prefill: opts?.prefill });
+      // Background tasks start only after every reply finished (a local server would otherwise interleave them).
       if (isFirst) maybeTitle(conv, trimmed);
     },
 
     stop() {
-      controller?.abort();
+      batch?.abort();
+      for (const run of runs) run.controller.abort();
     },
 
-    async answerNow() {
-      const live = get().live;
-      const target = liveTarget;
-      if (!live || live.answerNowSent || !target) return;
+    async answerNow(messageId) {
+      const run = [...runs].find((r) => (messageId ? r.messageId === messageId : r.primary));
+      if (!run || run.live.answerNowSent) return;
+      const live = run.live;
       if (!live.completionId || !live.reasoningControl) {
         // Fallback: stop, then continue the same reply without thinking (see the end of runFor).
-        if (!live.canContinue || !controller) return;
-        set((s) => (s.live ? { live: { ...s.live, answerNowSent: true } } : {}));
-        answerNowAfter = controller.signal;
-        controller.abort();
+        if (!live.canContinue) return;
+        setRunLive(run, { ...live, answerNowSent: true });
+        run.answerNowAfter = true;
+        run.controller.abort();
         return;
       }
       const id = live.completionId;
-      set((s) => (s.live ? { live: { ...s.live, answerNowSent: true } } : {}));
+      setRunLive(run, { ...live, answerNowSent: true });
+      const { target } = run;
       const r = await endReasoning(target.cfg, target.apiKey, id, target.modelId);
-      set((s) => {
-        if (!s.live || s.live.completionId !== id) return {};
-        if (r === "unsupported") return { live: { ...s.live, reasoningControl: false } };
-        if (r === "failed") return { live: { ...s.live, answerNowSent: false } };
-        return {};
-      });
+      if (!runs.has(run) || run.live.completionId !== id) return;
+      if (r === "unsupported") setRunLive(run, { ...run.live, reasoningControl: false });
+      else if (r === "failed") setRunLive(run, { ...run.live, answerNowSent: false });
     },
 
     async regenerate(messageId, opts) {
@@ -545,6 +672,18 @@ export const useChat = create<ChatState>((set, get) => {
       if (!target) return;
       set((s) => view(s.nodes, latestLeaf(tree, target.id)));
       await saveLeaf(conv.id, get().leafId);
+    },
+
+    async keepReply(messageId) {
+      const conv = activeConv();
+      if (!conv) return;
+      const m = get().nodes.find((x) => x.id === messageId);
+      if (!m || m.role !== "assistant" || !m.meta?.compareGroup) return;
+      const next: Message = { ...m, meta: { ...m.meta, compareKept: true } };
+      const swap = (x: Message) => (x.id === messageId ? next : x);
+      set((s) => ({ nodes: s.nodes.map(swap), messages: s.messages.map(swap) }));
+      await db.updateMessage(next).catch(() => {});
+      await get().switchBranch(messageId, messageId);
     },
 
     async deleteBranch(messageId) {

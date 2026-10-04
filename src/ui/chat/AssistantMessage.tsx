@@ -30,6 +30,8 @@ export interface AssistantMessageProps {
   canContinue?: boolean;
   /** The provider can start a reply with given text (token confidence: branch from an alternative). */
   canPrefill?: boolean;
+  /** Show the assistant avatar (off in compare columns). */
+  avatar?: boolean;
 }
 
 type TextPart = Extract<Part, { type: "text" }>;
@@ -49,6 +51,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   busy = false,
   canContinue = false,
   canPrefill = false,
+  avatar = true,
 }: AssistantMessageProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showTokens, setShowTokens] = useState(false);
@@ -76,7 +79,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   const showReasoning = useSettings((s) => s.settings.generation.streamReasoning);
   const hasContent = message.parts.some((p) => p.type !== "reasoning" || showReasoning);
   const regenerate = () => void useChat.getState().regenerate(message.id);
-  const live = useChat((s) => (streaming ? s.live : undefined));
+  // Its own run's state when several replies stream (compare mode).
+  const live = useChat((s) => (streaming ? (s.liveById?.[message.id] ?? s.live) : undefined));
   const last = message.parts[message.parts.length - 1];
   // Nothing streamed yet (the elapsed "Loading model…" state counts from the request start).
   const awaiting = message.parts.length === 0;
@@ -93,9 +97,11 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   return (
     <div className="group flex gap-4 py-3 fade-in" data-role="assistant">
-      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-main">
-        <BrandMark size={18} title="ZeeChat" />
-      </div>
+      {avatar && (
+        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-main">
+          <BrandMark size={18} title="ZeeChat" />
+        </div>
+      )}
       <div className="min-w-0 flex-1">
         {message.meta?.notices?.map((n, i) => (
           <p key={i} className="mb-2 text-xs text-tertiary">
@@ -134,7 +140,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         {canAnswerNow && (
           <button
             type="button"
-            onClick={() => void useChat.getState().answerNow()}
+            onClick={() => void useChat.getState().answerNow(message.id)}
             title="Stop thinking and write the answer now"
             className="mb-2 flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-xs text-secondary hover:bg-hover hover:text-primary"
           >

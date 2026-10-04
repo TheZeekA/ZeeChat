@@ -3,6 +3,7 @@ import { Check, ChevronDown, Eye, Wrench, Plus, SlidersHorizontal } from "lucide
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
 import { useProviders, type ModelOption } from "../../stores/providers";
+import type { ModelInfo } from "../../engine/types";
 import { useSettings } from "../../stores/settings";
 import { useUi } from "../../stores/ui";
 import { Popover } from "../common/Popover";
@@ -37,18 +38,43 @@ function preload(providerId: string, modelId: string, conversationId: string | n
   void apiKeyFor(cfg).then((key) => warmUp(cfg, modelId, settings, key, conv));
 }
 
+/** Enabled providers that list models, grouped for a model menu (the picker, the Compare menu). */
+export function useModelGroups() {
+  const providers = useProviders((s) => s.providers);
+  return useMemo(() => providers.filter((p) => p.enabled && p.models.length).map((p) => ({ provider: p, models: p.models })), [providers]);
+}
+
+/** A model menu row's content: label (and id), then its vision/tools badges. */
+export function ModelOptionContent({ model }: { model: ModelInfo }) {
+  return (
+    <>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm text-primary">{model.label ?? model.id}</span>
+        {model.label && <span className="block truncate text-xs text-tertiary">{model.id}</span>}
+      </span>
+      <span className="flex items-center gap-1 text-tertiary">
+        {model.vision && (
+          <span className="flex items-center gap-0.5 rounded-md border border-line px-1 py-0.5 text-[10px] uppercase tracking-wide" title="Accepts images">
+            <Eye className="h-3 w-3" /> vision
+          </span>
+        )}
+        {model.tools && (
+          <span className="flex items-center gap-0.5 rounded-md border border-line px-1 py-0.5 text-[10px] uppercase tracking-wide" title="Supports tool calling">
+            <Wrench className="h-3 w-3" /> tools
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
+
 export function ModelPicker() {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
-  const providers = useProviders((s) => s.providers);
   const current = useCurrentModel();
   const activeId = useChat((s) => s.activeId);
   const streaming = useChat((s) => s.streaming);
-
-  const groups = useMemo(
-    () => providers.filter((p) => p.enabled && p.models.length).map((p) => ({ provider: p, models: p.models })),
-    [providers],
-  );
+  const groups = useModelGroups();
 
   const choose = async (providerId: string, modelId: string) => {
     setOpen(false);
@@ -102,22 +128,7 @@ export function ModelPicker() {
                   onClick={() => void choose(g.provider.id, m.id)}
                   className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-hover", selected && "bg-active")}
                 >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm text-primary">{m.label ?? m.id}</span>
-                    {m.label && <span className="block truncate text-xs text-tertiary">{m.id}</span>}
-                  </span>
-                  <span className="flex items-center gap-1 text-tertiary">
-                    {m.vision && (
-                      <span className="flex items-center gap-0.5 rounded-md border border-line px-1 py-0.5 text-[10px] uppercase tracking-wide" title="Accepts images">
-                        <Eye className="h-3 w-3" /> vision
-                      </span>
-                    )}
-                    {m.tools && (
-                      <span className="flex items-center gap-0.5 rounded-md border border-line px-1 py-0.5 text-[10px] uppercase tracking-wide" title="Supports tool calling">
-                        <Wrench className="h-3 w-3" /> tools
-                      </span>
-                    )}
-                  </span>
+                  <ModelOptionContent model={m} />
                   {selected && <Check className="h-4 w-4 shrink-0 text-primary" />}
                 </button>
               );
