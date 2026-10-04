@@ -45,6 +45,7 @@ export async function startMcpServer(cfg: McpServerConfig): Promise<Tool[]> {
   const tools: Tool[] = defs.map((d) => {
     const realName = d.name;
     return {
+      mcpServerId: cfg.id,
       definition: {
         name: mcpToolName(cfg.id, realName),
         description: `[${cfg.name}] ${d.description || realName}`.slice(0, 1024),

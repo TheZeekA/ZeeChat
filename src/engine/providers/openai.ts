@@ -121,6 +121,8 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
     set("top_n_sigma", req.topNSigma);
     // Reuse the KV cache for the shared prompt prefix between turns.
     body.cache_prompt = true;
+    // Slot persistence: the chat's own slot, whose KV cache was restored from disk (slots.ts).
+    set("id_slot", req.idSlot);
     // Stream prompt-processing progress (`prompt_progress` chunks); older servers ignore it.
     body.return_progress = true;
     // Lets "Answer now" end the reasoning early via /v1/chat/completions/control (feature-detected).

@@ -78,7 +78,7 @@ export function useContextUsage(text: string, attachments: Part[]): ContextMeter
     const source = conv ?? { systemPrompt: chatDraft.systemPrompt, params: chatDraft.params };
     const params = requestParams(provider, modelId, settings, source);
     const limit = contextLimitFor(provider, modelId, settings, source);
-    const tools = current.model.tools !== false ? stableToolDefinitions(enabledTools(settings).map((t) => t.definition)) : [];
+    const tools = current.model.tools !== false ? stableToolDefinitions(enabledTools(settings, source.params?.tools).map((t) => t.definition)) : [];
     const knowledge = !hasKnowledge
       ? 0
       : limit

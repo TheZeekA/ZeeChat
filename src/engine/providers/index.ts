@@ -97,3 +97,7 @@ export function isLocalUrl(baseUrl: string): boolean {
  */
 export const needsFlavorDetection = (p: Pick<ProviderConfig, "kind" | "flavor" | "baseUrl">) =>
   p.kind === "openai" && p.flavor === undefined && isLocalUrl(p.baseUrl);
+
+/** A server on this machine or the LAN: Ollama, llama.cpp / LM Studio, or any provider on a local URL. */
+export const isLocalProvider = (cfg: Pick<ProviderConfig, "kind" | "flavor" | "baseUrl">) =>
+  cfg.kind === "ollama" || (cfg.kind === "openai" && (cfg.flavor === "llamacpp" || cfg.flavor === "lmstudio")) || isLocalUrl(cfg.baseUrl);

@@ -56,7 +56,7 @@ test("default model select lists provider models and stores both ids", async () 
 
 test("temperature slider and stream reasoning toggle persist", async () => {
   render(<GeneralTab />);
-  fireEvent.change(screen.getByLabelText(/temperature/i), { target: { value: "0.3" } });
+  fireEvent.change(screen.getByLabelText(/^temperature/i), { target: { value: "0.3" } });
   await waitFor(() => expect(useSettings.getState().settings.generation.temperature).toBe(0.3));
   fireEvent.click(screen.getByRole("switch", { name: /show reasoning/i }));
   await waitFor(() => expect(useSettings.getState().settings.generation.streamReasoning).toBe(false));
@@ -95,4 +95,17 @@ test("a background tasks model that disappeared is flagged", () => {
   useSettings.setState({ settings: { ...structuredClone(DEFAULT_SETTINGS), utilityModel: { providerId: "gone", modelId: "old" } }, loaded: true });
   render(<GeneralTab />);
   expect(screen.getByText(/no longer available/i)).toBeInTheDocument();
+});
+
+test("tool-call temperature: editable, switchable off (null) and back to the default", async () => {
+  render(<GeneralTab />);
+  const value = screen.getByRole("spinbutton", { name: /tool-call temperature value/i });
+  expect(value).toHaveValue(0.3);
+  fireEvent.change(value, { target: { value: "0.2" } });
+  await waitFor(() => expect(useSettings.getState().settings.generation.toolTemperature).toBe(0.2));
+  fireEvent.click(screen.getByRole("switch", { name: /lower temperature for tool rounds/i }));
+  await waitFor(() => expect(useSettings.getState().settings.generation.toolTemperature).toBeNull());
+  expect(screen.queryByRole("spinbutton", { name: /tool-call temperature value/i })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("switch", { name: /lower temperature for tool rounds/i }));
+  await waitFor(() => expect(useSettings.getState().settings.generation.toolTemperature).toBeUndefined());
 });

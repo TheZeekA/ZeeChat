@@ -1,4 +1,4 @@
-import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_ROUNDS, type LiveState, type RunnerDeps } from "./runner";
+import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type LiveState, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
 import type { Tool } from "./tools/types";
@@ -209,7 +209,8 @@ test("invalid tool args produce an error tool result that is sent back to the mo
   const { deps, toolMessages } = makeDeps(adapter);
   const final = await runTurn(deps);
   expect(echoTool.calls).toEqual([]);
-  expect(toolMessages[0].parts[0]).toMatchObject({ type: "tool_result", isError: true, content: expect.stringContaining("invalid JSON") });
+  expect(toolMessages[0].parts[0]).toMatchObject({ type: "tool_result", isError: true, content: expect.stringContaining("not valid JSON") });
+  expect(toolMessages[0].parts[0]).toMatchObject({ content: expect.stringContaining('"query":{"type":"string"}') });
   expect(final.parts[0]).toMatchObject({ type: "tool_call", status: "error" });
 });
 
@@ -223,7 +224,7 @@ test("unknown tool names produce an error result rather than a crash", async () 
   ]);
   const { deps, toolMessages } = makeDeps(adapter);
   await runTurn(deps);
-  expect(toolMessages[0].parts[0]).toMatchObject({ type: "tool_result", isError: true, content: "Unknown tool: nope" });
+  expect(toolMessages[0].parts[0]).toMatchObject({ type: "tool_result", isError: true, content: 'Error: unknown tool "nope". Available tools: web_search. Call one of these by its exact name.' });
 });
 
 test("omits tools and drops images for models flagged unsupported, with a notice", async () => {
@@ -914,5 +915,85 @@ describe("knowledge retrieval", () => {
     const onlyFile: Message = { ...userMsg(""), parts: [{ type: "file", name: "a.txt", mime: "text/plain", text: "x", size: 1 }] };
     await runTurn(makeDeps(fakeAdapter([ok]), { tools: [], messages: [onlyFile], retrieve }).deps);
     expect(retrieve).not.toHaveBeenCalled();
+  });
+});
+
+describe("tool-call repair, validation and tool-round temperature", () => {
+  const strictTool: Tool & { calls: unknown[] } = {
+    calls: [],
+    definition: {
+      name: "get_weather",
+      description: "weather",
+      parameters: { type: "object", properties: { city: { type: "string" }, unit: { type: "string", enum: ["c", "f"] } }, required: ["city"] },
+    },
+    async run(args) {
+      strictTool.calls.push(args);
+      return `sunny in ${String(args.city)}`;
+    },
+  };
+  beforeEach(() => {
+    strictTool.calls.length = 0;
+  });
+  const call = (args: string, name = "get_weather"): StreamEvent[] => [
+    { type: "tool_call", index: 0, id: "c1", name, argsDelta: args },
+    { type: "done", finishReason: "tool_calls" },
+  ];
+  const answer: StreamEvent[] = [{ type: "text", delta: "done" }, { type: "done", finishReason: "stop" }];
+
+  test("repaired arguments run the tool", async () => {
+    const adapter = fakeAdapter([call("```json\n{'city': 'Oslo', 'unit': 'c',}\n```"), answer]);
+    const { deps } = makeDeps(adapter, { tools: [strictTool] });
+    const final = await runTurn(deps);
+    expect(strictTool.calls).toEqual([{ city: "Oslo", unit: "c" }]);
+    expect(final.meta?.error).toBeUndefined();
+  });
+
+  test("arguments that don't match the schema are sent back with the errors and the schema", async () => {
+    const adapter = fakeAdapter([call('{"unit":"kelvin"}'), call('{"city":"Oslo"}'), answer]);
+    const { deps, toolMessages } = makeDeps(adapter, { tools: [strictTool] });
+    const final = await runTurn(deps);
+    const first = toolMessages[0].parts[0] as Extract<Message["parts"][number], { type: "tool_result" }>;
+    expect(first.isError).toBe(true);
+    expect(first.content).toContain('missing required property "city"');
+    expect(first.content).toContain('arguments.unit: must be one of "c", "f"');
+    expect(first.content).toContain('"required":["city"]');
+    expect(strictTool.calls).toEqual([{ city: "Oslo" }]);
+    expect(final.parts.at(-1)).toEqual({ type: "text", text: "done" });
+  });
+
+  test(`after ${MAX_TOOL_REPAIRS} retries the turn stops with the error`, async () => {
+    const adapter = fakeAdapter([call("{}"), call("{}"), call("{}"), answer]);
+    const { deps, toolMessages } = makeDeps(adapter, { tools: [strictTool] });
+    const final = await runTurn(deps);
+    expect(adapter.requests).toHaveLength(MAX_TOOL_REPAIRS + 1);
+    expect(toolMessages).toHaveLength(MAX_TOOL_REPAIRS + 1);
+    expect(final.meta?.finishReason).toBe("tool_error");
+    expect(final.meta?.error).toBe(
+      'The model kept making invalid tool calls (3 attempts), so ZeeChat stopped. Last problem: invalid arguments for get_weather: arguments: missing required property "city"',
+    );
+  });
+
+  test("lowers the temperature after a tool result on local providers only", async () => {
+    const run = async (over: Partial<RunnerDeps>) => {
+      const adapter = fakeAdapter([call('{"city":"Oslo"}'), answer]);
+      await runTurn(makeDeps(adapter, { tools: [strictTool], ...over }).deps);
+      return adapter.requests.map((r) => r.temperature);
+    };
+    const local = { ...cfg(), baseUrl: "http://localhost:8080/v1" };
+    expect(await run({ cfg: local })).toEqual([undefined, 0.3]);
+    expect(await run({ cfg: cfg() })).toEqual([undefined, undefined]);
+    // a chat-pinned temperature wins
+    expect(await run({ cfg: local, conv: { ...conv, params: { temperature: 0.9 } } })).toEqual([0.9, 0.9]);
+    // never raised above the usual temperature; configurable; null = off
+    const settings = (generation: Partial<typeof DEFAULT_SETTINGS.generation>) => ({ ...DEFAULT_SETTINGS, generation: { ...DEFAULT_SETTINGS.generation, ...generation } });
+    expect(await run({ cfg: local, settings: settings({ temperature: 0.1 }) })).toEqual([0.1, 0.1]);
+    expect(await run({ cfg: local, settings: settings({ temperature: 0.8, toolTemperature: 0.5 }) })).toEqual([0.8, 0.5]);
+    expect(await run({ cfg: local, settings: settings({ temperature: 0.8, toolTemperature: null }) })).toEqual([0.8, 0.8]);
+  });
+
+  test("sends the llama.cpp slot on every round", async () => {
+    const adapter = fakeAdapter([call('{"city":"Oslo"}'), answer]);
+    await runTurn(makeDeps(adapter, { tools: [strictTool], idSlot: 2 }).deps);
+    expect(adapter.requests.map((r) => r.idSlot)).toEqual([2, 2]);
   });
 });

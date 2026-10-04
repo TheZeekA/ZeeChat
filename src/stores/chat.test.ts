@@ -20,6 +20,7 @@ vi.mock("../engine/ipc", async (orig) => ({
   secrets: { get: vi.fn() },
 }));
 vi.mock("../engine/runner", () => ({ runTurn: vi.fn() }));
+vi.mock("../engine/slots", async (orig) => ({ ...(await orig<typeof import("../engine/slots")>()), prepareSlot: vi.fn(), saveSlot: vi.fn() }));
 vi.mock("../engine/title", () => ({ generateTitle: vi.fn() }));
 vi.mock("../engine/summarize", () => ({ summarizeMessages: vi.fn() }));
 vi.mock("../engine/providers/openai", async (orig) => ({ ...(await orig<typeof import("../engine/providers/openai")>()), endReasoning: vi.fn() }));
@@ -31,6 +32,7 @@ import { generateTitle } from "../engine/title";
 import { summarizeMessages } from "../engine/summarize";
 import { endReasoning } from "../engine/providers/openai";
 import { getAdapter } from "../engine/providers";
+import { prepareSlot, saveSlot } from "../engine/slots";
 import { useChat } from "./chat";
 import { useConversations } from "./conversations";
 import { useProviders } from "./providers";
@@ -546,5 +548,53 @@ describe("Phase 4: branching, continue, prefill", () => {
     expect(deps.cfg.id).toBe("p9");
     expect(deps.conv.modelId).toBe("big");
     expect(useConversations.getState().find("c1")?.modelId).toBe("m1");
+  });
+});
+
+describe("Phase 8: per-chat tools, llama.cpp slots", () => {
+  test("the runner gets the chat's own tool selection", async () => {
+    scriptedRunTurn("ok");
+    useConversations.setState({ items: [{ ...conv("c1"), params: { tools: { webSearch: false } } }], loaded: true });
+    await useChat.getState().open("c1");
+    await useChat.getState().send("hi", []);
+    const names = vi.mocked(runTurn).mock.calls[0][0].tools.map((t) => t.definition.name);
+    expect(names).not.toContain("web_search");
+    expect(names).toContain("calculator");
+  });
+
+  test("slot persistence: opt-in, llama.cpp only; the slot goes to the runner and the chat is saved when left", async () => {
+    scriptedRunTurn("ok");
+    vi.mocked(prepareSlot).mockReset().mockResolvedValue(1);
+    vi.mocked(saveSlot).mockReset().mockResolvedValue(undefined);
+    const llama = { ...provider, flavor: "llamacpp" as const, hasApiKey: false };
+    useProviders.setState({ providers: [llama] });
+    useConversations.setState({ items: [conv("c1"), conv("c2")], loaded: true });
+
+    await useChat.getState().open("c1");
+    await useChat.getState().send("hi", []);
+    expect(prepareSlot).not.toHaveBeenCalled(); // setting off
+    expect(vi.mocked(runTurn).mock.calls[0][0].idSlot).toBeUndefined();
+
+    await useSettings.getState().update({ llamacppSlotCache: true });
+    await useChat.getState().send("again", []);
+    expect(prepareSlot).toHaveBeenCalledWith(llama, undefined, "c1");
+    expect(vi.mocked(runTurn).mock.calls[1][0].idSlot).toBe(1);
+
+    await useChat.getState().open("c1"); // same chat: nothing to save
+    expect(saveSlot).not.toHaveBeenCalled();
+    await useChat.getState().open("c2");
+    expect(saveSlot).toHaveBeenCalledWith(llama, undefined, "c1");
+    useChat.getState().newChat();
+    expect(saveSlot).toHaveBeenCalledTimes(1);
+  });
+
+  test("a failing slot request never blocks the reply", async () => {
+    scriptedRunTurn("ok");
+    vi.mocked(prepareSlot).mockReset().mockRejectedValue(new Error("down"));
+    useProviders.setState({ providers: [{ ...provider, flavor: "llamacpp" }] });
+    await useSettings.getState().update({ llamacppSlotCache: true });
+    await useChat.getState().send("hi", []);
+    expect(vi.mocked(runTurn).mock.calls[0][0].idSlot).toBeUndefined();
+    expect(useChat.getState().messages.at(-1)?.parts).toEqual([{ type: "text", text: "ok" }]);
   });
 });
