@@ -21,6 +21,7 @@ import { useSettings } from "../../stores/settings";
 import { useProviders } from "../../stores/providers";
 import { useConversations } from "../../stores/conversations";
 import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
+import { registerTool, unregisterTool } from "../../engine/tools/registry";
 
 const provider: ProviderConfig = {
   id: "p1",
@@ -80,16 +81,61 @@ test("pasting an image adds a chip with a thumbnail that can be removed", async 
   expect(screen.queryByRole("img", { name: /paste\.png/ })).not.toBeInTheDocument();
 });
 
-test("Tools popover toggles web search and reports models without tool support", async () => {
+test("Tools popover edits the new chat's tools (not the defaults) and reports models without tool support", async () => {
+  useChat.setState({ draft: {} });
   render(<Composer />);
   fireEvent.click(screen.getByRole("button", { name: /tools/i }));
   const sw = await screen.findByRole("switch", { name: /web search/i });
   expect(sw).toHaveAttribute("aria-checked", "true");
   fireEvent.click(sw);
-  await waitFor(() => expect(useSettings.getState().settings.tools.webSearch.enabled).toBe(false));
+  await waitFor(() => expect(useChat.getState().draft.params?.tools).toEqual({ webSearch: false }));
+  expect(useSettings.getState().settings.tools.webSearch.enabled).toBe(true);
+  expect(screen.getByRole("switch", { name: /web search/i })).toHaveAttribute("aria-checked", "false");
+
+  // back to the default value: no override left
+  fireEvent.click(screen.getByRole("switch", { name: /web search/i }));
+  await waitFor(() => expect(useChat.getState().draft.params).toBeUndefined());
+
+  fireEvent.click(screen.getByRole("switch", { name: /calculator/i }));
+  fireEvent.click(await screen.findByRole("button", { name: /save as default/i }));
+  await waitFor(() => expect(useSettings.getState().settings.tools.calculator.enabled).toBe(false));
+  expect(useChat.getState().draft.params).toBeUndefined();
 
   await useSettings.getState().update({ defaultModelId: "m-plain" });
   expect(await screen.findByText(/not supported by this model/i)).toBeInTheDocument();
+});
+
+test("Tools popover edits an open chat's params and can reset them", async () => {
+  const setParams = vi.fn().mockResolvedValue(undefined);
+  const conv = { id: "c1", title: "Chat", createdAt: 1, updatedAt: 1, providerId: "p1", modelId: "m-tools", pinned: false, archived: false, params: { temperature: 0.5, tools: { fetchUrl: false } } };
+  useConversations.setState({ items: [conv], setParams } as never);
+  useChat.setState({ activeId: "c1" });
+  render(<Composer />);
+  fireEvent.click(screen.getByRole("button", { name: /tools/i }));
+  expect(await screen.findByRole("switch", { name: /read web pages/i })).toHaveAttribute("aria-checked", "false");
+  fireEvent.click(screen.getByRole("switch", { name: /date & time/i }));
+  expect(setParams).toHaveBeenLastCalledWith("c1", { temperature: 0.5, tools: { fetchUrl: false, datetime: false } });
+  fireEvent.click(screen.getByRole("button", { name: /reset to defaults/i }));
+  expect(setParams).toHaveBeenLastCalledWith("c1", { temperature: 0.5, tools: undefined });
+});
+
+test("Tools popover warns when a local model gets more than 12 tools", async () => {
+  const extra = Array.from({ length: 9 }, (_, i) => ({
+    mcpServerId: "big",
+    definition: { name: `mcp__big__t${i}`, description: "tool", parameters: { type: "object" } },
+    run: async () => "",
+  }));
+  for (const t of extra) registerTool(t);
+  try {
+    useChat.setState({ draft: {} });
+    render(<Composer />);
+    fireEvent.click(screen.getByRole("button", { name: /tools/i }));
+    expect(await screen.findByText(/13 tools are on/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: /calculator/i }));
+    await waitFor(() => expect(screen.queryByText(/tools are on/i)).not.toBeInTheDocument());
+  } finally {
+    for (const t of extra) unregisterTool(t.definition.name);
+  }
 });
 
 test("Enter during IME composition does not send", async () => {

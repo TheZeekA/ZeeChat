@@ -19,12 +19,14 @@ import {
   type TokenCounter,
 } from "./context";
 import { appendTokens, countTokens, finalizeTokens, supportsLogprobs } from "./logprobs";
-import { contextLimitFor, requestParams } from "./params";
+import { contextLimitFor, requestParams, toolRoundTemperature } from "./params";
 import { findPreset } from "./presets";
+import { isLocalProvider } from "./providers";
 import { buildSystemPrompt, stableToolDefinitions } from "./prompt";
 import { retrievalCap, userQueryText, withRetrievedContext, type Retrieval } from "./rag";
-import { createToolCallAccumulator } from "./toolArgs";
+import { createToolCallAccumulator, type CompletedToolCall } from "./toolArgs";
 import { executeTool, type Tool } from "./tools/registry";
+import { validateArgs } from "./tools/validate";
 import type {
   ChatRequest,
   ContextSummary,
@@ -38,6 +40,8 @@ import type {
 } from "./types";
 
 export const MAX_TOOL_ROUNDS = 8;
+/** Rounds with malformed tool calls (bad JSON, unknown tool, invalid arguments) the model may retry per turn. */
+export const MAX_TOOL_REPAIRS = 2;
 
 /** Transient per-stream state for the UI (never persisted). */
 export interface LiveState {
@@ -89,12 +93,39 @@ export interface RunnerDeps {
    * put in front of the latest user message of the request (never persisted) and counted as fixed tokens.
    */
   retrieve?(query: string, maxTokens: number, signal: AbortSignal): Promise<Retrieval | undefined>;
+  /** llama.cpp slot for this chat (slot persistence); sent as `id_slot`. */
+  idSlot?: number;
   signal: AbortSignal;
   now?: () => number;
   newId?: () => string;
 }
 
 type ToolCallPart = Extract<Part, { type: "tool_call" }>;
+
+const schemaText = (tool: Tool) => JSON.stringify(tool.definition.parameters ?? { type: "object", properties: {} });
+
+/**
+ * Why a tool call can't run as sent (undefined = it can): written for the model, so it can retry with a
+ * corrected call (bad JSON, unknown tool, arguments that don't match the schema).
+ */
+export function invalidToolCall(call: CompletedToolCall, tools: Tool[]): string | undefined {
+  const tool = tools.find((t) => t.definition.name === call.name);
+  if (!tool) {
+    const names = tools.map((t) => t.definition.name);
+    return (
+      `Error: unknown tool "${call.name}". ` +
+      (names.length ? `Available tools: ${names.join(", ")}. Call one of these by its exact name.` : "No tools are available; answer without them.")
+    );
+  }
+  if (call.parseError) {
+    return `Error: ${call.parseError}. Call ${call.name} again with a JSON object that matches this schema: ${schemaText(tool)}`;
+  }
+  const errors = validateArgs(tool.definition.parameters, call.args);
+  if (errors.length) {
+    return `Error: invalid arguments for ${call.name}:\n- ${errors.join("\n- ")}\nCall it again with arguments that match this schema: ${schemaText(tool)}`;
+  }
+  return undefined;
+}
 
 function stripUnsupported(messages: Message[], vision: boolean, notices: string[]): Message[] {
   if (vision) return messages;
@@ -257,6 +288,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const baseSystem = buildSystemPrompt(deps.settings, deps.conv, tools.length > 0);
   const toolDefs = tools.length ? stableToolDefinitions(tools.map((t) => t.definition)) : undefined;
   const params = requestParams(deps.cfg, deps.conv.modelId, deps.settings, deps.conv);
+  /** Cooler sampling for the rounds that answer a tool result (local providers; see toolRoundTemperature). */
+  const toolTemperature = tools.length ? toolRoundTemperature(isLocalProvider(deps.cfg), deps.settings, deps.conv, params.temperature) : undefined;
+  /** Rounds of this turn that had malformed tool calls (capped at MAX_TOOL_REPAIRS retries). */
+  let repairRounds = 0;
   const foldSystem = deps.settings.generation.usePresets && !!findPreset(deps.conv.modelId)?.foldSystemPrompt;
   const limit = contextLimitFor(deps.cfg, deps.conv.modelId, deps.settings, deps.conv);
   const policy = overflowPolicyFor(deps.conv, deps.settings);
@@ -377,6 +412,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     if (wantLogprobs) req.logprobs = true;
     if (prepared.system) req.system = prepared.system;
     if (toolDefs) req.tools = toolDefs;
+    if (round > 1 && toolTemperature !== undefined) req.temperature = toolTemperature;
+    if (deps.idSlot !== undefined) req.idSlot = deps.idSlot;
 
     const acc = createToolCallAccumulator();
     let sawToolCall = false;
@@ -493,9 +530,14 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     assistant.parts.push(...callParts);
     deps.onAssistant(assistant);
 
+    const invalid: string[] = [];
     const results = await Promise.all(
       calls.map(async (c, i) => {
-        if (c.parseError) return { content: `Error: ${c.parseError}`, isError: true, part: callParts[i] };
+        const problem = invalidToolCall(c, tools);
+        if (problem) {
+          invalid.push(problem);
+          return { content: problem, isError: true, part: callParts[i] };
+        }
         const tool = tools.find((t) => t.definition.name === c.name);
         const r = await executeTool(tool, c.name, c.args, { settings: deps.settings });
         return { ...r, part: callParts[i] };
@@ -530,6 +572,18 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     tail = toolMessage.id;
 
     if (deps.signal.aborted) return finish({ finishReason: "aborted" });
+    if (invalid.length && ++repairRounds > MAX_TOOL_REPAIRS) {
+      // The problem without the schema (that part is for the model).
+      const detail = invalid[0]
+        .replace(/^Error: /, "")
+        .split(/\.?\s*Call (?:it|\S+) again/)[0]
+        .replace(/:\n- /, ": ")
+        .replace(/\n- /g, "; ");
+      return finish({
+        error: `The model kept making invalid tool calls (${repairRounds} attempts), so ZeeChat stopped. Last problem: ${detail}`,
+        finishReason: "tool_error",
+      });
+    }
   }
 
   return finish({

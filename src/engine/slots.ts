@@ -1,0 +1,177 @@
+// llama.cpp slot persistence (opt-in, Settings → Models): every chat runs on a stable server slot
+// (`id_slot`), and a slot's KV cache is saved to disk when the user leaves its chat and restored when
+// that chat is used again while the slot holds another one, so switching chats doesn't re-process
+// the whole prompt. Feature-detected per server; any failure only costs the cache, never the reply.
+//
+//   GET  {root}/slots                          → 501 (disabled) / 404 (old server) = unsupported
+//   GET  {root}/props                          → total_slots
+//   POST {root}/slots/{id}?action=save|restore {filename}  → 501 without --slot-save-path
+
+import { readAllText, streamRequest } from "./http";
+import { joinUrl } from "./providers/common";
+import { headersFor, serverRoot } from "./providers/openai";
+import type { ProviderConfig, Settings } from "./types";
+
+interface ServerSlots {
+  supported: boolean;
+  total: number;
+  /** Save/restore are unavailable (server started without `--slot-save-path`). */
+  noFiles?: boolean;
+  /** Which chat's cache each slot holds (as far as this session knows). */
+  holder: Map<number, string>;
+  /** Chats whose cache file was written this session. */
+  saved: Set<string>;
+  /** Chats whose file (possibly from an earlier session) we already tried to restore. */
+  tried: Set<string>;
+  /** Chats that ran since their cache was last saved. */
+  dirty: Set<string>;
+  /** The last save/restore (the next one waits for it). */
+  queue: Promise<unknown>;
+}
+
+const servers = new Map<string, ServerSlots>();
+const detecting = new Map<string, Promise<ServerSlots>>();
+
+const SLOT_TIMEOUT_MS = 5000;
+const FILE_TIMEOUT_MS = 120_000;
+
+const keyOf = (cfg: Pick<ProviderConfig, "id" | "baseUrl">) => `${cfg.id}|${serverRoot(cfg.baseUrl)}`;
+
+/** Test hook. */
+export const __resetSlots = () => {
+  servers.clear();
+  detecting.clear();
+};
+
+/** Whether slot persistence applies to this provider (setting on, llama.cpp server). */
+export const slotCacheEnabled = (cfg: Pick<ProviderConfig, "kind" | "flavor">, settings: Pick<Settings, "llamacppSlotCache">) =>
+  settings.llamacppSlotCache === true && cfg.kind === "openai" && cfg.flavor === "llamacpp";
+
+/** File name of a chat's saved cache (inside the server's `--slot-save-path`). */
+export const slotFileName = (convId: string) => `zeechat-${convId.replace(/[^A-Za-z0-9_-]/g, "_")}.bin`;
+
+/** Stable slot for a chat: FNV-1a hash of its id modulo the server's slot count. */
+export function slotIndex(convId: string, total: number): number {
+  if (!(total > 1)) return 0;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < convId.length; i++) {
+    h ^= convId.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0) % Math.floor(total);
+}
+
+async function call(
+  cfg: ProviderConfig,
+  apiKey: string | undefined,
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+  timeoutMs = SLOT_TIMEOUT_MS,
+): Promise<{ status: number; text: string } | undefined> {
+  try {
+    const res = await streamRequest({
+      url: joinUrl(serverRoot(cfg.baseUrl), path),
+      method,
+      headers: headersFor(cfg, apiKey),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      timeoutMs,
+    });
+    const text = await readAllText(res.body).catch(() => "");
+    return { status: res.status, text };
+  } catch {
+    return undefined;
+  }
+}
+
+const ok = (r: { status: number } | undefined) => !!r && r.status >= 200 && r.status < 300;
+/** The server can't do this at all (vs. a one-off failure such as a missing file). */
+const unsupported = (r: { status: number } | undefined) => !!r && (r.status === 501 || r.status === 404 || r.status === 405);
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Detects (once per server) whether `/slots` works and how many slots there are. */
+async function detect(cfg: ProviderConfig, apiKey: string | undefined): Promise<ServerSlots> {
+  const key = keyOf(cfg);
+  const known = servers.get(key);
+  if (known) return known;
+  let pending = detecting.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const base: ServerSlots = { supported: false, total: 1, holder: new Map(), saved: new Set(), tried: new Set(), dirty: new Set(), queue: Promise.resolve() };
+      const r = await call(cfg, apiKey, "GET", "/slots");
+      const list = ok(r) ? parseJson(r!.text) : undefined;
+      if (Array.isArray(list)) {
+        base.supported = true;
+        const props = parseJson((await call(cfg, apiKey, "GET", "/props"))?.text ?? "") as { total_slots?: unknown } | undefined;
+        const total = typeof props?.total_slots === "number" && props.total_slots > 0 ? props.total_slots : list.length;
+        base.total = Math.max(1, Math.floor(total || 1));
+      }
+      // A network failure is not "unsupported": try again next time.
+      if (r) servers.set(key, base);
+      detecting.delete(key);
+      return base;
+    })();
+    detecting.set(key, pending);
+  }
+  return pending;
+}
+
+async function fileAction(cfg: ProviderConfig, apiKey: string | undefined, s: ServerSlots, slot: number, action: "save" | "restore", convId: string) {
+  const run = s.queue.then(() => call(cfg, apiKey, "POST", `/slots/${slot}?action=${action}`, { filename: slotFileName(convId) }, FILE_TIMEOUT_MS));
+  s.queue = run.catch(() => undefined);
+  const r = await run;
+  if (unsupported(r)) s.noFiles = true;
+  return ok(r);
+}
+
+async function saveHolder(cfg: ProviderConfig, apiKey: string | undefined, s: ServerSlots, slot: number, convId: string) {
+  if (await fileAction(cfg, apiKey, s, slot, "save", convId)) {
+    s.saved.add(convId);
+    s.dirty.delete(convId);
+  }
+}
+
+/**
+ * Before a request for `convId`: the slot to send as `id_slot` (undefined = slots unsupported; send
+ * none). When the slot holds another chat, that chat's cache is saved first (if it ran since its last
+ * save) and this chat's saved cache, if any, is restored.
+ */
+export async function prepareSlot(cfg: ProviderConfig, apiKey: string | undefined, convId: string): Promise<number | undefined> {
+  const s = await detect(cfg, apiKey);
+  if (!s.supported) return undefined;
+  const slot = slotIndex(convId, s.total);
+  const holder = s.holder.get(slot);
+  if (holder !== convId && !s.noFiles) {
+    if (holder && s.dirty.has(holder)) await saveHolder(cfg, apiKey, s, slot, holder);
+    // A file from an earlier session may exist too: try once per session.
+    if (!s.noFiles && (s.saved.has(convId) || !s.tried.has(convId))) {
+      s.tried.add(convId);
+      await fileAction(cfg, apiKey, s, slot, "restore", convId);
+    }
+  }
+  s.holder.set(slot, convId);
+  s.dirty.add(convId);
+  return slot;
+}
+
+/** The user left `convId`: write its slot's cache to disk (when it still holds that chat and ran since). */
+export async function saveSlot(cfg: ProviderConfig, apiKey: string | undefined, convId: string): Promise<void> {
+  const s = servers.get(keyOf(cfg));
+  if (!s?.supported || s.noFiles) return;
+  const slot = slotIndex(convId, s.total);
+  if (s.holder.get(slot) !== convId || !s.dirty.has(convId)) return;
+  await saveHolder(cfg, apiKey, s, slot, convId);
+}
+
+/** What the server supports, as detected so far (for the settings UI); undefined = not probed yet. */
+export function slotSupport(cfg: Pick<ProviderConfig, "id" | "baseUrl">): { supported: boolean; files: boolean; total: number } | undefined {
+  const s = servers.get(keyOf(cfg));
+  return s ? { supported: s.supported, files: s.supported && !s.noFiles, total: s.total } : undefined;
+}

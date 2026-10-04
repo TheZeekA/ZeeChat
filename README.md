@@ -92,7 +92,7 @@ Give any tool-capable model (local or hosted) access to built-in tools:
 - **Read web pages** (fetches a URL and hands the model the readable text)
 - **Calculator** and **date & time**
 
-Tool calls show as compact cards you can expand to see exactly what the model asked for and what came back. Toggle tools per chat from the composer.
+Tool calls show as compact cards you can expand to see exactly what the model asked for and what came back. Toggle tools (and MCP servers) per chat from the composer's Tools button; Settings → Tools sets the defaults for new chats. Arguments that small local models get slightly wrong (code fences, trailing commas, single quotes, Python `True`/`None`) are repaired, and calls that still don't match the tool's schema are sent back to the model with the error so it can retry.
 
 <p align="center"><img src="docs/screenshots/tools-popover.png" alt="Tools popover with web search, read web pages, date and time, and calculator toggles" width="820"></p>
 

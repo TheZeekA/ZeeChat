@@ -16,6 +16,8 @@ import { Button } from "../common/Button";
 import { FitBadge } from "../models/FitBadge";
 import { apiKeyFor, fitFor, loadGpuInfo, loadedVram } from "../models/hooks";
 import { ServerTips } from "../models/ServerTips";
+import { Switch } from "../common/Switch";
+import { slotSupport } from "../../engine/slots";
 import { Input, Select } from "./Field";
 
 const POLL_MS = 5000;
@@ -49,6 +51,29 @@ function mergeLoaded(models: ManagedModel[], loaded: Map<string, LoadedState>): 
 
 const backendOf = (p: ProviderConfig | undefined) =>
   p?.kind === "ollama" ? "ollama" : p?.flavor === "llamacpp" ? "llamacpp" : p?.flavor === "lmstudio" ? "lmstudio" : undefined;
+
+/** llama.cpp: opt-in per-chat slots whose KV cache is saved to / restored from disk on chat switch. */
+function SlotCacheCard({ provider }: { provider: ProviderConfig }) {
+  const on = useSettings((s) => s.settings.llamacppSlotCache === true);
+  const update = useSettings((s) => s.update);
+  const support = slotSupport(provider);
+  const status = !on || !support ? undefined : !support.supported ? "This server has the /slots endpoint turned off, so nothing is saved." : !support.files ? "Saving is off on this server: start llama-server with --slot-save-path <folder>." : `Active · ${support.total} slot${support.total === 1 ? "" : "s"}`;
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-xl border border-line px-3 py-2.5">
+      <div className="min-w-0">
+        <label htmlFor="slot-cache" className="block text-sm font-medium text-primary">
+          llama.cpp: save chat cache to disk
+        </label>
+        <p className="text-xs text-secondary">
+          Each chat gets its own server slot; its prompt cache is saved when you switch chats and restored when you come back, so
+          long chats don't have to be re-processed. Needs llama-server started with <code>--slot-save-path &lt;folder&gt;</code>.
+        </p>
+        {status && <p className="mt-1 text-xs text-tertiary">{status}</p>}
+      </div>
+      <Switch id="slot-cache" label="llama.cpp: save chat cache to disk" checked={on} onChange={(v) => void update({ llamacppSlotCache: v })} />
+    </div>
+  );
+}
 
 type Panel = { id: string; mode: "info" | "copy" | "delete" } | null;
 
@@ -400,6 +425,7 @@ export function ModelsTab() {
       )}
 
       <GpuCard gpu={gpu} loadedBytes={loadedBytes} />
+      {provider.kind === "openai" && provider.flavor === "llamacpp" && <SlotCacheCard provider={provider} />}
       {manager?.pull && <PullBox manager={manager} onDone={() => void listChanged()} />}
 
       {error && (

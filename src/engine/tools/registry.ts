@@ -1,6 +1,6 @@
 // Built-in tool registry and the single dispatch point used by the runner.
 
-import type { Settings } from "../types";
+import type { Settings, ToolSelection } from "../types";
 import { calculatorTool } from "./calculator";
 import { datetimeTool } from "./datetime";
 import { fetchUrlTool } from "./fetchUrl";
@@ -26,24 +26,43 @@ export function allTools(): Tool[] {
   return [...BUILTIN_TOOLS, ...extra.values()];
 }
 
-function isEnabled(name: string, settings: Settings): boolean {
+export type BuiltinToolKey = "webSearch" | "fetchUrl" | "datetime" | "calculator";
+
+export const BUILTIN_KEYS: Record<string, BuiltinToolKey> = {
+  web_search: "webSearch",
+  fetch_url: "fetchUrl",
+  get_current_datetime: "datetime",
+  calculator: "calculator",
+};
+
+/** The global defaults as a full selection (MCP servers absent = on). */
+export function defaultToolSelection(settings: Settings): Required<Omit<ToolSelection, "mcp">> & { mcp: Record<string, boolean> } {
   const t = settings.tools;
-  switch (name) {
-    case "web_search":
-      return t.webSearch.enabled;
-    case "fetch_url":
-      return t.fetchUrl.enabled;
-    case "get_current_datetime":
-      return t.datetime.enabled;
-    case "calculator":
-      return t.calculator.enabled;
-    default:
-      return true;
-  }
+  return {
+    webSearch: t.webSearch.enabled,
+    fetchUrl: t.fetchUrl.enabled,
+    datetime: t.datetime.enabled,
+    calculator: t.calculator.enabled,
+    mcp: { ...(t.mcp ?? {}) },
+  };
 }
 
-export function enabledTools(settings: Settings): Tool[] {
-  return allTools().filter((t) => isEnabled(t.definition.name, settings));
+/** Whether a built-in key / MCP server is on: the chat's override, else the global default. */
+export function isToolOn(settings: Settings, chat: ToolSelection | undefined, key: BuiltinToolKey | { mcp: string }): boolean {
+  if (typeof key === "string") return chat?.[key] ?? defaultToolSelection(settings)[key];
+  return chat?.mcp?.[key.mcp] ?? settings.tools.mcp?.[key.mcp] ?? true;
+}
+
+function isEnabled(tool: Tool, settings: Settings, chat: ToolSelection | undefined): boolean {
+  const key = BUILTIN_KEYS[tool.definition.name];
+  if (key && !tool.mcpServerId) return isToolOn(settings, chat, key);
+  if (tool.mcpServerId) return isToolOn(settings, chat, { mcp: tool.mcpServerId });
+  return true;
+}
+
+/** The tools sent with a request: global defaults overridden by the chat's own selection. */
+export function enabledTools(settings: Settings, chat?: ToolSelection): Tool[] {
+  return allTools().filter((t) => isEnabled(t, settings, chat));
 }
 
 export function findTool(name: string): Tool | undefined {
