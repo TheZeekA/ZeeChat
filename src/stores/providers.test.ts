@@ -29,9 +29,11 @@ beforeEach(() => {
   vi.mocked(db.listProviders).mockReset().mockResolvedValue([]);
   vi.mocked(db.upsertProvider).mockReset().mockResolvedValue(undefined);
   vi.mocked(db.deleteProvider).mockReset().mockResolvedValue(undefined);
-  vi.mocked(secrets.set).mockReset().mockResolvedValue(undefined);
-  vi.mocked(secrets.get).mockReset().mockResolvedValue(null);
-  vi.mocked(secrets.delete).mockReset().mockResolvedValue(undefined);
+  // In-memory Credential Manager.
+  const vault = new Map<string, string>();
+  vi.mocked(secrets.set).mockReset().mockImplementation(async (k: string, v: string) => void vault.set(k, v));
+  vi.mocked(secrets.get).mockReset().mockImplementation(async (k: string) => vault.get(k) ?? null);
+  vi.mocked(secrets.delete).mockReset().mockImplementation(async (k: string) => void vault.delete(k));
   vi.mocked(getAdapter).mockReset();
   useProviders.setState({ providers: [], loaded: false });
 });
@@ -53,6 +55,30 @@ test("save with null key deletes the secret; undefined leaves it alone", async (
   expect(secrets.set).not.toHaveBeenCalled();
   expect(secrets.delete).not.toHaveBeenCalled();
   expect(useProviders.getState().providers[0].name).toBe("Renamed");
+});
+
+test("a key stored earlier in the form (Refresh models) survives a Save whose draft says no key", async () => {
+  // First setup: Refresh models saves the typed key, then Save sends a draft built before the key existed.
+  await useProviders.getState().save({ ...p1, hasApiKey: true }, "AIza-1");
+  await useProviders.getState().save({ ...p1, hasApiKey: false });
+  expect(useProviders.getState().providers[0].hasApiKey).toBe(true);
+  expect(db.upsertProvider).toHaveBeenLastCalledWith(expect.objectContaining({ hasApiKey: true }));
+});
+
+test("save fails loudly when the key doesn't read back from Credential Manager", async () => {
+  vi.mocked(secrets.set).mockResolvedValueOnce(undefined); // write silently lost
+  await expect(useProviders.getState().save({ ...p1, id: "p9" }, "AIza-2")).rejects.toThrow(/Credential Manager/);
+  expect(db.upsertProvider).not.toHaveBeenCalled();
+});
+
+test("load repairs hasApiKey from Credential Manager", async () => {
+  await secrets.set("provider:p1", "AIza-3");
+  vi.mocked(db.listProviders).mockResolvedValue([{ ...p1, hasApiKey: false }, { ...p1, id: "p2", hasApiKey: true }]);
+  await useProviders.getState().load();
+  const [a, b] = useProviders.getState().providers;
+  expect(a.hasApiKey).toBe(true); // key present, flag was wrong
+  expect(b.hasApiKey).toBe(false); // flag said key, none stored
+  expect(db.upsertProvider).toHaveBeenCalledTimes(2);
 });
 
 test("remove deletes provider and its secret", async () => {

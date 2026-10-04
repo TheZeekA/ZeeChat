@@ -23,6 +23,10 @@ beforeEach(() => {
     ]),
   } as never);
   vi.mocked(secrets.set).mockClear();
+  // In-memory Credential Manager so saved keys read back.
+  const vault = new Map<string, string>();
+  vi.mocked(secrets.set).mockImplementation(async (k: string, v: string) => void vault.set(k, v));
+  vi.mocked(secrets.get).mockImplementation(async (k: string) => vault.get(k) ?? null);
 });
 
 test("choosing the Ollama preset fills the base URL and hides the key field", () => {

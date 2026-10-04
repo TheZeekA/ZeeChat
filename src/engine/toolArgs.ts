@@ -8,12 +8,15 @@ export interface ToolCallFragment {
   name?: string;
   argsDelta: string;
   index?: number;
+  signature?: string;
 }
 
 export interface CompletedToolCall {
   id: string;
   name: string;
   args: Record<string, unknown>;
+  /** Provider thought signature (Gemini), passed through untouched. */
+  signature?: string;
   parseError?: string;
   /** The arguments only parsed after lenient repair. */
   repaired?: true;
@@ -25,6 +28,7 @@ interface Slot {
   id?: string;
   name?: string;
   args: string;
+  signature?: string;
 }
 
 let counter = 0;
@@ -156,6 +160,7 @@ export function createToolCallAccumulator() {
       }
       if (f.id) slot.id = f.id;
       if (f.name) slot.name = f.name;
+      if (f.signature) slot.signature = f.signature;
       slot.args += f.argsDelta ?? "";
       last = slot;
     },
@@ -165,6 +170,7 @@ export function createToolCallAccumulator() {
         .sort((a, b) => a.order - b.order)
         .map((s) => {
           const out: CompletedToolCall = { id: s.id ?? newCallId(), name: s.name ?? "", args: {} };
+          if (s.signature) out.signature = s.signature;
           const raw = s.args.trim();
           if (raw === "") return out;
           try {
