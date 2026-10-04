@@ -1,6 +1,7 @@
 // Ollama native API adapter (/api/chat NDJSON streaming, /api/tags + /api/show for models).
 
 import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, StreamEvent, UsageEvent } from "../types";
+import { alignTokens, createTokenDecoder, isLogprobsRejection, LOGPROBS_NOTICE, logprobsRejected, markLogprobsRejected, TOP_LOGPROBS, withoutLogprobs, type RawLogprob } from "../logprobs";
 import { createNdjsonParser } from "../ndjson";
 import { createThinkSplitter, thinkEvents } from "../think";
 import { fetchJson, imagesOf, joinUrl, openStream, textOf, toolCallsOf, toolResultsOf } from "./common";
@@ -60,6 +61,10 @@ export function buildOllamaBody(req: ChatRequest): Record<string, unknown> {
   if (req.reasoning !== undefined) body.think = req.reasoning;
   if (req.keepAlive !== undefined && req.keepAlive.trim() !== "") body.keep_alive = keepAliveValue(req.keepAlive);
   if (req.responseFormat) body.format = req.responseFormat.type === "json" ? "json" : req.responseFormat.schema;
+  if (req.logprobs) {
+    body.logprobs = true;
+    body.top_logprobs = TOP_LOGPROBS;
+  }
   return body;
 }
 
@@ -85,6 +90,8 @@ interface OllamaChunk {
   prompt_eval_cached_count?: number;
   load_duration?: number; // nanoseconds
   total_duration?: number; // nanoseconds
+  /** With `logprobs: true`: the tokens generated in this chunk. */
+  logprobs?: RawLogprob[] | null;
   error?: string;
 }
 
@@ -119,6 +126,7 @@ export function ollamaUsage(chunk: OllamaChunk): UsageEvent | undefined {
 export async function* parseOllamaStream(body: AsyncIterable<Uint8Array>): AsyncIterable<StreamEvent> {
   const ndjson = createNdjsonParser();
   const think = createThinkSplitter();
+  const decode = createTokenDecoder();
   let toolIndex = 0;
   let sawToolCall = false;
   let usage: StreamEvent | undefined;
@@ -133,9 +141,16 @@ export async function* parseOllamaStream(body: AsyncIterable<Uint8Array>): Async
       return;
     }
     const m = chunk.message;
+    // Decode every chunk's tokens (thinking ones too) so split UTF-8 characters stay in step.
+    const tokens = chunk.logprobs?.length ? decode(chunk.logprobs) : undefined;
     if (m?.thinking) yield { type: "reasoning", delta: m.thinking };
     if (m?.content) {
-      yield* thinkEvents(think.push(m.content));
+      const segs = think.push(m.content);
+      yield* thinkEvents(segs);
+      // Only answer tokens are kept: skip chunks whose content was (partly) reasoning, and when a chunk's
+      // tokens also cover its thinking, keep the ones that spell the content.
+      const aligned = tokens && segs.every((seg) => seg.kind === "text") ? alignTokens(tokens, m.content) : undefined;
+      if (aligned?.length) yield { type: "tokens", tokens: aligned };
     }
     for (const tc of m?.tool_calls ?? []) {
       sawToolCall = true;
@@ -246,17 +261,31 @@ export const ollamaAdapter: ProviderAdapter = {
     const ctx = { name: cfg.name, baseUrl: cfg.baseUrl };
     const send = (body: Record<string, unknown>) =>
       openStream({ url: joinUrl(cfg.baseUrl, "/api/chat"), method: "POST", headers: headersFor(cfg, apiKey), body: JSON.stringify(body), signal }, ctx);
-    const body = buildOllamaBody(req);
+    let body = buildOllamaBody(req);
+    const notices: string[] = [];
+    if (body.logprobs && logprobsRejected(cfg.id, req.model)) {
+      body = withoutLogprobs(body);
+      notices.push(LOGPROBS_NOTICE);
+    }
     let opened = await send(body);
     // Belt and braces: a model we thought could think but can't → retry without `think`.
     if (!opened.ok && opened.event.type === "error" && opened.event.status === 400 && body.think !== undefined && /does not support thinking/i.test(opened.body ?? "")) {
       const { think: _dropped, ...rest } = body;
-      opened = await send(rest);
+      body = rest;
+      opened = await send(body);
+    }
+    // Older Ollama (or a proxy) rejecting the logprobs fields: retry once without them.
+    if (!opened.ok && opened.event.type === "error" && body.logprobs && isLogprobsRejection(opened.event.status, opened.body)) {
+      markLogprobsRejected(cfg.id, req.model);
+      body = withoutLogprobs(body);
+      notices.push(LOGPROBS_NOTICE);
+      opened = await send(body);
     }
     if (!opened.ok) {
       yield opened.event;
       return;
     }
+    for (const message of notices) yield { type: "notice", message };
     yield* parseOllamaStream(opened.res.body);
   },
 };

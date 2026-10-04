@@ -1,4 +1,4 @@
-import { Check, Copy, FastForward, Pencil, Pin, PinOff, RotateCw, Trash2 } from "lucide-react";
+import { Check, Copy, FastForward, Gauge, Pencil, Pin, PinOff, RotateCw, Trash2 } from "lucide-react";
 import type { Message } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { Tooltip } from "../common/Tooltip";
@@ -15,6 +15,9 @@ export interface MessageActionsProps {
   onContinue?(): void;
   /** Delete this version and everything after it (messages with siblings). */
   onDeleteBranch?(): void;
+  /** Toggle the token confidence view (replies with token data). */
+  onToggleTokens?(): void;
+  tokensShown?: boolean;
   className?: string;
 }
 
@@ -28,7 +31,18 @@ function metaLabel(m: Message): string | undefined {
   return bits.length ? bits.join(" · ") : undefined;
 }
 
-export function MessageActions({ message, text, onRegenerate, onEdit, onTogglePin, onContinue, onDeleteBranch, className }: MessageActionsProps) {
+export function MessageActions({
+  message,
+  text,
+  onRegenerate,
+  onEdit,
+  onTogglePin,
+  onContinue,
+  onDeleteBranch,
+  onToggleTokens,
+  tokensShown = false,
+  className,
+}: MessageActionsProps) {
   const { copied, copy } = useCopy(text);
   const meta = metaLabel(message);
   const btn = "flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-hover hover:text-primary";
@@ -70,6 +84,13 @@ export function MessageActions({ message, text, onRegenerate, onEdit, onTogglePi
         <Tooltip label="Continue">
           <button type="button" aria-label="Continue response" className={btn} onClick={onContinue}>
             <FastForward className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      )}
+      {onToggleTokens && (
+        <Tooltip label={tokensShown ? "Hide token confidence" : "Token confidence"}>
+          <button type="button" aria-label="Token confidence" aria-pressed={tokensShown} className={cn(btn, tokensShown && "bg-active text-primary")} onClick={onToggleTokens}>
+            <Gauge className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
       )}

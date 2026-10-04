@@ -3,6 +3,7 @@
 
 import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, ProviderFlavor, StreamEvent, UsageEvent } from "../types";
 import { readAllText, streamRequest } from "../http";
+import { alignTokens, createTokenDecoder, isLogprobsRejection, LOGPROBS_NOTICE, logprobsRejected, markLogprobsRejected, TOP_LOGPROBS, withoutLogprobs, type RawLogprob } from "../logprobs";
 import { REASONING_SERIES_RE } from "../params";
 import { createSseParser } from "../sse";
 import { createThinkSplitter, thinkEvents } from "../think";
@@ -135,6 +136,10 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
   } else if (reasoningSeries && typeof req.reasoning === "string") {
     body.reasoning_effort = req.reasoning;
   }
+  if (req.logprobs) {
+    body.logprobs = true;
+    body.top_logprobs = TOP_LOGPROBS;
+  }
   return body;
 }
 
@@ -147,6 +152,8 @@ interface OaiChunk {
       tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
     };
     finish_reason?: string | null;
+    /** With `logprobs: true`: the tokens of this chunk. */
+    logprobs?: { content?: RawLogprob[] | null } | null;
   }>;
   usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } | null } | null;
   error?: { message?: string } | string;
@@ -202,6 +209,7 @@ function mergeUsage(prev: UsageEvent | undefined, chunk: OaiChunk): UsageEvent |
 export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>, opts: { completionId?: boolean } = {}): AsyncIterable<StreamEvent> {
   const sse = createSseParser();
   const think = createThinkSplitter();
+  const decode = createTokenDecoder();
   let finish: string | undefined;
   let usage: UsageEvent | undefined;
   let done = false;
@@ -236,11 +244,17 @@ export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>, opts: 
     }
     const choice = chunk.choices?.[0];
     const delta = choice?.delta;
+    const lps = choice?.logprobs?.content;
+    const tokens = lps?.length ? decode(lps) : undefined;
     if (delta) {
       const reasoning = delta.reasoning_content ?? delta.reasoning;
       if (reasoning) yield { type: "reasoning", delta: reasoning };
       if (delta.content) {
-        yield* thinkEvents(think.push(delta.content));
+        const segs = think.push(delta.content);
+        yield* thinkEvents(segs);
+        // Answer tokens only (see parseOllamaStream).
+        const aligned = tokens && segs.every((seg) => seg.kind === "text") ? alignTokens(tokens, delta.content) : undefined;
+        if (aligned?.length) yield { type: "tokens", tokens: aligned };
       }
       for (const tc of delta.tool_calls ?? []) {
         const ev: StreamEvent = { type: "tool_call", argsDelta: tc.function?.arguments ?? "" };
@@ -446,17 +460,31 @@ export const openaiAdapter: ProviderAdapter = {
         { url: joinUrl(cfg.baseUrl, "/chat/completions"), method: "POST", headers: headersFor(cfg, apiKey), body: JSON.stringify(body), signal },
         ctx,
       );
-    const body = buildOpenAIBody(req, cfg.flavor);
+    let body = buildOpenAIBody(req, cfg.flavor);
+    const notices: string[] = [];
+    if (body.logprobs && logprobsRejected(cfg.id, req.model)) {
+      body = withoutLogprobs(body);
+      notices.push(LOGPROBS_NOTICE);
+    }
     let opened = await send(body);
     // Some OpenAI-compatible servers reject `stream_options`; retry once without it.
     if (!opened.ok && opened.event.type === "error" && opened.event.status === 400 && /stream_options/i.test(opened.body ?? "")) {
       const { stream_options: _dropped, ...rest } = body;
-      opened = await send(rest);
+      body = rest;
+      opened = await send(body);
+    }
+    // Servers (or models, e.g. OpenAI reasoning models) that reject logprobs: retry once without them.
+    if (!opened.ok && opened.event.type === "error" && body.logprobs && isLogprobsRejection(opened.event.status, opened.body)) {
+      markLogprobsRejected(cfg.id, req.model);
+      body = withoutLogprobs(body);
+      notices.push(LOGPROBS_NOTICE);
+      opened = await send(body);
     }
     if (!opened.ok) {
       yield opened.event;
       return;
     }
+    for (const message of notices) yield { type: "notice", message };
     yield* parseOpenAIStream(opened.res.body, { completionId: cfg.flavor === "llamacpp" });
   },
 };

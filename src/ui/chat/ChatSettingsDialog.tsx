@@ -3,6 +3,7 @@
 // draft in the chat store and applied when the conversation is created.
 
 import { useEffect, useMemo, useState } from "react";
+import { supportsLogprobs } from "../../engine/logprobs";
 import { canThink, cleanParams, contextWindowFor, resolveParams, supportedParams, thinkLevelsFor } from "../../engine/params";
 import type { ConversationParams, GenParams, OverflowPolicy, ResponseFormat } from "../../engine/types";
 import { cn } from "../../lib/cn";
@@ -13,6 +14,7 @@ import { useSettings } from "../../stores/settings";
 import { useUi } from "../../stores/ui";
 import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
+import { Switch } from "../common/Switch";
 import { useCurrentModel } from "../layout/ModelPicker";
 import { ParamRow, ParamsEditor, ResetButton, ThinkSelect } from "../params/ParamsEditor";
 import { OVERFLOW_HINT, OVERFLOW_LABELS, OVERFLOW_POLICIES } from "../params/overflow";
@@ -114,6 +116,7 @@ export function ChatSettingsDialog() {
   const thinking = !!provider && !!model && canThink(provider.kind, provider.flavor, model, model.id);
   const levels = provider && model ? thinkLevelsFor(provider.kind, provider.flavor, model, model.id) : [];
   const jsonSupported = fields.has("responseFormat");
+  const logprobsSupported = !!provider && supportsLogprobs(provider);
 
   return (
     <Modal open={open} onClose={close} title={conv ? "Chat settings" : "Settings for the new chat"} className="max-w-xl">
@@ -168,6 +171,16 @@ export function ChatSettingsDialog() {
                   ))}
                 </Select>
               </ParamRow>
+              {logprobsSupported && (
+                <ParamRow label="Show token confidence" hint="Record how sure the model was of each word (Token confidence on replies)." htmlFor="cs-logprobs">
+                  <Switch
+                    id="cs-logprobs"
+                    label="Show token confidence"
+                    checked={!!params.logprobs}
+                    onChange={(on) => setParams(({ logprobs: _l, ...rest }) => (on ? { ...rest, logprobs: true } : rest))}
+                  />
+                </ParamRow>
+              )}
               {jsonSupported && (
                 <ParamRow label="Response format" hint="Constrain replies to JSON (structured output)." htmlFor="cs-format">
                   <Select id="cs-format" value={mode} onChange={(e) => setMode(e.target.value as FormatMode)}>
