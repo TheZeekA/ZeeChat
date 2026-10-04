@@ -4,7 +4,7 @@ vi.mock("../../engine/ipc", async (orig) => ({
   notebooks: { list: vi.fn(async () => []), get: vi.fn(), create: vi.fn(async () => {}), update: vi.fn(async () => {}), delete: vi.fn(async () => {}) },
 }));
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
 import type { ProviderConfig } from "../../engine/types";
 import { useNotebooks } from "../../stores/notebooks";
@@ -59,6 +59,34 @@ describe("NotebookView", () => {
     expect(screen.getByRole("option", { name: "claude" })).toBeDisabled();
     fireEvent.change(select, { target: { value: "o::llama3" } });
     expect(useNotebooks.getState().items[0]).toMatchObject({ providerId: "o", modelId: "llama3" });
+  });
+
+  it("the help button left of the model picker opens the guide", () => {
+    render(<NotebookView />);
+    const help = screen.getByRole("button", { name: "What are notebooks?" });
+    expect(help.compareDocumentPosition(screen.getByLabelText("Notebook model")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(help);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("continues from your cursor");
+    expect(dialog).toHaveTextContent("How to use it");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opening a notebook from the empty page doesn't change the hook order", () => {
+    useNotebooks.setState({ activeId: null });
+    render(<NotebookView />);
+    act(() => useNotebooks.setState({ activeId: "n1" }));
+    expect(screen.getByLabelText("Notebook text")).toBeInTheDocument();
+    act(() => useNotebooks.setState({ activeId: null }));
+    expect(screen.getByRole("button", { name: /New notebook/ })).toBeInTheDocument();
+  });
+
+  it("the empty page links to the guide", () => {
+    useNotebooks.setState({ activeId: null });
+    render(<NotebookView />);
+    fireEvent.click(screen.getByRole("button", { name: /How notebooks work/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Few-shot prompts");
   });
 
   it("explains why the list is empty when only Gemini/Claude are configured", () => {
