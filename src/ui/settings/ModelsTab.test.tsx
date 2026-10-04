@@ -86,9 +86,9 @@ test("lists models with loaded state, GPU card and fit badges (local providers o
   expect(small).toHaveTextContent("100% GPU");
   expect(small).toHaveTextContent(/8,192 ctx/);
   expect(small).toHaveTextContent(/unloads in 4:[23]\d/);
-  // 70B at Q4 on a 12 GB card: partial offload; 8B fits.
-  await waitFor(() => expect(within(small).getByText("Fits on GPU")).toBeInTheDocument());
+  // 70B at Q4 on a 12 GB card: partial offload. The loaded 8B shows its real GPU share, not the estimate.
   await waitFor(() => expect(within(big).getByText(/Partial offload \(~\d+% on GPU\)/)).toBeInTheDocument());
+  expect(within(small).queryByText("Fits on GPU")).toBeNull();
 });
 
 test("unloads, loads with the chat's context and deletes after confirming", async () => {

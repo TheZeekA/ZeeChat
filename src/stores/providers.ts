@@ -110,11 +110,12 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     if (!p) throw new Error("Provider not found");
     const apiKey = p.hasApiKey ? ((await secrets.get(secretKeyFor(id))) ?? undefined) : undefined;
     const { cfg, models: fresh } = await listWithFlavor(p, apiKey);
-    const models = mergeModelLists(p.models, fresh);
-    const next = { ...cfg, models };
+    // Merged onto the provider as it is now: per-model edits made while listing are kept.
+    const merge = (cur: ProviderConfig): ProviderConfig => ({ ...cur, ...(cfg.flavor ? { flavor: cfg.flavor } : {}), models: mergeModelLists(cur.models, fresh) });
+    const next = merge(get().find(id) ?? p);
     await db.upsertProvider(next);
-    set((s) => ({ providers: s.providers.map((x) => (x.id === id ? next : x)) }));
-    return models;
+    set((s) => ({ providers: s.providers.map((x) => (x.id === id ? merge(x) : x)) }));
+    return get().find(id)?.models ?? next.models;
   },
 
   async testConnection(p, apiKey) {

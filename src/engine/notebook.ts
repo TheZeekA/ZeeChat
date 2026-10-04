@@ -8,6 +8,7 @@ import { requestParams } from "./params";
 import { joinUrl, openStream } from "./providers/common";
 import { keepAliveValue, ollamaUsage } from "./providers/ollama";
 import { headersFor, serverRoot } from "./providers/openai";
+import { markSlotsUnknown } from "./slots";
 import { createSseParser } from "./sse";
 import type { ChatRequest, GenParams, ProviderConfig, Settings, StreamEvent, UsageEvent } from "./types";
 
@@ -246,6 +247,8 @@ export async function* streamCompletion(cfg: ProviderConfig, apiKey: string | un
     yield { type: "error", message: `${cfg.name} doesn't offer raw text completion.` };
     return;
   }
+  // llama.cpp: the completion takes any free slot (possibly a chat's persisted one).
+  if (completionBackend(cfg) === "llamacpp") markSlotsUnknown(cfg);
   const opened = await openStream(
     { url: r.url, method: "POST", headers: headersFor(cfg, apiKey), body: JSON.stringify(r.body), signal },
     { name: cfg.name, baseUrl: cfg.baseUrl },

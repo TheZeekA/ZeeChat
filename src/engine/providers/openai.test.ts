@@ -318,6 +318,23 @@ test("response_format: json object and json schema", () => {
     type: "json_schema",
     json_schema: { name: "response", schema },
   });
+  // LM Studio rejects json_object: an any-object schema instead.
+  expect(buildOpenAIBody({ ...plain, responseFormat: { type: "json" } }, "lmstudio").response_format).toEqual({
+    type: "json_schema",
+    json_schema: { name: "response", schema: { type: "object" } },
+  });
+});
+
+test("stop: hosted APIs get at most 4 sequences, local servers all of them", () => {
+  const stop = ["a", "b", "c", "d", "e"];
+  expect(buildOpenAIBody({ ...plain, stop }, "generic").stop).toEqual(["a", "b", "c", "d"]);
+  expect(buildOpenAIBody({ ...plain, stop }, "llamacpp").stop).toEqual(stop);
+});
+
+test("llama.cpp: reasoning false sends enable_thinking false (prefill with thinking templates)", () => {
+  const body = buildOpenAIBody({ ...plain, reasoning: false, prefill: "Sure" }, "llamacpp");
+  expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+  expect(body.reasoning_control).toBeUndefined();
 });
 
 function routeHttp(routes: Record<string, { status: number; body: string }>) {

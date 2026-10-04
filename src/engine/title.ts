@@ -2,6 +2,12 @@
 
 import type { ChatRequest, ProviderAdapter, ProviderConfig } from "./types";
 
+/**
+ * llama.cpp doesn't report whether a model thinks, and a thinking template (Qwen3…) thinks unless told
+ * otherwise: side requests (titles, summaries) always send enable_thinking: false there.
+ */
+export const thinksUnasked = (cfg: Pick<ProviderConfig, "kind" | "flavor">) => cfg.kind === "openai" && cfg.flavor === "llamacpp";
+
 const MAX_WORDS = 6;
 
 export function cleanTitle(raw: string): string {
@@ -36,7 +42,7 @@ export async function generateTitle(
   const req: ChatRequest = {
     ...(pinned?.numCtx !== undefined ? { numCtx: pinned.numCtx } : {}),
     ...(pinned?.keepAlive !== undefined ? { keepAlive: pinned.keepAlive } : {}),
-    ...(pinned?.reasoning !== undefined ? { reasoning: false } : {}),
+    ...(pinned?.reasoning !== undefined || thinksUnasked(cfg) ? { reasoning: false } : {}),
     model,
     stream: true,
     maxTokens: 32,

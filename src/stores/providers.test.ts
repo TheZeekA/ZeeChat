@@ -177,3 +177,16 @@ test("ensureFlavor detects pre-v2 local OpenAI-compatible providers once, never 
   expect(detectFlavor).toHaveBeenCalledTimes(1);
   expect(useProviders.getState().find("hosted")?.flavor).toBeUndefined();
 });
+
+test("refreshModels keeps per-model params edited while the listing was in flight", async () => {
+  useProviders.setState({ providers: [{ ...p1, models: [{ id: "gpt-4o", vision: true, tools: true }] }] });
+  let listed!: (v: unknown) => void;
+  const listModels = vi.fn().mockReturnValue(new Promise((r) => (listed = r)));
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn() });
+  const refreshing = useProviders.getState().refreshModels("p1");
+  await useProviders.getState().setModelParams("p1", "gpt-4o", { temperature: 0.5 });
+  listed([{ id: "gpt-4o", vision: true, tools: true }]);
+  const models = await refreshing;
+  expect(models[0].params).toEqual({ temperature: 0.5 });
+  expect(useProviders.getState().find("p1")?.models[0].params).toEqual({ temperature: 0.5 });
+});

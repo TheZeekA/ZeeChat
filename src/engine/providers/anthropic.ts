@@ -8,6 +8,41 @@ const API_VERSION = "2023-06-01";
 const DEFAULT_MAX_TOKENS = 8192;
 
 type Block = Record<string, unknown>;
+
+/** Family and version of a Claude model id (`claude-opus-4-6`, `claude-sonnet-4-20250514`, `claude-fable-5`…). */
+function claudeVersion(modelId: string): { family: string; version: number } | undefined {
+  const id = modelId.toLowerCase();
+  // Pre-4 ids put the version first: claude-3-5-sonnet-…, claude-3-opus-…, claude-2.1, claude-instant-1.2.
+  const legacy = /claude-(instant-)?(\d)(?:[-.](\d))?(?!\d)/.exec(id);
+  if (legacy && Number(legacy[2]) <= 3) return { family: "legacy", version: Number(legacy[2]) + Number(legacy[3] ?? 0) / 10 };
+  const m = /claude-(opus|sonnet|haiku|fable)-(\d+)(?:[-.](\d{1,2}))?(?!\d)/.exec(id);
+  if (!m) return undefined;
+  return { family: m[1], version: Number(m[2]) + Number(m[3] ?? 0) / 10 };
+}
+
+/**
+ * Whether the model accepts a trailing assistant message (prefill / continue). Claude models from 4.6 on
+ * reject it with a 400; unknown ids are assumed to be new ones.
+ */
+export function anthropicPrefillSupported(modelId: string): boolean {
+  const v = claudeVersion(modelId);
+  return !!v && v.family !== "fable" && v.version < 4.6;
+}
+
+/** Models that reject temperature / top_p / top_k (Opus 4.7+, Sonnet 5+, Fable). */
+export function anthropicRejectsSampling(modelId: string): boolean {
+  const v = claudeVersion(modelId);
+  if (!v) return false;
+  return v.family === "fable" || (v.family === "opus" && v.version >= 4.7) || (v.family !== "legacy" && v.version >= 5);
+}
+
+const SAMPLING_KEYS = ["temperature", "top_p", "top_k"] as const;
+const withoutSampling = (body: Record<string, unknown>) => {
+  const out = { ...body };
+  for (const k of SAMPLING_KEYS) delete out[k];
+  return out;
+};
+
 interface AnthropicMessage {
   role: "user" | "assistant";
   content: Block[];
@@ -75,9 +110,11 @@ export function buildAnthropicBody(req: ChatRequest): Record<string, unknown> {
   if (req.tools?.length) {
     body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
   }
-  if (req.temperature !== undefined) body.temperature = req.temperature;
-  if (req.topP !== undefined) body.top_p = req.topP;
-  if (req.topK !== undefined) body.top_k = req.topK;
+  if (!anthropicRejectsSampling(req.model)) {
+    if (req.temperature !== undefined) body.temperature = req.temperature;
+    if (req.topP !== undefined) body.top_p = req.topP;
+    if (req.topK !== undefined) body.top_k = req.topK;
+  }
   if (req.stop?.length) body.stop_sequences = req.stop;
   return body;
 }
@@ -193,16 +230,18 @@ export const anthropicAdapter: ProviderAdapter = {
   },
 
   async *chat(cfg, apiKey, req, signal) {
-    const opened = await openStream(
-      {
-        url: joinUrl(cfg.baseUrl, "/v1/messages"),
-        method: "POST",
-        headers: headersFor(cfg, apiKey),
-        body: JSON.stringify(buildAnthropicBody(req)),
-        signal,
-      },
-      { name: cfg.name, baseUrl: cfg.baseUrl },
-    );
+    const send = (body: Record<string, unknown>) =>
+      openStream(
+        { url: joinUrl(cfg.baseUrl, "/v1/messages"), method: "POST", headers: headersFor(cfg, apiKey), body: JSON.stringify(body), signal },
+        { name: cfg.name, baseUrl: cfg.baseUrl },
+      );
+    const body = buildAnthropicBody(req);
+    let opened = await send(body);
+    // A model that rejects sampling params (newer than the id table knows): retry once without them.
+    const sampling = SAMPLING_KEYS.some((k) => body[k] !== undefined);
+    if (!opened.ok && sampling && opened.event.type === "error" && opened.event.status === 400 && /temperature|top_p|top_k/i.test(opened.body ?? "")) {
+      opened = await send(withoutSampling(body));
+    }
     if (!opened.ok) {
       yield opened.event;
       return;

@@ -61,6 +61,26 @@ export function slotIndex(convId: string, total: number): number {
   return (h >>> 0) % Math.floor(total);
 }
 
+/** Holder of a slot whose content is unknown (a request without `id_slot` may have used it; never a chat id). */
+const UNKNOWN = "(unknown)";
+
+/**
+ * A request without `id_slot` (title, summary, compared reply, notebook) went to this server: it may have
+ * landed on any slot and replaced its cache. The holders become unknown, so the next request of a chat
+ * restores its saved cache, and an unknown slot is never saved under a chat's name.
+ */
+export function markSlotsUnknown(cfg: Pick<ProviderConfig, "id" | "baseUrl">): void {
+  const s = servers.get(keyOf(cfg));
+  if (!s?.supported) return;
+  for (let i = 0; i < s.total; i++) s.holder.set(i, UNKNOWN);
+}
+
+/** A chat's request with `id_slot` just ran: the slot holds that chat again (even after a side request). */
+export function claimSlot(cfg: Pick<ProviderConfig, "id" | "baseUrl">, convId: string, slot: number): void {
+  const s = servers.get(keyOf(cfg));
+  if (s?.supported) s.holder.set(slot, convId);
+}
+
 async function call(
   cfg: ProviderConfig,
   apiKey: string | undefined,

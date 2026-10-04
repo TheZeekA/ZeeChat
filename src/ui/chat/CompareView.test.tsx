@@ -112,3 +112,17 @@ test("a kept group and older groups render as normal branches", () => {
   expect(screen.getByText("Answer from m1")).toBeInTheDocument();
   expect(screen.getByText("Plain reply")).toBeInTheDocument();
 });
+
+test("every column has copy, read aloud and a regenerate that uses its own model", () => {
+  const regenerateCompared = vi.fn().mockResolvedValue(undefined);
+  show(base, "r-m1");
+  useChat.setState({ regenerateCompared } as never);
+  const view = screen.getByTestId("compare-view");
+  for (const name of ["Reply from m1", "Reply from claude"]) {
+    const col = within(view).getByRole("region", { name });
+    expect(within(col).getByRole("button", { name: "Copy message" })).toBeInTheDocument();
+    expect(within(col).getByRole("button", { name: /read aloud/i })).toBeInTheDocument();
+  }
+  fireEvent.click(within(within(view).getByRole("region", { name: "Reply from claude" })).getByRole("button", { name: "Regenerate response" }));
+  expect(regenerateCompared).toHaveBeenCalledWith("r-claude");
+});

@@ -42,7 +42,13 @@ export function CompareView({ replies, comparing, busy, activeReplyId }: Compare
               {m.meta?.provider && <span className="shrink-0 truncate text-xs text-tertiary">{m.meta.provider}</span>}
             </header>
             <div className="min-w-0 flex-1">
-              <AssistantMessage message={m} streaming={streaming} busy={busy} avatar={false} />
+              <AssistantMessage
+                message={m}
+                streaming={streaming}
+                busy={busy}
+                avatar={false}
+                onRegenerate={() => void useChat.getState().regenerateCompared(m.id)}
+              />
             </div>
             <button
               type="button"

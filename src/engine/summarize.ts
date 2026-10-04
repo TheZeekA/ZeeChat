@@ -3,6 +3,7 @@
 // the "Background tasks model" (Settings → General) when set, else the chat's own (see stores/chat.ts).
 
 import { estimateTokens, promptTextOf } from "./context";
+import { thinksUnasked } from "./title";
 import type { ChatRequest, Message, ProviderAdapter, ProviderConfig } from "./types";
 
 export interface SummaryTarget {
@@ -63,7 +64,7 @@ export async function summarizeMessages(
   };
   if (target.params?.numCtx !== undefined) req.numCtx = target.params.numCtx;
   if (target.params?.keepAlive !== undefined) req.keepAlive = target.params.keepAlive;
-  if (target.params?.reasoning !== undefined) req.reasoning = false;
+  if (target.params?.reasoning !== undefined || thinksUnasked(target.cfg)) req.reasoning = false;
 
   let out = "";
   for await (const ev of target.adapter.chat(target.cfg, target.apiKey, req, signal)) {
