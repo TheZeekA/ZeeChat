@@ -8,7 +8,12 @@ vi.mock("shiki", () => ({
 }));
 vi.mock("../../stores/chat", async (orig) => {
   const real = await orig<typeof import("../../stores/chat")>();
-  real.useChat.setState({ regenerate: vi.fn().mockResolvedValue(undefined) } as never);
+  real.useChat.setState({
+    regenerate: vi.fn().mockResolvedValue(undefined),
+    continueMessage: vi.fn().mockResolvedValue(undefined),
+    answerNow: vi.fn().mockResolvedValue(undefined),
+    switchBranch: vi.fn().mockResolvedValue(undefined),
+  } as never);
   return real;
 });
 
@@ -178,4 +183,52 @@ test("pending bubble shows prompt progress; Answer now appears while reasoning o
   rerender(<AssistantMessage message={msg([{ type: "reasoning", text: "hmm" }])} streaming />);
   expect(screen.queryByRole("button", { name: /answer now/i })).not.toBeInTheDocument();
   useChat.setState({ live: undefined } as never);
+});
+
+describe("Phase 4", () => {
+  const text = (t: string): Message["parts"] => [{ type: "text", text: t }];
+
+  test("a cut-off reply offers a prominent Continue when the provider can continue", () => {
+    const { rerender } = render(<AssistantMessage message={msg(text("Once upon"), { finishReason: "length" })} streaming={false} canContinue />);
+    fireEvent.click(screen.getByRole("button", { name: /^continue$/i }));
+    expect(useChat.getState().continueMessage).toHaveBeenCalledWith("a1");
+    expect(screen.queryByRole("button", { name: /continue response/i })).toBeNull();
+    // stopped by the user, and failed with partial text: also prominent
+    rerender(<AssistantMessage message={msg(text("Once"), { finishReason: "aborted" })} streaming={false} canContinue />);
+    expect(screen.getByRole("button", { name: /^continue$/i })).toBeInTheDocument();
+    rerender(<AssistantMessage message={msg(text("Once"), { finishReason: "error", error: "boom" })} streaming={false} canContinue />);
+    expect(screen.getByRole("button", { name: /^continue$/i })).toBeInTheDocument();
+  });
+
+  test("a finished reply has Continue among the message actions only; none when the provider can't continue", () => {
+    const { rerender } = render(<AssistantMessage message={msg(text("Done."), { finishReason: "stop" })} streaming={false} canContinue />);
+    expect(screen.queryByRole("button", { name: /^continue$/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /continue response/i }));
+    expect(useChat.getState().continueMessage).toHaveBeenCalledWith("a1");
+    rerender(<AssistantMessage message={msg(text("Once"), { finishReason: "length" })} streaming={false} />);
+    expect(screen.queryByRole("button", { name: /continue/i })).toBeNull();
+  });
+
+  test("regenerated replies show the version navigator", () => {
+    render(<AssistantMessage message={msg(text("v2"))} streaming={false} branch={{ index: 1, count: 2, ids: ["a0", "a1"] }} />);
+    expect(screen.getByText("2 / 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /previous version/i }));
+    expect(useChat.getState().switchBranch).toHaveBeenCalledWith("a1", -1);
+    expect(screen.getByRole("button", { name: /next version/i })).toBeDisabled();
+  });
+
+  test("Answer now falls back to stop-and-continue where the provider can continue", () => {
+    const thinking = msg([{ type: "reasoning", text: "hmm" }]);
+    useChat.setState({ live: { startedAt: Date.now(), local: true, maybeLoading: false, reasoningControl: false, canContinue: true } } as never);
+    const { rerender } = render(<AssistantMessage message={thinking} streaming />);
+    fireEvent.click(screen.getByRole("button", { name: /answer now/i }));
+    expect(useChat.getState().answerNow).toHaveBeenCalled();
+    // not while tool calls are part of the reply, nor when the provider can't continue
+    rerender(<AssistantMessage message={msg([{ type: "tool_call", id: "t", name: "x", args: {}, status: "done" }, { type: "reasoning", text: "hmm" }])} streaming />);
+    expect(screen.queryByRole("button", { name: /answer now/i })).toBeNull();
+    useChat.setState({ live: { startedAt: Date.now(), local: false, maybeLoading: false, reasoningControl: false, canContinue: false } } as never);
+    rerender(<AssistantMessage message={thinking} streaming />);
+    expect(screen.queryByRole("button", { name: /answer now/i })).toBeNull();
+    useChat.setState({ live: undefined } as never);
+  });
 });

@@ -605,3 +605,127 @@ describe("Phase 3: stats, live state, orphan reasoning", () => {
     ]);
   });
 });
+
+describe("Phase 4: tree links, prefill, continue", () => {
+  const twoRounds = () =>
+    fakeAdapter([
+      [
+        { type: "tool_call", index: 0, id: "call_1", name: "web_search", argsDelta: '{"query":"a"}' },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [
+        { type: "tool_call", index: 0, id: "call_2", name: "web_search", argsDelta: '{"query":"b"}' },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [
+        { type: "text", delta: "done" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+
+  test("the reply hangs under the last history message and tool messages chain below it", async () => {
+    const { deps, toolMessages } = makeDeps(twoRounds());
+    const final = await runTurn(deps);
+    expect(final.parentId).toBe("u1");
+    expect(toolMessages.map((m) => m.parentId)).toEqual([final.id, toolMessages[0].id]);
+  });
+
+  test("a new reply on an empty history has no parent", async () => {
+    const { deps } = makeDeps(fakeAdapter([[{ type: "done", finishReason: "stop" }]]), { messages: [] });
+    expect((await runTurn(deps)).parentId).toBeUndefined();
+  });
+
+  test("prefill: the reply starts with it, it is sent as req.prefill (first round only) and thinking is turned off", async () => {
+    const adapter = fakeAdapter([
+      [
+        { type: "text", delta: " violets are blue" },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const { deps, assistantUpdates } = makeDeps(adapter, { prefill: "Roses are red, ", cfg: cfg([{ id: "m", reasoning: true }]) });
+    const final = await runTurn(deps);
+    expect(assistantUpdates[0].parts).toEqual([{ type: "text", text: "Roses are red," }]);
+    expect(adapter.requests[0].prefill).toBe("Roses are red,");
+    expect(adapter.requests[0].reasoning).toBe(false);
+    expect(final.parts).toEqual([{ type: "text", text: "Roses are red, violets are blue" }]);
+  });
+
+  test("prefill is not resent in later tool rounds (the history carries it)", async () => {
+    const adapter = fakeAdapter([
+      [
+        { type: "tool_call", index: 0, id: "call_1", name: "web_search", argsDelta: '{"query":"a"}' },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [{ type: "text", delta: "!" }, { type: "done", finishReason: "stop" }],
+    ]);
+    const { deps } = makeDeps(adapter, { prefill: "Sure" });
+    await runTurn(deps);
+    expect(adapter.requests[0].prefill).toBe("Sure");
+    expect(adapter.requests[1].prefill).toBeUndefined();
+    expect(adapter.requests[1].messages[1].parts[0]).toEqual({ type: "text", text: "Sure" });
+  });
+
+  test("whitespace-only prefill is ignored; no prefill leaves reasoning alone", async () => {
+    const adapter = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+    const { deps } = makeDeps(adapter, { prefill: "   ", cfg: cfg([{ id: "m", reasoning: true }]) });
+    const final = await runTurn(deps);
+    expect(adapter.requests[0].prefill).toBeUndefined();
+    expect(adapter.requests[0].reasoning).toBe(true);
+    expect(final.parts).toEqual([]);
+  });
+
+  test("continue appends to the same message with its visible text as prefill and merges stats", async () => {
+    const partial: Message = {
+      id: "a1",
+      conversationId: "c",
+      role: "assistant",
+      parentId: "u1",
+      createdAt: 20,
+      parts: [
+        { type: "reasoning", text: "hmm" },
+        { type: "text", text: "Once upon a time \n" },
+      ],
+      meta: { model: "m", provider: "Fake", tokensOut: 10, durationMs: 2000, finishReason: "length", error: "x", tokensPerSecond: 5, pinned: true },
+    };
+    const adapter = fakeAdapter([
+      [
+        { type: "text", delta: " there was" },
+        { type: "usage", tokensIn: 50, tokensOut: 4 },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const { deps, persisted } = makeDeps(adapter, { continueFrom: partial, cfg: cfg([{ id: "m", reasoning: true }]) });
+    const final = await runTurn(deps);
+
+    expect(final.id).toBe("a1");
+    expect(final.parentId).toBe("u1");
+    expect(final.createdAt).toBe(20);
+    expect(adapter.requests[0].prefill).toBe("Once upon a time");
+    expect(adapter.requests[0].reasoning).toBe(false);
+    expect(adapter.requests[0].messages.map((m) => m.id)).toEqual(["u1"]);
+    expect(final.parts).toEqual([
+      { type: "reasoning", text: "hmm" },
+      { type: "text", text: "Once upon a time there was" },
+    ]);
+    expect(final.meta).toMatchObject({ tokensOut: 14, tokensIn: 50, finishReason: "stop", pinned: true });
+    expect(final.meta?.error).toBeUndefined();
+    expect(final.meta?.durationMs).toBe(2000); // fake clock: 0 ms for this part
+    expect(persisted.at(-1)?.id).toBe("a1");
+    // the caller's message is not mutated
+    expect(partial.parts[1]).toEqual({ type: "text", text: "Once upon a time \n" });
+  });
+
+  test("continue without visible text (Answer-now fallback) sends no prefill and can ask the model not to think", async () => {
+    const partial: Message = { id: "a1", conversationId: "c", role: "assistant", parentId: "u1", createdAt: 20, parts: [{ type: "reasoning", text: "thinking…" }] };
+    const adapter = fakeAdapter([[{ type: "text", delta: "Answer" }, { type: "done", finishReason: "stop" }]]);
+    const { deps } = makeDeps(adapter, { continueFrom: partial, noThink: true, cfg: cfg([{ id: "m", reasoning: true }]) });
+    const final = await runTurn(deps);
+    expect(adapter.requests[0].prefill).toBeUndefined();
+    expect(adapter.requests[0].reasoning).toBe(false);
+    expect(final.parts).toEqual([
+      { type: "reasoning", text: "thinking…" },
+      { type: "text", text: "Answer" },
+    ]);
+    expect(final.meta).toMatchObject({ tokensOut: 2, tokensEstimated: true });
+  });
+});

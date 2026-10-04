@@ -11,6 +11,16 @@ const registry: Partial<Record<ProviderKind, ProviderAdapter>> = {
   gemini: geminiAdapter,
 };
 
+/**
+ * Whether the provider can continue a partial reply (assistant prefill): Ollama, llama.cpp and LM Studio
+ * continue a trailing assistant message, Anthropic natively, Gemini a trailing model turn. Hosted
+ * OpenAI-compatible APIs answer it instead, so Continue / "Start reply with…" are hidden for them.
+ */
+export function canContinue(cfg: Pick<ProviderConfig, "kind" | "flavor">): boolean {
+  if (cfg.kind === "openai") return cfg.flavor === "llamacpp" || cfg.flavor === "lmstudio";
+  return cfg.kind === "ollama" || cfg.kind === "anthropic" || cfg.kind === "gemini";
+}
+
 /** Allows extra adapters (e.g. MCP-backed) to be registered at runtime. */
 export function registerAdapter(adapter: ProviderAdapter) {
   registry[adapter.kind] = adapter;

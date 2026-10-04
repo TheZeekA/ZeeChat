@@ -30,6 +30,8 @@ export function buildOllamaBody(req: ChatRequest): Record<string, unknown> {
       }
     }
   }
+  // A trailing assistant message is continued, not answered (the template leaves the turn open).
+  if (req.prefill) messages.push({ role: "assistant", content: req.prefill });
 
   const body: Record<string, unknown> = { model: req.model, stream: true, messages };
   if (req.tools?.length) {
