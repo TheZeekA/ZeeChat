@@ -729,3 +729,110 @@ describe("Phase 4: tree links, prefill, continue", () => {
     expect(final.meta).toMatchObject({ tokensOut: 2, tokensEstimated: true });
   });
 });
+
+// ---- token confidence (logprobs) -------------------------------------------------------
+
+describe("token confidence", () => {
+  const lpConv: Conversation = { ...conv, params: { logprobs: true } };
+  const t = (s: string, lp = -0.1) => ({ t: s, lp });
+
+  test("asks for logprobs only when the chat wants them and the provider supports them", async () => {
+    const a1 = fakeAdapter([[{ type: "text", delta: "x" }, { type: "done", finishReason: "stop" }]]);
+    await runTurn(makeDeps(a1, { conv: lpConv }).deps);
+    expect(a1.requests[0].logprobs).toBe(true);
+
+    const a2 = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+    await runTurn(makeDeps(a2).deps);
+    expect(a2.requests[0].logprobs).toBeUndefined();
+
+    const a3 = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+    await runTurn(makeDeps(a3, { conv: lpConv, cfg: { ...cfg(), kind: "anthropic" } }).deps);
+    expect(a3.requests[0].logprobs).toBeUndefined();
+  });
+
+  test("tokens accumulate on the text part and are persisted with it", async () => {
+    const adapter = fakeAdapter([
+      [
+        { type: "reasoning", delta: "hmm" },
+        { type: "text", delta: "Hel" },
+        { type: "tokens", tokens: [t("Hel", -0.05)] },
+        { type: "text", delta: "lo!" },
+        { type: "tokens", tokens: [t("lo"), t("!", -2)] },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const { deps, persisted } = makeDeps(adapter, { conv: lpConv });
+    const final = await runTurn(deps);
+    const text = final.parts.find((p) => p.type === "text")!;
+    expect(text).toEqual({ type: "text", text: "Hello!", tokens: [t("Hel", -0.05), t("lo"), t("!", -2)] });
+    expect(final.parts.find((p) => p.type === "reasoning")).not.toHaveProperty("tokens");
+    expect(persisted[persisted.length - 1].parts.find((p) => p.type === "text")).toHaveProperty("tokens");
+  });
+
+  test("tokens that can't be aligned with the text are cut at the first mismatch", async () => {
+    const adapter = fakeAdapter([
+      [
+        { type: "text", delta: "ab" },
+        { type: "tokens", tokens: [t("a"), t("b")] },
+        { type: "text", delta: "cd" },
+        { type: "tokens", tokens: [t("X"), t("d")] },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const final = await runTurn(makeDeps(adapter, { conv: lpConv }).deps);
+    const text = final.parts.find((p) => p.type === "text")!;
+    expect(text).toMatchObject({ text: "abcd", tokens: [t("a"), t("b")], tokensTruncated: true });
+  });
+
+  test("collection stops at the per-message cap", async () => {
+    const { MAX_TOKENS_PER_MESSAGE } = await import("./logprobs");
+    const n = MAX_TOKENS_PER_MESSAGE + 5;
+    const events: StreamEvent[] = [];
+    for (let i = 0; i < n; i++) events.push({ type: "text", delta: "x" }, { type: "tokens", tokens: [t("x")] });
+    events.push({ type: "done", finishReason: "stop" });
+    // No per-event snapshots: cloning a growing message 16k times is quadratic.
+    const final = await runTurn(makeDeps(fakeAdapter([events]), { conv: lpConv, onAssistant: () => {}, persist: async () => {} }).deps);
+    const text = final.parts.find((p) => p.type === "text")!;
+    expect(text.type === "text" && text.tokens?.length).toBe(MAX_TOKENS_PER_MESSAGE);
+    expect(text).toMatchObject({ tokensTruncated: true });
+    expect(text.type === "text" && text.text.length).toBe(n);
+  });
+
+  test("with a prefill the tokens start after it", async () => {
+    const adapter = fakeAdapter([
+      [
+        { type: "text", delta: " world" },
+        { type: "tokens", tokens: [t(" world")] },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const final = await runTurn(makeDeps(adapter, { conv: lpConv, prefill: "Hello" }).deps);
+    expect(final.parts[0]).toEqual({ type: "text", text: "Hello world", tokens: [t(" world")], tokensStart: 5 });
+  });
+
+  test("continuing extends the token run of the continued text", async () => {
+    const partial: Message = {
+      id: "a0",
+      conversationId: "c",
+      role: "assistant",
+      createdAt: 11,
+      parentId: "u1",
+      parts: [{ type: "text", text: "Once upon", tokens: [t("Once"), t(" upon")] }],
+    };
+    const adapter = fakeAdapter([
+      [
+        { type: "text", delta: " a time" },
+        { type: "tokens", tokens: [t(" a"), t(" time")] },
+        { type: "done", finishReason: "stop" },
+      ],
+    ]);
+    const final = await runTurn(makeDeps(adapter, { conv: lpConv, continueFrom: partial }).deps);
+    expect(final.parts[0]).toEqual({ type: "text", text: "Once upon a time", tokens: [t("Once"), t(" upon"), t(" a"), t(" time")] });
+  });
+
+  test("notice events are shown on the reply", async () => {
+    const adapter = fakeAdapter([[{ type: "notice", message: "no logprobs here" }, { type: "text", delta: "x" }, { type: "done", finishReason: "stop" }]]);
+    const final = await runTurn(makeDeps(adapter, { conv: lpConv }).deps);
+    expect(final.meta?.notices).toEqual(["no logprobs here"]);
+  });
+});

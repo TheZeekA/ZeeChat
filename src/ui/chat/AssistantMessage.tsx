@@ -2,7 +2,7 @@ import { memo, useState } from "react";
 import { FastForward } from "lucide-react";
 import { BrandMark } from "../common/Brand";
 import type { BranchInfo } from "../../engine/tree";
-import type { Message } from "../../engine/types";
+import type { Message, Part } from "../../engine/types";
 import { useChat } from "../../stores/chat";
 import { useSettings } from "../../stores/settings";
 import { cn } from "../../lib/cn";
@@ -13,6 +13,7 @@ import { MessageActions, PinnedBadge } from "./MessageActions";
 import { MessageStats } from "./MessageStats";
 import { PendingStatus } from "./PendingStatus";
 import { ReasoningBlock } from "./ReasoningBlock";
+import { TokenView } from "./TokenView";
 import { ToolCallCard } from "./ToolCallCard";
 
 export interface AssistantMessageProps {
@@ -26,7 +27,11 @@ export interface AssistantMessageProps {
   busy?: boolean;
   /** Last reply and the provider can continue it. */
   canContinue?: boolean;
+  /** The provider can start a reply with given text (token confidence: branch from an alternative). */
+  canPrefill?: boolean;
 }
+
+type TextPart = Extract<Part, { type: "text" }>;
 
 /** Replies that were cut off: Continue is offered prominently. */
 function cutOff(m: Message): boolean {
@@ -42,8 +47,25 @@ export const AssistantMessage = memo(function AssistantMessage({
   branch,
   busy = false,
   canContinue = false,
+  canPrefill = false,
 }: AssistantMessageProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showTokens, setShowTokens] = useState(false);
+  const hasTokens = !streaming && message.parts.some((p) => p.type === "text" && !!p.tokens?.length);
+  const tokenView = showTokens && hasTokens;
+  const usedTools = message.parts.some((p) => p.type === "tool_call");
+  // A new version starts from the prompting user message, so only replies without tool rounds can be branched.
+  const pickReason = !canPrefill
+    ? "This provider can't start a reply with given text"
+    : busy
+      ? "Wait for the current reply to finish"
+      : usedTools
+        ? "Not available for replies that used tools"
+        : undefined;
+  const pickAlternative = (prefill: string) => {
+    setShowTokens(false);
+    void useChat.getState().regenerate(message.id, { prefill });
+  };
   const text = message.parts
     .filter((p) => p.type === "text")
     .map((p) => (p as { text: string }).text)
@@ -87,6 +109,18 @@ export const AssistantMessage = memo(function AssistantMessage({
             case "tool_call":
               return <ToolCallCard key={p.id || i} part={p} />;
             case "text":
+              if (tokenView) {
+                // One token view for all text parts, at the first one.
+                if (message.parts.findIndex((x) => x.type === "text") !== i) return null;
+                return (
+                  <TokenView
+                    key={i}
+                    parts={message.parts.filter((x): x is TextPart => x.type === "text")}
+                    onPick={pickReason ? undefined : pickAlternative}
+                    pickDisabledReason={pickReason}
+                  />
+                );
+              }
               return (
                 <div key={i} className={cn(streaming && i === lastTextIndex && "cursor")}>
                   <Markdown source={p.text} />
@@ -135,6 +169,8 @@ export const AssistantMessage = memo(function AssistantMessage({
               onTogglePin={pinnable ? () => void useChat.getState().togglePin(message.id) : undefined}
               onContinue={canContinue && !prominentContinue ? continueReply : undefined}
               onDeleteBranch={branch && !busy ? () => setConfirmDelete(true) : undefined}
+              onToggleTokens={hasTokens ? () => setShowTokens((v) => !v) : undefined}
+              tokensShown={tokenView}
               className="opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
             />
           </div>
