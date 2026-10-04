@@ -6,6 +6,28 @@ import type { GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind
 
 export const secretKeyFor = (providerId: string) => `provider:${providerId}`;
 
+/**
+ * Makes each provider's `hasApiKey` match Credential Manager, persisting any correction. Repairs providers saved
+ * with a key but the flag off (first-setup bug before 2.0.1), which made chats go out without the key.
+ * A store read error leaves the flag alone.
+ */
+export async function reconcileKeys(providers: ProviderConfig[]): Promise<ProviderConfig[]> {
+  return Promise.all(
+    providers.map(async (p) => {
+      let stored: boolean;
+      try {
+        stored = !!(await secrets.get(secretKeyFor(p.id)));
+      } catch {
+        return p;
+      }
+      if (stored === p.hasApiKey) return p;
+      const next = { ...p, hasApiKey: stored };
+      await db.upsertProvider(next).catch(() => {});
+      return next;
+    }),
+  );
+}
+
 export interface ModelOption {
   providerId: string;
   providerName: string;
@@ -93,7 +115,7 @@ export const useProviders = create<ProvidersState>((set, get) => ({
 
   async load() {
     try {
-      const providers = await db.listProviders();
+      const providers = await reconcileKeys(await db.listProviders());
       set({ providers, loaded: true });
       // Local servers stored without a recognised type (pre-v2, or llama-swap before it was supported):
       // one cheap detection pass per session, in the background.
@@ -105,13 +127,21 @@ export const useProviders = create<ProvidersState>((set, get) => ({
   },
 
   async save(p, apiKey) {
-    let hasApiKey = p.hasApiKey;
+    let hasApiKey: boolean;
     if (typeof apiKey === "string" && apiKey.trim()) {
       await secrets.set(secretKeyFor(p.id), apiKey.trim());
+      // Read it back: a key that didn't reach Credential Manager must fail here, not at the first chat.
+      if ((await secrets.get(secretKeyFor(p.id))) !== apiKey.trim()) {
+        throw new Error("The API key couldn't be saved to Windows Credential Manager. Please try again.");
+      }
       hasApiKey = true;
     } else if (apiKey === null) {
       await secrets.delete(secretKeyFor(p.id));
       hasApiKey = false;
+    } else {
+      // Key unchanged: the flag follows what is actually stored. (A key saved earlier in the same form —
+      // e.g. by "Refresh models" — must not be dropped by a draft that still says "no key".)
+      hasApiKey = !!(await secrets.get(secretKeyFor(p.id)).catch(() => (p.hasApiKey ? "kept" : null)));
     }
     const next: ProviderConfig = { ...p, hasApiKey, baseUrl: p.baseUrl.trim().replace(/\/+$/, "") };
     await db.upsertProvider(next);
