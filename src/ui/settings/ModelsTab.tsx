@@ -123,9 +123,17 @@ function EmptyState({ providers }: { providers: ProviderConfig[] }) {
   );
 }
 
+/** "q8_0", or "q8_0/f16" when K and V differ; undefined when the launch flags don't set a KV-cache type. */
+export function kvCacheLabel(l: LaunchDetails): string | undefined {
+  if (!l.cacheTypeK && !l.cacheTypeV) return undefined;
+  const k = l.cacheTypeK ?? "f16";
+  return l.cacheTypeV && l.cacheTypeV !== k ? `${k}/${l.cacheTypeV}` : k;
+}
+
 /** "ctx 65,536 · KV q8_0 · ngl 999 · port 6103" from a llama-swap launch command. */
 export function launchSummary(l: LaunchDetails): string {
-  const kv = l.cacheTypeK || l.cacheTypeV ? `KV ${l.cacheTypeK ?? "f16"}${l.cacheTypeV && l.cacheTypeV !== (l.cacheTypeK ?? "f16") ? `/${l.cacheTypeV}` : ""}` : undefined;
+  const kvType = kvCacheLabel(l);
+  const kv = kvType ? `KV ${kvType}` : undefined;
   return [
     l.ctxSize ? `ctx ${l.ctxSize.toLocaleString()}` : undefined,
     kv,
@@ -192,7 +200,11 @@ function SlotCacheCard({ provider }: { provider: ProviderConfig }) {
 
 type Panel = { id: string; mode: "info" | "copy" | "delete" } | null;
 
-function GpuCard({ gpu, loadedBytes, serverKv }: { gpu: GpuInfo | undefined; loadedBytes: number; serverKv?: string }) {
+/**
+ * `kvSetting`: show the KV-cache type picker (Ollama only — its fit estimates need it and the server can't report
+ * it). Other servers get a read-only `serverKv` taken from the running model's launch flags, when known.
+ */
+function GpuCard({ gpu, loadedBytes, kvSetting, serverKv }: { gpu: GpuInfo | undefined; loadedBytes: number; kvSetting: boolean; serverKv?: string }) {
   const kvType = useSettings((s) => s.settings.kvCacheType ?? "f16");
   const update = useSettings((s) => s.update);
   const adapter = primaryAdapter(gpu);
@@ -222,20 +234,32 @@ function GpuCard({ gpu, loadedBytes, serverKv }: { gpu: GpuInfo | undefined; loa
           ) : null}
         </div>
       </div>
-      <label className="flex shrink-0 flex-col items-end gap-1 text-xs text-tertiary" title="The KV-cache type your server uses (OLLAMA_KV_CACHE_TYPE, -ctk/-ctv); used for the fit estimates.">
-        KV cache
-        <Select
-          aria-label="KV cache type"
-          className="h-7 py-0 text-xs"
-          value={kvType}
-          onChange={(e) => void update({ kvCacheType: e.target.value === "f16" ? undefined : (e.target.value as "q8_0" | "q4_0") })}
+      {kvSetting ? (
+        <label
+          className="flex shrink-0 flex-col items-end gap-1 text-xs text-tertiary"
+          title="The KV-cache type your Ollama server uses (OLLAMA_KV_CACHE_TYPE). Ollama can't report it, so set it here for accurate fit estimates."
         >
-          <option value="f16">f16</option>
-          <option value="q8_0">q8_0</option>
-          <option value="q4_0">q4_0</option>
-        </Select>
-        {serverKv && <span title="From the running model's launch flags (-ctk)">server: {serverKv}</span>}
-      </label>
+          KV cache
+          <Select
+            aria-label="KV cache type"
+            className="h-7 py-0 text-xs"
+            value={kvType}
+            onChange={(e) => void update({ kvCacheType: e.target.value === "f16" ? undefined : (e.target.value as "q8_0" | "q4_0") })}
+          >
+            <option value="f16">f16</option>
+            <option value="q8_0">q8_0</option>
+            <option value="q4_0">q4_0</option>
+          </Select>
+        </label>
+      ) : (
+        serverKv && (
+          <div className="flex shrink-0 flex-col items-end gap-1 text-xs text-tertiary" title="From the running model's launch flags (-ctk / -ctv)">
+            KV cache
+            <span className="text-sm text-primary">{serverKv}</span>
+            <span>from launch flags</span>
+          </div>
+        )
+      )}
     </div>
   );
 }
@@ -506,8 +530,9 @@ export function ModelsTab() {
   const kvType = settings.kvCacheType ?? "f16";
   const readOnly = manager && !manager.load && !manager.unload;
   const swap = manager?.backend === "llamaswap";
-  // llama-swap: the KV-cache type the running llama-servers were started with (shown next to the fit estimate's KV setting).
-  const serverKv = models.find((m) => m.launch?.cacheTypeK)?.launch?.cacheTypeK;
+  // llama-swap: the KV-cache type the running llama-server was started with (read-only in the GPU card).
+  const runningLaunch = models.find((m) => m.status === "loaded" && m.launch && kvCacheLabel(m.launch))?.launch;
+  const serverKv = runningLaunch ? kvCacheLabel(runningLaunch) : undefined;
   const anyRunning = models.some((m) => m.status === "loaded" || m.status === "loading");
 
   return (
@@ -539,7 +564,7 @@ export function ModelsTab() {
         </p>
       )}
 
-      <GpuCard gpu={gpu} loadedBytes={loadedBytes} serverKv={serverKv} />
+      <GpuCard gpu={gpu} loadedBytes={loadedBytes} kvSetting={manager?.backend === "ollama"} serverKv={serverKv} />
       {isLlamaServerProvider(provider) && <SlotCacheCard provider={provider} />}
       {manager?.pull && <PullBox manager={manager} onDone={() => void listChanged()} />}
 
