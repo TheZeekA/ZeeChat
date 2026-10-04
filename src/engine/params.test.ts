@@ -1,6 +1,7 @@
 import {
   canThink,
   cleanParams,
+  contextLimitFor,
   contextWindowFor,
   effectiveThink,
   mergeParams,
@@ -129,4 +130,18 @@ test("requestParams carries resolved params, pinned numCtx and reasoning", () =>
     numCtx: 8192,
     reasoning: true, // qwen3 on Ollama has no named levels
   });
+});
+
+test("contextLimitFor: explicit numCtx, requested window for Ollama/LM Studio, server n_ctx for llama.cpp, reported limit for hosted", () => {
+  const s = DEFAULT_SETTINGS;
+  const big: ModelInfo = { id: "m", contextLength: 131072 };
+  const prov = (kind: ProviderConfig["kind"], flavor?: ProviderConfig["flavor"], models: ModelInfo[] = [big]) => ({ kind, flavor, models });
+  expect(contextLimitFor(prov("ollama"), "m", s)).toBe(8192);
+  expect(contextLimitFor(prov("ollama"), "m", s, { params: { numCtx: 32768 } })).toBe(32768);
+  expect(contextLimitFor(prov("openai", "lmstudio"), "m", s)).toBe(8192);
+  expect(contextLimitFor(prov("openai", "llamacpp", [{ id: "m", contextLength: 16384 }]), "m", s)).toBe(16384);
+  expect(contextLimitFor(prov("openai", "llamacpp", []), "m", s)).toBe(8192);
+  expect(contextLimitFor(prov("openai", "generic"), "m", s)).toBe(131072);
+  expect(contextLimitFor(prov("anthropic", undefined, [{ id: "m" }]), "m", s)).toBeUndefined();
+  expect(contextLimitFor(prov("openai", undefined, []), "m", s)).toBeUndefined();
 });

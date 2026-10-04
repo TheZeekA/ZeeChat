@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: Settings = {
     streamReasoning: true,
     defaultNumCtx: 8192,
     usePresets: true,
+    overflow: "truncate",
   },
   mcpServers: [],
   appIcon: { variant: "classic", color: "#FF1744" },

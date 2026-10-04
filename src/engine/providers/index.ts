@@ -65,3 +65,25 @@ export function presetFlavor(p: Pick<ProviderConfig, "kind" | "baseUrl">): Provi
   const url = p.baseUrl.trim().replace(/\/+$/, "").toLowerCase();
   return PRESETS.find((x) => x.kind === "openai" && x.baseUrl.toLowerCase() === url)?.flavor;
 }
+
+/** True for loopback, private-LAN and `.local` hosts (where a local server, not a hosted API, lives). */
+export function isLocalUrl(baseUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(baseUrl.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  } catch {
+    return false;
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "::1" || host === "0.0.0.0") return true;
+  const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
+  if (!m) return /^f[cd][0-9a-f]{2}:/.test(host) || host.startsWith("fe80:");
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+}
+
+/**
+ * Providers saved before v2 have no flavor. An OpenAI-compatible one on a local/LAN address may be
+ * llama.cpp or LM Studio, so it is worth one detection pass (hosted URLs never are probed).
+ */
+export const needsFlavorDetection = (p: Pick<ProviderConfig, "kind" | "flavor" | "baseUrl">) =>
+  p.kind === "openai" && p.flavor === undefined && isLocalUrl(p.baseUrl);

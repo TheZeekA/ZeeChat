@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import type { OverflowPolicy } from "../../engine/types";
 import { useProviders } from "../../stores/providers";
+import { OVERFLOW_HINT, OVERFLOW_LABELS, OVERFLOW_POLICIES } from "../params/overflow";
 import { useSettings } from "../../stores/settings";
 import { Switch } from "../common/Switch";
 import { AppIconSection } from "./AppIconSection";
@@ -123,6 +125,19 @@ export function GeneralTab() {
                   {n.toLocaleString()} tokens
                 </option>
               ))}
+          </Select>
+        </Row>
+        <Row label="When the context is full" hint={`${OVERFLOW_HINT} Chats can override this.`} htmlFor="overflow-policy">
+          <Select
+            id="overflow-policy"
+            value={settings.generation.overflow}
+            onChange={(e) => void update({ generation: { overflow: e.target.value as OverflowPolicy } })}
+          >
+            {OVERFLOW_POLICIES.map((k) => (
+              <option key={k} value={k}>
+                {OVERFLOW_LABELS[k]}
+              </option>
+            ))}
           </Select>
         </Row>
         <Row

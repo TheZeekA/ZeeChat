@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { db, secrets, toAppError } from "../engine/ipc";
 import { cleanParams } from "../engine/params";
-import { getAdapter, presetFlavor } from "../engine/providers";
+import { getAdapter, needsFlavorDetection, presetFlavor } from "../engine/providers";
 import type { GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind } from "../engine/types";
 
 export const secretKeyFor = (providerId: string) => `provider:${providerId}`;
@@ -25,9 +25,16 @@ interface ProvidersState {
   testConnection(p: ProviderConfig, apiKey?: string): Promise<{ ok: boolean; message: string; flavor?: ProviderFlavor }>;
   /** Stores per-model generation overrides (undefined/empty clears them). */
   setModelParams(providerId: string, modelId: string, params: GenParams | undefined): Promise<void>;
+  /**
+   * Fire-and-forget, once per provider per session: detects the flavor of a pre-v2 local
+   * OpenAI-compatible provider (refreshModels stores it) so later turns get llama.cpp/LM Studio features.
+   */
+  ensureFlavor(id: string): void;
   modelOptions(): ModelOption[];
   find(id: string): ProviderConfig | undefined;
 }
+
+const flavorChecked = new Set<string>();
 
 /** Fields the user edits; everything else (context length, think levels, size…) comes from the server. */
 const USER_MODEL_KEYS = ["label", "vision", "tools", "params"] as const;
@@ -137,6 +144,15 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     const next = { ...p, models };
     await db.upsertProvider(next);
     set((s) => ({ providers: s.providers.map((x) => (x.id === providerId ? next : x)) }));
+  },
+
+  ensureFlavor(id) {
+    const p = get().find(id);
+    if (!p || !needsFlavorDetection(p) || flavorChecked.has(id)) return;
+    flavorChecked.add(id);
+    void get()
+      .refreshModels(id)
+      .catch(() => {});
   },
 
   modelOptions() {

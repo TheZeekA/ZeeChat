@@ -159,3 +159,21 @@ test("setModelParams stores cleaned per-model overrides and clears them", async 
   await useProviders.getState().setModelParams("p1", "a", undefined);
   expect(useProviders.getState().providers[0].models[0]).toEqual({ id: "a" });
 });
+
+test("ensureFlavor detects pre-v2 local OpenAI-compatible providers once, never hosted or known ones", async () => {
+  const legacy = { ...p1, id: "old", baseUrl: "http://192.168.1.20:8080/v1" };
+  const hosted = { ...p1, id: "hosted" };
+  const known = { ...legacy, id: "known", flavor: "generic" as const };
+  useProviders.setState({ providers: [legacy, hosted, known] });
+  const listModels = vi.fn().mockResolvedValue([{ id: "m" }]);
+  const detectFlavor = vi.fn().mockResolvedValue("llamacpp");
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn(), detectFlavor });
+
+  useProviders.getState().ensureFlavor("old");
+  useProviders.getState().ensureFlavor("old");
+  useProviders.getState().ensureFlavor("hosted");
+  useProviders.getState().ensureFlavor("known");
+  await vi.waitFor(() => expect(useProviders.getState().find("old")?.flavor).toBe("llamacpp"));
+  expect(detectFlavor).toHaveBeenCalledTimes(1);
+  expect(useProviders.getState().find("hosted")?.flavor).toBeUndefined();
+});

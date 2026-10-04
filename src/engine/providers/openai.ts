@@ -210,7 +210,7 @@ export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>): Async
   yield { type: "done", finishReason: finish ?? "stop" };
 }
 
-function headersFor(cfg: ProviderConfig, apiKey?: string): Record<string, string> {
+export function headersFor(cfg: ProviderConfig, apiKey?: string): Record<string, string> {
   const h: Record<string, string> = { "Content-Type": "application/json", ...(cfg.headers ?? {}) };
   if (apiKey) h.Authorization = `Bearer ${apiKey}`;
   return h;
