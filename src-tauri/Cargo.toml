@@ -1,6 +1,6 @@
 [package]
 name = "zeechat"
-version = "0.2.0"
+version = "1.0.0"
 description = "ZeeChat - a ChatGPT-style desktop client for local and hosted LLMs"
 authors = ["ZeeChat"]
 edition = "2021"
