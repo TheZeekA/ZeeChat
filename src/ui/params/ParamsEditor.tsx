@@ -143,9 +143,11 @@ export interface ParamsEditorProps {
   maxContext?: number;
   /** Show the context/keep-alive group (the chat panel shows a reduced set). */
   showContext?: boolean;
+  /** Shown under the context length field (VRAM fit badge in Model settings). */
+  contextNote?: ReactNode;
 }
 
-export function ParamsEditor({ value, inherited, onChange, fields, idPrefix, maxContext, showContext = true }: ParamsEditorProps) {
+export function ParamsEditor({ value, inherited, onChange, fields, idPrefix, maxContext, showContext = true, contextNote }: ParamsEditorProps) {
   const set = <K extends ParamKey>(key: K, v: GenParams[K] | undefined) => {
     const next = { ...value };
     if (v === undefined) delete next[key];
@@ -183,6 +185,7 @@ export function ParamsEditor({ value, inherited, onChange, fields, idPrefix, max
               idPrefix={idPrefix}
             />
           )}
+          {fields.has("numCtx") && contextNote}
           {fields.has("keepAlive") && (
             <ParamRow
               label="Keep loaded"

@@ -77,6 +77,18 @@ export function GeneralTab() {
             {modelGroups}
           </Select>
         </Row>
+        <Row
+          label="Preload model when selected"
+          hint="Loads a local Ollama model as soon as you pick it, so the first reply doesn't wait for it to load."
+          htmlFor="preload-model"
+        >
+          <Switch
+            id="preload-model"
+            label="Preload model when selected"
+            checked={settings.preloadOnSelect !== false}
+            onChange={(v) => void update({ preloadOnSelect: v })}
+          />
+        </Row>
         <Row label="Send with Enter" hint="Off: Enter inserts a newline and Ctrl+Enter sends." htmlFor="send-enter">
           <Switch id="send-enter" label="Send with Enter" checked={settings.sendWithEnter} onChange={(v) => void update({ sendWithEnter: v })} />
         </Row>
