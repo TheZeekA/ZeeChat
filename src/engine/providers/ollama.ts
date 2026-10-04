@@ -223,7 +223,7 @@ export const ollamaAdapter: ProviderAdapter = {
     });
     const sizes = new Map((tags.models ?? []).map((m) => [m.name, m.size]));
     const names = [...sizes.keys()].sort();
-    return mapLimit(names, 4, async (id): Promise<ModelInfo> => {
+    const listed = await mapLimit(names, 4, async (id): Promise<ModelInfo | undefined> => {
       const size = sizes.get(id);
       const withSize = (m: ModelInfo): ModelInfo => (typeof size === "number" && size > 0 ? { ...m, sizeBytes: size } : m);
       try {
@@ -235,6 +235,8 @@ export const ollamaAdapter: ProviderAdapter = {
           timeoutMs: 15000,
         });
         const caps = show.capabilities ?? [];
+        // Embedding-only models (nomic-embed-text…) can't chat; knowledge bases list them separately.
+        if (caps.includes("embedding") && !caps.includes("completion")) return undefined;
         const info = show.model_info ?? {};
         const arch = info["general.architecture"];
         const ctx = typeof arch === "string" ? info[`${arch}.context_length`] : undefined;
@@ -255,6 +257,7 @@ export const ollamaAdapter: ProviderAdapter = {
         return withSize({ id });
       }
     });
+    return listed.filter((m): m is ModelInfo => !!m);
   },
 
   async *chat(cfg, apiKey, req, signal) {

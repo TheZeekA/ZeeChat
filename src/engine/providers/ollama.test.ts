@@ -332,3 +332,24 @@ test("an orphan </think> (template-opened reasoning) maps to retro_reasoning", a
     { type: "text", delta: "Done" },
   ]);
 });
+
+test("listModels leaves out embedding-only models (they can't chat)", async () => {
+  __transport.createChannel = () => ({ onmessage: () => {} });
+  __transport.invoke = async (cmd, args) => {
+    if (cmd !== "stream_request") return undefined;
+    const req = args.req as { url: string; body?: string };
+    const ch = args.onEvent as { onmessage: (e: HttpEvent) => void };
+    const body = req.url.endsWith("/api/tags")
+      ? '{"models":[{"name":"nomic-embed-text:latest"},{"name":"qwen3:8b"}]}'
+      : JSON.parse(req.body ?? "{}").model === "qwen3:8b"
+        ? '{"capabilities":["completion","tools"],"model_info":{}}'
+        : '{"capabilities":["embedding"],"model_info":{}}';
+    await Promise.resolve();
+    ch.onmessage({ type: "status", code: 200, headers: {} });
+    ch.onmessage({ type: "chunk", data: [...new TextEncoder().encode(body)] });
+    ch.onmessage({ type: "done" });
+    return undefined;
+  };
+  const models = await ollamaAdapter.listModels(cfg);
+  expect(models.map((m) => m.id)).toEqual(["qwen3:8b"]);
+});
