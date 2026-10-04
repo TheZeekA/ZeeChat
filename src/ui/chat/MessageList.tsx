@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
+import { activeCompareGroup } from "../../engine/compare";
+import { buildTree } from "../../engine/tree";
 import type { Message } from "../../engine/types";
 import { chatCapabilities, useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
 import { useProviders } from "../../stores/providers";
 import { AssistantMessage } from "./AssistantMessage";
+import { CompareView } from "./CompareView";
 import { UserMessage } from "./UserMessage";
 
 export interface MessageListProps {
@@ -50,12 +53,17 @@ export function MessageList({ messages, streaming }: MessageListProps) {
   const conversations = useConversations((s) => s.items);
   // Recomputed when the chat or its provider changes.
   const caps = useMemo(() => chatCapabilities(activeId), [activeId, providers, conversations]);
+  // Compare mode: the latest user message's replies side by side (until one is kept).
+  const nodes = useChat((s) => s.nodes);
+  const comparing = useChat((s) => s.comparing);
+  const compare = useMemo(() => activeCompareGroup(buildTree(nodes), messages, comparing), [nodes, messages, comparing]);
+  const shown = compare ? messages.slice(0, compare.anchorIndex + 1) : messages;
 
   return (
     <div className="relative h-full">
       <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-4 pb-6 pt-2">
-          {messages.map((m, i) => {
+          {shown.map((m, i) => {
             if (m.role === "user") {
               return (
                 <UserMessage
@@ -88,6 +96,16 @@ export function MessageList({ messages, streaming }: MessageListProps) {
             return null; // tool messages are rendered inside the assistant's tool cards
           })}
         </div>
+        {compare && (
+          <div className="mx-auto w-full max-w-6xl px-4 pb-6">
+            <CompareView
+              replies={compare.replies}
+              comparing={comparing?.groupId === compare.groupId ? comparing : undefined}
+              busy={streaming}
+              activeReplyId={messages[compare.anchorIndex + 1]?.id}
+            />
+          </div>
+        )}
       </div>
       {showJump && (
         <button

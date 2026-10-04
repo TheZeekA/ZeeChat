@@ -102,6 +102,8 @@ export interface ConversationParams extends GenParams {
   logprobs?: boolean;
   /** Per-chat tool selection (Tools popover); absent keys follow the global defaults. */
   tools?: ToolSelection;
+  /** Compare mode: extra models that also answer every message (Phase 9). */
+  compare?: { providerId: string; modelId: string }[];
 }
 
 /**
@@ -200,6 +202,10 @@ export interface MessageMeta {
   sources?: KbSource[];
   /** Estimated tokens of those excerpts (the context meter's "Knowledge" slice). */
   retrievedTokens?: number;
+  /** Compare mode: the replies of one compare send share this id. */
+  compareGroup?: string;
+  /** Compare mode: "Keep this one" was picked for this reply (its group shows as normal branches). */
+  compareKept?: boolean;
 }
 
 /** One retrieved excerpt, as cited in a reply. */
