@@ -13,6 +13,7 @@ import { useUi } from "../../stores/ui";
 import { Button } from "../common/Button";
 import { Tooltip } from "../common/Tooltip";
 import { ParamsEditor } from "../params/ParamsEditor";
+import { NotebookHelpButton } from "./NotebookHelp";
 import { Select } from "../settings/Field";
 
 /** Params a raw completion can use, per backend (no thinking / response format / chat-only fields). */
@@ -112,6 +113,7 @@ function EmptyNotebooks() {
         <Button variant="primary" onClick={() => void useNotebooks.getState().create()}>
           <Plus className="h-4 w-4" /> New notebook
         </Button>
+        <NotebookHelpButton asLink />
       </div>
     </div>
   );
@@ -127,6 +129,7 @@ export function NotebookView() {
   const sidebarOpen = useUi((s) => s.sidebarOpen);
   const settings = useSettings((s) => s.settings);
   const cfg = useProviders((s) => (nb?.providerId ? s.providers.find((p) => p.id === nb.providerId) : undefined));
+  const noModels = useProviders((s) => !completionProviders(s.providers).some((p) => p.models.length));
   const [paramsOpen, setParamsOpen] = useState(false);
   const [title, setTitle] = useState(nb?.title ?? "");
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -161,7 +164,6 @@ export function NotebookView() {
 
   const store = useNotebooks.getState();
   const unsupported = cfg && !completionBackend(cfg);
-  const noModels = useProviders((s) => !completionProviders(s.providers).some((p) => p.models.length));
   const generate = () => void store.generate(editor.current?.selectionEnd ?? nb.content.length);
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -199,6 +201,7 @@ export function NotebookView() {
           }}
           className="selectable min-w-0 flex-1 truncate rounded-md bg-transparent px-1.5 py-1 text-sm font-medium text-primary outline-none hover:bg-hover focus:bg-hover"
         />
+        <NotebookHelpButton />
         <ModelSelect providerId={nb.providerId} modelId={nb.modelId} onChange={(p, m) => store.setModel(p, m)} />
         <Tooltip label="Generation settings" side="bottom">
           <Button
