@@ -18,7 +18,7 @@ vi.mock("../engine/ipc", async (orig) => ({
 }));
 vi.mock("../engine/runner", () => ({ runTurn: vi.fn() }));
 vi.mock("../engine/title", () => ({ generateTitle: vi.fn() }));
-vi.mock("../engine/providers", () => ({ getAdapter: vi.fn() }));
+vi.mock("../engine/providers", async (orig) => ({ ...(await orig<typeof import("../engine/providers")>()), getAdapter: vi.fn() }));
 
 import { db, secrets } from "../engine/ipc";
 import { runTurn, type RunnerDeps } from "../engine/runner";
@@ -217,4 +217,32 @@ test("newChat clears the active conversation", () => {
   useChat.setState({ activeId: "c1", messages: [{ id: "x", conversationId: "c1", role: "user", parts: [], createdAt: 1 }] });
   useChat.getState().newChat();
   expect(useChat.getState()).toMatchObject({ activeId: null, messages: [] });
+});
+
+test("togglePin marks a message 'keep in context' and persists it via updateMessage", async () => {
+  const c = conv("c1");
+  useConversations.setState({ items: [c] });
+  const u: Message = { id: "u1", conversationId: "c1", role: "user", parts: [{ type: "text", text: "hi" }], createdAt: 1 };
+  useChat.setState({ activeId: "c1", messages: [u] });
+  await useChat.getState().togglePin("u1");
+  expect(useChat.getState().messages[0].meta).toEqual({ pinned: true });
+  expect(db.updateMessage).toHaveBeenLastCalledWith(expect.objectContaining({ id: "u1", meta: { pinned: true } }));
+  await useChat.getState().togglePin("u1");
+  expect(useChat.getState().messages[0].meta).toBeUndefined();
+  expect(db.updateMessage).toHaveBeenLastCalledWith(expect.objectContaining({ id: "u1", meta: undefined }));
+});
+
+test("the runner gets summarize/onSummary hooks; exact counting only for llama.cpp", async () => {
+  scriptedRunTurn("ok");
+  await useChat.getState().send("hi", []);
+  const deps = vi.mocked(runTurn).mock.calls[0][0];
+  expect(deps.countTokens).toBeUndefined();
+  expect(deps.summarize).toBeTypeOf("function");
+  await deps.onSummary?.({ text: "recap", throughId: "x", createdAt: 1 });
+  expect(useConversations.getState().find(deps.conv.id)?.params?.contextSummary?.text).toBe("recap");
+
+  useProviders.setState({ providers: [{ ...provider, flavor: "llamacpp" }] });
+  useChat.getState().newChat();
+  await useChat.getState().send("again", []);
+  expect(vi.mocked(runTurn).mock.calls[1][0].countTokens).toBeTypeOf("function");
 });

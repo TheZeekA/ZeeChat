@@ -392,3 +392,137 @@ test("foldSystemIntoFirstUser leaves histories without a user turn alone", () =>
   const sys: Message = { id: "s", conversationId: "c", role: "system", createdAt: 1, parts: [{ type: "text", text: "x" }] };
   expect(foldSystemIntoFirstUser("p", [sys])).toEqual([sys]);
 });
+
+// ---- context window / overflow policies -------------------------------------------
+
+describe("context overflow", () => {
+  // contextLength 1000 → budget 750 (25% reserved). Each 700-char message ≈ 204 tokens.
+  const smallCtx = () => cfg([{ id: "m", contextLength: 1000 }]);
+  const long = (c: string) => c.repeat(700);
+  const turn = (i: number): Message[] => [
+    { id: `u${i}`, conversationId: "c", role: "user", createdAt: i * 10, parts: [{ type: "text", text: long(String(i)) }] },
+    { id: `a${i}`, conversationId: "c", role: "assistant", createdAt: i * 10 + 1, parts: [{ type: "text", text: long("r") }] },
+  ];
+  const latest: Message = { id: "now", conversationId: "c", role: "user", createdAt: 999, parts: [{ type: "text", text: "and now?" }] };
+  const history = [...turn(0), ...turn(1), ...turn(2), latest];
+  const ok: StreamEvent[] = [
+    { type: "text", delta: "ok" },
+    { type: "done", finishReason: "stop" },
+  ];
+
+  test("truncate: drops the oldest turns, keeps the latest, notes it on the reply", async () => {
+    const adapter = fakeAdapter([ok]);
+    const { deps } = makeDeps(adapter, { cfg: smallCtx(), tools: [], messages: history });
+    const final = await runTurn(deps);
+    expect(adapter.requests[0].messages.map((m) => m.id)).toEqual(["u2", "a2", "now"]);
+    expect(final.meta?.contextDropped).toBe(4);
+    expect(final.meta?.notices).toEqual(["4 earlier messages were left out to fit the context window."]);
+    expect(final.meta?.promptEstimate).toBeGreaterThan(400);
+  });
+
+  test("pinned messages survive truncation", async () => {
+    const adapter = fakeAdapter([ok]);
+    const pinned = history.map((m) => (m.id === "u0" ? { ...m, meta: { pinned: true } } : m));
+    const { deps } = makeDeps(adapter, { cfg: smallCtx(), tools: [], messages: pinned });
+    await runTurn(deps);
+    const ids = adapter.requests[0].messages.map((m) => m.id);
+    expect(ids[0]).toBe("u0");
+    expect(ids).toContain("now");
+    expect(ids).not.toContain("a0");
+  });
+
+  test("hosted models without a known window are never trimmed", async () => {
+    const adapter = fakeAdapter([ok]);
+    const { deps } = makeDeps(adapter, { tools: [], messages: history });
+    const final = await runTurn(deps);
+    expect(adapter.requests[0].messages).toHaveLength(history.length);
+    expect(final.meta?.contextDropped).toBeUndefined();
+  });
+
+  test("stop: refuses to send and explains the options", async () => {
+    const adapter = fakeAdapter([ok]);
+    const { deps, persisted } = makeDeps(adapter, {
+      cfg: smallCtx(),
+      tools: [],
+      messages: history,
+      conv: { ...conv, params: { overflow: "stop" } },
+    });
+    const final = await runTurn(deps);
+    expect(adapter.requests).toHaveLength(0);
+    expect(final.meta?.finishReason).toBe("context_overflow");
+    expect(final.meta?.error).toMatch(/no longer fits.*Chat settings/);
+    expect(persisted.at(-1)?.id).toBe(final.id);
+  });
+
+  test("summarize: one summary after the system prompt, stored, and reused on the next turn", async () => {
+    const settings = { ...DEFAULT_SETTINGS, customInstructions: "Be terse.", generation: { ...DEFAULT_SETTINGS.generation, overflow: "summarize" as const } };
+    const summarize = vi.fn().mockResolvedValue("They discussed 0 and 1.");
+    const onSummary = vi.fn();
+    const adapter = fakeAdapter([ok]);
+    const { deps } = makeDeps(adapter, { cfg: smallCtx(), tools: [], messages: history, settings, summarize, onSummary });
+    const final = await runTurn(deps);
+
+    expect(summarize).toHaveBeenCalledTimes(1);
+    const [msgs, previous, , maxTokens] = summarize.mock.calls[0];
+    expect((msgs as Message[]).map((m) => m.id)).toEqual(["u0", "a0", "u1", "a1"]);
+    expect(previous).toBeUndefined();
+    expect(maxTokens).toBe(75);
+    const req = adapter.requests[0];
+    expect(req.system).toMatch(/^Be terse\.\n\nSummary of the earlier part[\s\S]*They discussed 0 and 1\./);
+    expect(req.messages.map((m) => m.id)).toEqual(["u2", "a2", "now"]);
+    expect(onSummary).toHaveBeenCalledWith({ text: "They discussed 0 and 1.", throughId: "a1", createdAt: 1000 });
+    expect(final.meta?.notices).toEqual(["4 earlier messages were summarized to fit the context window."]);
+
+    // Next turn: same dropped set → the stored summary is reused byte-for-byte, no model call.
+    const summary = onSummary.mock.calls[0][0];
+    const next = [...history, final, { ...latest, id: "now2" }];
+    const adapter2 = fakeAdapter([ok]);
+    const run2 = makeDeps(adapter2, {
+      cfg: smallCtx(),
+      tools: [],
+      messages: next,
+      settings,
+      summarize,
+      onSummary,
+      conv: { ...conv, params: { contextSummary: summary } },
+    });
+    await runTurn(run2.deps);
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(adapter2.requests[0].system).toBe(req.system);
+  });
+
+  test("summarize failure falls back to truncation with a notice", async () => {
+    const adapter = fakeAdapter([ok]);
+    const { deps } = makeDeps(adapter, {
+      cfg: smallCtx(),
+      tools: [],
+      messages: history,
+      conv: { ...conv, params: { overflow: "summarize" } },
+      summarize: vi.fn().mockRejectedValue(new Error("model busy")),
+    });
+    const final = await runTurn(deps);
+    expect(adapter.requests[0].system).toBeUndefined();
+    expect(final.meta?.notices).toEqual([
+      "4 earlier messages were left out to fit the context window.",
+      "Couldn't summarize the earlier messages (model busy); they were left out instead.",
+    ]);
+  });
+
+  test("uses exact counts when the caller provides them", async () => {
+    const adapter = fakeAdapter([ok]);
+    const countTokens = vi.fn().mockResolvedValue(() => 10);
+    const { deps } = makeDeps(adapter, { cfg: smallCtx(), tools: [], messages: history, countTokens });
+    const final = await runTurn(deps);
+    expect(countTokens).toHaveBeenCalledWith(history);
+    expect(adapter.requests[0].messages).toHaveLength(history.length);
+    expect(final.meta?.contextDropped).toBeUndefined();
+  });
+});
+
+test("tool definitions are sent sorted by name", async () => {
+  const mk = (name: string): Tool => ({ definition: { name, description: name, parameters: { type: "object" } }, run: async () => "" });
+  const adapter = fakeAdapter([[{ type: "text", delta: "x" }, { type: "done", finishReason: "stop" }]]);
+  const { deps } = makeDeps(adapter, { tools: [mk("web_search"), mk("calculator"), mk("fetch_url")] });
+  await runTurn(deps);
+  expect(adapter.requests[0].tools?.map((t) => t.name)).toEqual(["calculator", "fetch_url", "web_search"]);
+});

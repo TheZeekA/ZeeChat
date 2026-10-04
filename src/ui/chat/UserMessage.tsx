@@ -3,11 +3,15 @@ import { FileText } from "lucide-react";
 import type { Message, Part } from "../../engine/types";
 import { useChat } from "../../stores/chat";
 import { Button } from "../common/Button";
-import { MessageActions } from "./MessageActions";
+import { MessageActions, PinnedBadge } from "./MessageActions";
 
 export interface UserMessageProps {
   message: Message;
   editable: boolean;
+  /** False for earlier messages: editing one discards and reprocesses everything after it. */
+  isLast?: boolean;
+  /** Offer the "Keep in context" action. */
+  pinnable?: boolean;
 }
 
 function fileLabel(p: Extract<Part, { type: "file" }>): string {
@@ -15,7 +19,7 @@ function fileLabel(p: Extract<Part, { type: "file" }>): string {
   return ext && ext !== p.name.toUpperCase() ? ext : "FILE";
 }
 
-export const UserMessage = memo(function UserMessage({ message, editable }: UserMessageProps) {
+export const UserMessage = memo(function UserMessage({ message, editable, isLast = true, pinnable = false }: UserMessageProps) {
   const text = message.parts
     .filter((p) => p.type === "text")
     .map((p) => (p as { text: string }).text)
@@ -67,6 +71,11 @@ export const UserMessage = memo(function UserMessage({ message, editable }: User
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void save();
             }}
           />
+          {!isLast && (
+            <p role="note" className="px-2 pt-1 text-xs text-secondary">
+              Everything after this point will be reprocessed: later messages in this chat are replaced by the new reply.
+            </p>
+          )}
           <div className="mt-2 flex justify-end gap-2">
             <Button variant="secondary" size="sm" onClick={() => setEditing(false)}>
               Cancel
@@ -81,10 +90,12 @@ export const UserMessage = memo(function UserMessage({ message, editable }: User
           <div className="selectable max-w-[70%] whitespace-pre-wrap break-words rounded-3xl bg-user px-5 py-2.5 text-primary">{text}</div>
         )
       )}
+      {!editing && message.meta?.pinned && <PinnedBadge className="mt-1" />}
       {!editing && (
         <MessageActions
           message={message}
           text={text}
+          onTogglePin={pinnable ? () => void useChat.getState().togglePin(message.id) : undefined}
           onEdit={editable ? () => {
             setDraft(text);
             setEditing(true);

@@ -6,7 +6,7 @@ import { useSettings } from "../../stores/settings";
 import { cn } from "../../lib/cn";
 import { ErrorBanner } from "./ErrorBanner";
 import { Markdown } from "./Markdown";
-import { MessageActions } from "./MessageActions";
+import { MessageActions, PinnedBadge } from "./MessageActions";
 import { MessageStats } from "./MessageStats";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolCallCard } from "./ToolCallCard";
@@ -14,9 +14,11 @@ import { ToolCallCard } from "./ToolCallCard";
 export interface AssistantMessageProps {
   message: Message;
   streaming: boolean;
+  /** Offer the "Keep in context" action (not while a reply is streaming). */
+  pinnable?: boolean;
 }
 
-export const AssistantMessage = memo(function AssistantMessage({ message, streaming }: AssistantMessageProps) {
+export const AssistantMessage = memo(function AssistantMessage({ message, streaming, pinnable = false }: AssistantMessageProps) {
   const text = message.parts
     .filter((p) => p.type === "text")
     .map((p) => (p as { text: string }).text)
@@ -62,11 +64,13 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
         )}
         {message.meta?.error && <ErrorBanner message={message.meta.error} onRetry={regenerate} />}
         {!streaming && <MessageStats meta={message.meta} />}
+        {!streaming && message.meta?.pinned && <PinnedBadge className="mt-1" />}
         {!streaming && (
           <MessageActions
             message={message}
             text={text}
             onRegenerate={regenerate}
+            onTogglePin={pinnable ? () => void useChat.getState().togglePin(message.id) : undefined}
             className="mt-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
           />
         )}

@@ -75,10 +75,30 @@ export interface ProviderConfig {
 }
 
 /**
- * Per-chat settings stored in `conversations.params` (JSON). Generation overrides today; later phases
- * add chat-level options (overflow policy, tool selection…) to this same object.
+ * What happens when a conversation no longer fits the context window: `truncate` drops the oldest
+ * turns (in chunks, so the kept prefix stays stable for the server's prompt cache), `summarize`
+ * replaces them with a model-written summary, `stop` refuses to send.
  */
-export interface ConversationParams extends GenParams {}
+export type OverflowPolicy = "truncate" | "summarize" | "stop";
+
+/** Stable summary of the messages left out by the `summarize` overflow policy. */
+export interface ContextSummary {
+  text: string;
+  /** Id of the last message the summary covers (everything dropped up to and including it). */
+  throughId: string;
+  createdAt: number;
+}
+
+/**
+ * Per-chat settings stored in `conversations.params` (JSON): generation overrides plus chat-level
+ * options. Later phases add more (tool selection…) to this same object.
+ */
+export interface ConversationParams extends GenParams {
+  /** Overrides `settings.generation.overflow` for this chat. */
+  overflow?: OverflowPolicy;
+  /** Cached summary for the `summarize` policy; replaced only when more messages overflow. */
+  contextSummary?: ContextSummary;
+}
 
 export interface Conversation {
   id: string;
@@ -128,6 +148,12 @@ export interface MessageMeta {
   tokensEstimated?: boolean;
   error?: string;
   notices?: string[];
+  /** "Keep in context": never dropped by the overflow policy. */
+  pinned?: boolean;
+  /** Earlier messages left out (or summarised) to fit the context window for this reply. */
+  contextDropped?: number;
+  /** Our token estimate of the prompt that `tokensIn` measured (calibrates later estimates). */
+  promptEstimate?: number;
 }
 
 export interface Message {
@@ -179,6 +205,8 @@ export interface Settings {
     defaultNumCtx: number;
     /** Apply recommended model-card sampler presets (presets.ts). */
     usePresets: boolean;
+    /** Default overflow policy (chats may override it). */
+    overflow: OverflowPolicy;
   };
   mcpServers: McpServerConfig[];
   /** Windows app icon picked in Settings → General (applied by the `apply_app_icon` command). */

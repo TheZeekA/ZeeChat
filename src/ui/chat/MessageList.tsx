@@ -47,8 +47,12 @@ export function MessageList({ messages, streaming }: MessageListProps) {
       <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-4 pb-6 pt-2">
           {messages.map((m, i) => {
-            if (m.role === "user") return <UserMessage key={m.id} message={m} editable={!streaming && i === lastUserIdx} />;
-            if (m.role === "assistant") return <AssistantMessage key={m.id} message={m} streaming={streaming && i === lastIdx} />;
+            if (m.role === "user") {
+              return <UserMessage key={m.id} message={m} editable={!streaming} isLast={i === lastUserIdx} pinnable={!streaming} />;
+            }
+            if (m.role === "assistant") {
+              return <AssistantMessage key={m.id} message={m} streaming={streaming && i === lastIdx} pinnable={!streaming} />;
+            }
             return null; // tool messages are rendered inside the assistant's tool cards
           })}
         </div>

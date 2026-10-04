@@ -9,7 +9,9 @@ import { useSettings } from "../../stores/settings";
 import { MenuItem, Popover } from "../common/Popover";
 import { Tooltip } from "../common/Tooltip";
 import { AttachmentChip } from "./AttachmentChip";
+import { ContextMeter } from "./ContextMeter";
 import { ToolsPopover } from "./ToolsPopover";
+import { useContextUsage } from "./useContextUsage";
 
 const MAX_ROWS = 8;
 
@@ -33,6 +35,7 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
   const streaming = useChat((s) => s.streaming);
   const sendWithEnter = useSettings((s) => s.settings.sendWithEnter);
   const canSend = !streaming && (text.trim().length > 0 || attachments.length > 0);
+  const context = useContextUsage(text, attachments);
 
   useEffect(() => {
     if (prefill) {
@@ -179,6 +182,7 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
             <SlidersHorizontal className="h-4 w-4" /> Tools
           </button>
           <div className="flex-1" />
+          {context && <ContextMeter data={context} />}
           {streaming ? (
             <Tooltip label="Stop">
               <button

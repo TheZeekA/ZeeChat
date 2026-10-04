@@ -101,3 +101,14 @@ test("Enter during IME composition does not send", async () => {
   await new Promise((r) => setTimeout(r, 10));
   expect(useChat.getState().send).not.toHaveBeenCalled();
 });
+
+test("shows the context meter for the current model, counting the draft after a short pause", async () => {
+  render(<Composer />);
+  const meter = screen.getByRole("button", { name: /context window \d+% used/i });
+  fireEvent.mouseEnter(meter);
+  expect(screen.getByRole("tooltip")).toHaveTextContent(/Draft0/);
+  fireEvent.mouseLeave(meter);
+  fireEvent.change(screen.getByRole("textbox", { name: /message/i }), { target: { value: "x".repeat(700) } });
+  fireEvent.mouseEnter(meter);
+  await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/Draft204/));
+});

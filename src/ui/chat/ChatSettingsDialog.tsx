@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { canThink, cleanParams, contextWindowFor, resolveParams, supportedParams, thinkLevelsFor } from "../../engine/params";
-import type { ConversationParams, GenParams, ResponseFormat } from "../../engine/types";
+import type { ConversationParams, GenParams, OverflowPolicy, ResponseFormat } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
@@ -15,6 +15,7 @@ import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
 import { useCurrentModel } from "../layout/ModelPicker";
 import { ParamRow, ParamsEditor, ResetButton, ThinkSelect } from "../params/ParamsEditor";
+import { OVERFLOW_HINT, OVERFLOW_LABELS, OVERFLOW_POLICIES } from "../params/overflow";
 import { PresetNote } from "../params/PresetNote";
 import { Select, inputClass } from "../settings/Field";
 
@@ -34,9 +35,12 @@ export function parseSchema(text: string): { schema: Record<string, unknown> } |
   }
 }
 
-/** True when the chat has anything set (drives the header button's dot). */
-export const hasChatSettings = (c: { systemPrompt?: string; params?: ConversationParams } | undefined) =>
-  !!c && (!!c.systemPrompt?.trim() || !!cleanParams(c.params));
+/** True when the chat has anything set (drives the header button's dot). The stored summary is not a setting. */
+export const hasChatSettings = (c: { systemPrompt?: string; params?: ConversationParams } | undefined) => {
+  if (!c) return false;
+  const { contextSummary: _s, ...rest } = c.params ?? {};
+  return !!c.systemPrompt?.trim() || !!cleanParams(rest);
+};
 
 export function ChatSettingsDialog() {
   const open = useUi((s) => s.chatSettingsOpen);
@@ -80,7 +84,10 @@ export function ChatSettingsDialog() {
     let responseFormat: ResponseFormat | undefined;
     if (mode === "json") responseFormat = { type: "json" };
     else if (schema && "schema" in schema) responseFormat = { type: "json_schema", schema: schema.schema };
-    const next = cleanParams<ConversationParams>({ ...params, responseFormat });
+    // The summary is engine state, not a form field: keep whatever is stored now (it may have changed while open).
+    const { contextSummary: _stale, ...edited } = params;
+    const storedSummary = conv ? useConversations.getState().find(conv.id)?.params?.contextSummary : undefined;
+    const next = cleanParams<ConversationParams>({ ...edited, responseFormat, contextSummary: storedSummary });
     setSaving(true);
     try {
       if (conv) {
@@ -139,6 +146,28 @@ export function ChatSettingsDialog() {
                   <ThinkSelect id="cs-think" value={params.think} inherited={inherited.think} levels={levels} onChange={(think) => setParams((p) => ({ ...p, think }))} />
                 </ParamRow>
               )}
+              <ParamRow
+                label="When the context is full"
+                hint={OVERFLOW_HINT}
+                htmlFor="cs-overflow"
+                reset={params.overflow !== undefined ? <ResetButton label="Reset overflow policy" onClick={() => setParams(({ overflow: _o, ...rest }) => rest)} /> : null}
+              >
+                <Select
+                  id="cs-overflow"
+                  value={params.overflow ?? ""}
+                  onChange={(e) => {
+                    const v = e.target.value as OverflowPolicy | "";
+                    setParams(({ overflow: _o, ...rest }) => (v ? { ...rest, overflow: v } : rest));
+                  }}
+                >
+                  <option value="">Default ({OVERFLOW_LABELS[settings.generation.overflow]})</option>
+                  {OVERFLOW_POLICIES.map((k) => (
+                    <option key={k} value={k}>
+                      {OVERFLOW_LABELS[k]}
+                    </option>
+                  ))}
+                </Select>
+              </ParamRow>
               {jsonSupported && (
                 <ParamRow label="Response format" hint="Constrain replies to JSON (structured output)." htmlFor="cs-format">
                   <Select id="cs-format" value={mode} onChange={(e) => setMode(e.target.value as FormatMode)}>

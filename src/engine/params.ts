@@ -102,6 +102,26 @@ export function contextWindowFor(params: GenParams, model: ModelInfo | undefined
   return model?.contextLength && model.contextLength > 0 ? Math.min(model.contextLength, def) : def;
 }
 
+/**
+ * The window the context meter and overflow policy work against. Explicit numCtx wins. Ollama and
+ * LM Studio get the window we request/assume (contextWindowFor); llama.cpp's is fixed by the server
+ * (`/props` n_ctx → contextLength). Hosted APIs only have one when the provider reports it — without
+ * one, nothing is trimmed (never cut a 128k-token cloud chat down to the local default).
+ */
+export function contextLimitFor(
+  cfg: Pick<ProviderConfig, "kind" | "flavor" | "models">,
+  modelId: string,
+  settings: Settings,
+  conv?: Pick<Conversation, "params">,
+): number | undefined {
+  const model = cfg.models.find((m) => m.id === modelId);
+  const resolved = resolveParams({ modelId, model, settings, chat: conv?.params });
+  if (resolved.numCtx && resolved.numCtx > 0) return Math.round(resolved.numCtx);
+  if (cfg.kind === "ollama" || (cfg.kind === "openai" && cfg.flavor === "lmstudio")) return contextWindowFor(resolved, model, settings);
+  if (cfg.kind === "openai" && cfg.flavor === "llamacpp") return model?.contextLength || contextWindowFor(resolved, model, settings);
+  return model?.contextLength && model.contextLength > 0 ? model.contextLength : undefined;
+}
+
 // ---- provider capabilities ---------------------------------------------------
 
 const STANDARD: ParamKey[] = ["temperature", "maxTokens", "numCtx", "think", "topP", "presencePenalty", "frequencyPenalty", "seed", "stop", "responseFormat"];

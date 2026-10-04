@@ -91,3 +91,23 @@ test("helpers", () => {
   expect(hasChatSettings({ params: { stop: [] } })).toBe(false);
   expect(hasChatSettings({ systemPrompt: " x " })).toBe(true);
 });
+
+test("overflow policy is a per-chat override; the stored summary survives saves and doesn't count as a setting", async () => {
+  const summary = { text: "recap", throughId: "m1", createdAt: 1 };
+  useConversations.setState({ items: [{ ...conv, params: { contextSummary: summary } }] });
+  expect(hasChatSettings(useConversations.getState().find("c1"))).toBe(false);
+  render(<ChatSettingsDialog />);
+  const select = screen.getByLabelText(/when the context is full/i);
+  expect(select).toHaveValue("");
+  expect(screen.getByRole("option", { name: /default \(leave out oldest messages\)/i })).toBeInTheDocument();
+  fireEvent.change(select, { target: { value: "summarize" } });
+  // The engine replaces the summary while the dialog is open: the newer one must be kept.
+  const newer = { text: "newer recap", throughId: "m2", createdAt: 2 };
+  useConversations.setState({ items: [{ ...conv, params: { contextSummary: newer } }] });
+  fireEvent.click(screen.getByRole("button", { name: /reset all/i }));
+  fireEvent.change(screen.getByLabelText(/when the context is full/i), { target: { value: "stop" } });
+  fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+  await waitFor(() => expect(useUi.getState().chatSettingsOpen).toBe(false));
+  expect(useConversations.getState().find("c1")!.params).toEqual({ overflow: "stop", contextSummary: newer });
+  expect(hasChatSettings(useConversations.getState().find("c1"))).toBe(true);
+});
