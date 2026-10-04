@@ -1,0 +1,68 @@
+vi.mock("../../engine/ipc", async (orig) => ({
+  ...(await orig<typeof import("../../engine/ipc")>()),
+  secrets: { get: vi.fn(async () => null), set: vi.fn(), delete: vi.fn() },
+  notebooks: { list: vi.fn(async () => []), get: vi.fn(), create: vi.fn(async () => {}), update: vi.fn(async () => {}), delete: vi.fn(async () => {}) },
+}));
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
+import type { ProviderConfig } from "../../engine/types";
+import { useNotebooks } from "../../stores/notebooks";
+import { useProviders } from "../../stores/providers";
+import { useSettings } from "../../stores/settings";
+import { fakeHttpRoutes } from "../../test/routes";
+import { notebookFields, NotebookView } from "./NotebookView";
+
+const llama: ProviderConfig = { id: "l", kind: "openai", flavor: "llamacpp", name: "llama.cpp", baseUrl: "http://localhost:8080/v1", hasApiKey: false, enabled: true, models: [{ id: "qwen" }] };
+const ollama: ProviderConfig = { id: "o", kind: "ollama", name: "Ollama", baseUrl: "http://localhost:11434", hasApiKey: false, enabled: true, models: [{ id: "llama3" }] };
+
+beforeEach(() => {
+  useProviders.setState({ providers: [llama, ollama], loaded: true });
+  useSettings.setState({ settings: structuredClone(DEFAULT_SETTINGS) });
+  useNotebooks.setState({
+    items: [{ id: "n1", title: "Story", content: "Hello", providerId: "l", modelId: "qwen", createdAt: 1, updatedAt: 1 }],
+    activeId: "n1",
+    generating: false,
+    error: undefined,
+    last: null,
+    loaded: true,
+  });
+});
+
+describe("NotebookView", () => {
+  it("shows the empty state without an open notebook", () => {
+    useNotebooks.setState({ activeId: null });
+    render(<NotebookView />);
+    expect(screen.getByRole("button", { name: /New notebook/ })).toBeInTheDocument();
+  });
+
+  it("Ctrl+Enter continues from the cursor; Undo restores", async () => {
+    fakeHttpRoutes((r) => (r.url === "http://localhost:8080/completion" ? { chunks: ['data: {"content":", world","stop":false}\n\n', 'data: {"content":"","stop":true}\n\n'] } : undefined));
+    render(<NotebookView />);
+    const editor = screen.getByLabelText("Notebook text") as HTMLTextAreaElement;
+    expect(editor.value).toBe("Hello");
+    editor.setSelectionRange(5, 5);
+    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(editor.value).toBe("Hello, world"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Undo last generation" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "Undo last generation" }));
+    expect(editor.value).toBe("Hello");
+  });
+
+  it("lists only raw-completion models and switches model", () => {
+    useProviders.setState({ providers: [llama, ollama, { ...ollama, id: "a", kind: "anthropic", name: "Anthropic", models: [{ id: "claude" }] }] });
+    render(<NotebookView />);
+    const select = screen.getByLabelText("Notebook model") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(["l::qwen", "o::llama3"]);
+    fireEvent.change(select, { target: { value: "o::llama3" } });
+    expect(useNotebooks.getState().items[0]).toMatchObject({ providerId: "o", modelId: "llama3" });
+  });
+
+  it("offers the params each backend can send", () => {
+    const keys = (c: ProviderConfig) => [...notebookFields(c)].sort();
+    expect(keys(ollama)).toEqual(expect.arrayContaining(["numCtx", "keepAlive", "topK", "minP", "repeatPenalty", "maxTokens", "stop", "seed"]));
+    expect(keys(llama)).toEqual(expect.arrayContaining(["dryMultiplier", "xtcProbability", "topK"]));
+    expect(keys(llama)).not.toContain("numCtx");
+    expect(keys({ ...llama, flavor: "generic" })).toEqual(["frequencyPenalty", "maxTokens", "presencePenalty", "seed", "stop", "temperature", "topP"]);
+  });
+});

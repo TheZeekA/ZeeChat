@@ -16,6 +16,9 @@ pub struct StreamRequest {
     #[serde(default)]
     pub headers: HashMap<String, String>,
     pub body: Option<String>,
+    /// Binary body (multipart audio uploads), base64-encoded; takes precedence over `body`.
+    #[serde(default)]
+    pub body_base64: Option<String>,
     pub timeout_ms: Option<u64>,
 }
 
@@ -96,7 +99,13 @@ async fn stream_inner(
     for (k, v) in &req.headers {
         builder = builder.header(k, v);
     }
-    if let Some(body) = &req.body {
+    if let Some(b64) = &req.body_base64 {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("invalid base64 request body: {e}"))?;
+        builder = builder.body(bytes);
+    } else if let Some(body) = &req.body {
         builder = builder.body(body.clone());
     }
     if let Some(ms) = req.timeout_ms {
@@ -195,6 +204,7 @@ mod tests {
             method: method.into(),
             headers: Default::default(),
             body: body.map(|b| b.to_string()),
+            body_base64: None,
             timeout_ms,
         }
     }
@@ -226,7 +236,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_non_2xx_status_and_body() {
+    async fn sends_base64_body_as_raw_bytes() {
+        const SEP: &[u8] = b"\r\n\r\n";
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            // read until the 4-byte body after the headers has arrived
+            loop {
+                let n = s.read(&mut buf).await.unwrap();
+                got.extend_from_slice(&buf[..n]);
+                if let Some(i) = got.windows(4).position(|w| w == SEP) {
+                    if got.len() >= i + 4 + 4 {
+                        break;
+                    }
+                }
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+            got
+        });
+        let state = HttpState::new();
+        let mut r = req("r5", format!("http://{addr}/"), "POST", Some("ignored"), None);
+        r.body_base64 = Some("AAH/fw==".into()); // [0, 1, 255, 127]
+        run_stream(&state, r, |_| {}).await.unwrap();
+        let got = server.await.unwrap();
+        let i = got.windows(4).position(|w| w == SEP).unwrap();
+        assert_eq!(&got[i + 4..], &[0u8, 1, 255, 127]);
+        assert!(String::from_utf8_lossy(&got[..i]).to_ascii_lowercase().contains("content-length: 4"));
+    }
+
+    #[tokio::test]
+async fn reports_non_2xx_status_and_body() {
         let url = serve_chunked(vec![r#"{"error":"model not found"}"#], "404 Not Found").await;
         let state = HttpState::new();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

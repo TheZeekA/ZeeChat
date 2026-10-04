@@ -1,4 +1,4 @@
-import { BookOpen, Boxes, Database, Info, Plug, Settings as SettingsIcon, Server, Wrench, X } from "lucide-react";
+import { AudioLines, BookOpen, Boxes, Database, Info, Plug, Settings as SettingsIcon, Server, Wrench, X } from "lucide-react";
 import { useUi, type SettingsTab } from "../../stores/ui";
 import { cn } from "../../lib/cn";
 import { BrandMark } from "../common/Brand";
@@ -12,6 +12,7 @@ import { McpTab } from "./McpTab";
 import { ModelsTab } from "./ModelsTab";
 import { ProvidersTab } from "./ProvidersTab";
 import { ToolsTab } from "./ToolsTab";
+import { VoiceTab } from "./VoiceTab";
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: "general", label: "General", icon: <SettingsIcon /> },
@@ -20,6 +21,7 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: "tools", label: "Tools", icon: <Wrench /> },
   { id: "mcp", label: "MCP servers", icon: <Plug /> },
   { id: "knowledge", label: "Knowledge", icon: <BookOpen /> },
+  { id: "voice", label: "Voice", icon: <AudioLines /> },
   { id: "data", label: "Data", icon: <Database /> },
   { id: "about", label: "About", icon: <Info /> },
 ];
@@ -67,6 +69,7 @@ export function SettingsModal() {
           {tab === "tools" && <ToolsTab />}
           {tab === "mcp" && <McpTab />}
           {tab === "knowledge" && <KnowledgeTab />}
+          {tab === "voice" && <VoiceTab />}
           {tab === "data" && <DataTab />}
           {tab === "about" && <AboutTab />}
           </div>
