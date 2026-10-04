@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type SettingsTab = "general" | "providers" | "tools" | "mcp" | "knowledge" | "data" | "about";
+export type SettingsTab = "general" | "providers" | "models" | "tools" | "mcp" | "knowledge" | "data" | "about";
 
 interface UiState {
   sidebarOpen: boolean;

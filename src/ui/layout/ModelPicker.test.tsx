@@ -17,6 +17,7 @@ import { useChat } from "../../stores/chat";
 import { useSettings } from "../../stores/settings";
 import { useUi } from "../../stores/ui";
 import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
+import { fakeHttpRoutes } from "../../test/routes";
 
 const providers: ProviderConfig[] = [
   {
@@ -94,6 +95,27 @@ test("with no providers it prompts to add one", () => {
   useChat.setState({ activeId: null });
   render(<ModelPicker />);
   expect(screen.getByRole("button", { name: /add a provider/i })).toBeInTheDocument();
+});
+
+test("picking an Ollama model preloads it with the chat's context window, unless switched off", async () => {
+  const reqs = fakeHttpRoutes(() => ({ body: "{}" }));
+  render(<ModelPicker />);
+  fireEvent.click(screen.getByRole("button", { name: /qwen3:8b/ }));
+  fireEvent.click(screen.getByRole("option", { name: /llava:latest/ }));
+  await vi.waitFor(() => expect(reqs).toHaveLength(1));
+  expect(reqs[0].url).toBe("http://localhost:11434/api/generate");
+  expect(JSON.parse(reqs[0].body!)).toEqual({ model: "llava:latest", keep_alive: "5m", options: { num_ctx: 8192 } });
+
+  // Hosted model: nothing to preload.
+  fireEvent.click(screen.getByRole("button", { name: /llava:latest/ }));
+  fireEvent.click(screen.getByRole("option", { name: /Claude Sonnet 5/ }));
+  await vi.waitFor(() => expect(useConversations.getState().find("c1")?.providerId).toBe("p2"));
+
+  useSettings.setState({ settings: { ...useSettings.getState().settings, preloadOnSelect: false } });
+  fireEvent.click(screen.getByRole("button", { name: /Claude Sonnet 5/ }));
+  fireEvent.click(screen.getByRole("option", { name: /qwen3:8b/ }));
+  await vi.waitFor(() => expect(useConversations.getState().find("c1")?.modelId).toBe("qwen3:8b"));
+  expect(reqs).toHaveLength(1);
 });
 
 test("the picker links to the current model's settings", () => {
