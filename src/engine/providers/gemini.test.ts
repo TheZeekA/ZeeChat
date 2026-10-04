@@ -1,4 +1,4 @@
-import { buildGeminiBody, parseGeminiStream, geminiAdapter } from "./gemini";
+import { buildGeminiBody, parseGeminiStream, geminiAdapter, JSON_TOOLS_NOTICE } from "./gemini";
 import type { ChatRequest, ProviderConfig } from "../types";
 import { bodyOf, collect, fakeHttp, fixture } from "../../test/helpers";
 
@@ -160,4 +160,15 @@ test("maps samplers, stop, seed and JSON output into generationConfig", () => {
     responseMimeType: "application/json",
     responseSchema: { type: "object", properties: {} },
   });
+});
+
+test("JSON output mode wins over tools (Gemini rejects both): tools are dropped with a notice", async () => {
+  const req: ChatRequest = { ...mixedReq, responseFormat: { type: "json" } };
+  const body = buildGeminiBody(req);
+  expect(body.tools).toBeUndefined();
+  expect((body.generationConfig as Record<string, unknown>).responseMimeType).toBe("application/json");
+  expect(buildGeminiBody(mixedReq).tools).toBeDefined();
+  fakeHttp(200, fixture("gemini-stream.txt"));
+  const evs = await collect(geminiAdapter.chat(cfg, "k", req, new AbortController().signal));
+  expect(evs[0]).toEqual({ type: "notice", message: JSON_TOOLS_NOTICE });
 });

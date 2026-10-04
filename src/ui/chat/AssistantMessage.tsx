@@ -28,6 +28,8 @@ export interface AssistantMessageProps {
   busy?: boolean;
   /** Last reply and the provider can continue it. */
   canContinue?: boolean;
+  /** Replaces the default Regenerate / Retry (compare columns regenerate with their own model). */
+  onRegenerate?(): void;
   /** The provider can start a reply with given text (token confidence: branch from an alternative). */
   canPrefill?: boolean;
   /** Show the assistant avatar (off in compare columns). */
@@ -50,6 +52,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   branch,
   busy = false,
   canContinue = false,
+  onRegenerate,
   canPrefill = false,
   avatar = true,
 }: AssistantMessageProps) {
@@ -78,7 +81,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   // Some servers stream reasoning even when asked not to, so "Show reasoning" also hides it here.
   const showReasoning = useSettings((s) => s.settings.generation.streamReasoning);
   const hasContent = message.parts.some((p) => p.type !== "reasoning" || showReasoning);
-  const regenerate = () => void useChat.getState().regenerate(message.id);
+  const regenerate = onRegenerate ?? (() => void useChat.getState().regenerate(message.id));
   // Its own run's state when several replies stream (compare mode).
   const live = useChat((s) => (streaming ? (s.liveById?.[message.id] ?? s.live) : undefined));
   const last = message.parts[message.parts.length - 1];

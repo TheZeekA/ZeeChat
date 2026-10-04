@@ -15,7 +15,7 @@ import { utilityTarget } from "../engine/utility";
 import { generateTitle } from "../engine/title";
 import { canTokenize, exactCounter, primeTokenCounts } from "../engine/tokenize";
 import { enabledTools } from "../engine/tools/registry";
-import { prepareSlot, saveSlot, slotCacheEnabled } from "../engine/slots";
+import { claimSlot, prepareSlot, saveSlot, slotCacheEnabled } from "../engine/slots";
 import { comparedParams, compareTargets, runLanes, scheduleLanes } from "../engine/compare";
 import {
   branchInfo,
@@ -104,6 +104,8 @@ interface ChatState {
   answerNow(messageId?: string): Promise<void>;
   /** New sibling reply to the user message that prompted `messageId` (earlier replies are kept). */
   regenerate(messageId: string, opts?: ReplyOptions): Promise<void>;
+  /** Compare view: another reply from the model that wrote `messageId`, added to its compare group (the leaf stays). */
+  regenerateCompared(messageId: string): Promise<void>;
   /** New sibling user message with `text` (attachments kept), then a reply to it. */
   edit(messageId: string, text: string): Promise<void>;
   /** Continues the partial assistant reply at the end of the visible branch (providers where `canContinue`). */
@@ -221,7 +223,23 @@ function resolveTarget(conv: Conversation | undefined): { cfg: ProviderConfig; m
 export function chatCapabilities(conversationId: string | null): { canContinue: boolean; local: boolean } {
   const conv = conversationId ? useConversations.getState().find(conversationId) : undefined;
   const target = resolveTarget(conv);
-  return { canContinue: !!target && canContinue(target.cfg), local: !!target && isLocalProvider(target.cfg) };
+  return { canContinue: !!target && canContinue(target.cfg, target.modelId), local: !!target && isLocalProvider(target.cfg) };
+}
+
+/**
+ * The assistant reply on the visible branch that is streaming (call while streaming): one with live state,
+ * else the last one after the last user message. After a tool round the leaf is a tool message, not it.
+ */
+export function streamingReplyId(messages: Message[], liveById: Record<string, unknown>): string | undefined {
+  let fallback: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user") break;
+    if (m.role !== "assistant") continue;
+    if (liveById[m.id]) return m.id;
+    fallback ??= m.id;
+  }
+  return fallback;
 }
 
 export const useChat = create<ChatState>((set, get) => {
@@ -251,6 +269,8 @@ export const useChat = create<ChatState>((set, get) => {
       primary?: boolean;
       /** Compare send: the group id stamped on the reply. */
       compareGroup?: string;
+      /** The compare send this run belongs to (aborting it cancels the run before it starts). */
+      batchSignal?: AbortSignal;
       /** Called once with the id of the reply this run streams into. */
       onReply?(id: string): void;
     } = {},
@@ -264,29 +284,15 @@ export const useChat = create<ChatState>((set, get) => {
       set({ error: "No provider or model is configured. Add one in Settings → Providers.", streaming: busy() });
       return;
     }
-    if (override) {
-      const other = conv.providerId !== target.cfg.id || conv.modelId !== target.modelId;
-      // Another model keeps its own pinned context window / keep-alive (see comparedParams).
-      conv = { ...conv, providerId: target.cfg.id, modelId: target.modelId, ...(other ? { params: comparedParams(conv.params) } : {}) };
-    } else if (conv.providerId !== target.cfg.id || conv.modelId !== target.modelId) {
-      await useConversations.getState().setModel(conv.id, target.cfg.id, target.modelId);
-      conv = { ...conv, providerId: target.cfg.id, modelId: target.modelId };
-    }
-
-    // Pre-v2 local OpenAI-compatible providers: detect llama.cpp/LM Studio for later turns (fire-and-forget).
-    useProviders.getState().ensureFlavor(target.cfg.id);
-
-    const settings = useSettings.getState().settings;
-    const apiKey = await apiKeyFor(target.cfg);
     const { cfg, modelId } = target;
-    const adapter = getAdapter(cfg.kind);
     const usedKey = `${cfg.id}::${modelId}`;
     const local = isLocalProvider(cfg);
     const warm = Date.now() - (lastUsed.get(usedKey) ?? -Infinity) < WARM_MS;
     const canLoad = cfg.kind === "ollama" || (cfg.kind === "openai" && cfg.flavor === "lmstudio");
+    // Registered before the first await, so Stop / switching chats / a second click see it right away.
     const run: Run = {
       controller: new AbortController(),
-      target: { cfg, apiKey, modelId },
+      target: { cfg, modelId },
       primary,
       live: {
         startedAt: Date.now(),
@@ -294,63 +300,84 @@ export const useChat = create<ChatState>((set, get) => {
         maybeLoading: local && canLoad && !warm,
         reasoningControl: reasoningControlSupported(cfg),
         // The Answer-now fallback continues the reply afterwards, which has to wait for every reply to end.
-        canContinue: canContinue(cfg) && !opts.compareGroup,
+        canContinue: canContinue(cfg, modelId) && !opts.compareGroup,
       },
     };
     // The compare send was stopped while this run was being set up.
-    if (opts.compareGroup && (!batch || batch.signal.aborted)) run.controller.abort();
+    if (opts.batchSignal?.aborted) run.controller.abort();
     runs.add(run);
     const signal = run.controller.signal;
     set({ streaming: true, error: undefined, ...(primary ? { live: run.live } : {}) });
-
-    let lastPersist = 0;
-    let persistTimer: ReturnType<typeof setTimeout> | undefined;
-    // A continued message is already in the database.
-    const inserted = new Set<string>(opts.continueFrom ? [opts.continueFrom.id] : []);
-
-    // Upserts by id. A new message of the primary run extends the visible branch (it hangs below the
-    // current leaf) and becomes the leaf; a compared run's messages are added without moving the leaf.
-    const upsert = (m: Message) => {
-      set((s) => {
-        const copy = clone(m);
-        const idx = s.nodes.findIndex((x) => x.id === m.id);
-        if (idx === -1) return view([...s.nodes, copy], primary ? copy.id : s.leafId);
-        const nodes = s.nodes.slice();
-        nodes[idx] = copy;
-        return { nodes, messages: s.messages.map((x) => (x.id === m.id ? copy : x)) };
-      });
-    };
-
-    // Inserts a message the first time it is seen, updates it afterwards (assistant and tool messages alike).
-    const persistMessage = async (m: Message) => {
-      const snapshot = { ...m, parts: m.parts.map((p) => ({ ...p })) };
-      if (!inserted.has(m.id)) {
-        inserted.add(m.id);
-        await db.appendMessage(snapshot);
-        if (primary) await saveLeaf(conv.id, m.id);
-      } else {
-        await db.updateMessage(snapshot);
-      }
-    };
-
-    // llama.cpp slot persistence: the chat's own slot, its saved cache restored first (never blocks the reply).
-    // Compared replies leave the chat's slot alone.
-    let idSlot: number | undefined;
-    if (primary && slotCacheEnabled(cfg, settings)) {
-      idSlot = await prepareSlot(cfg, apiKey, conv.id).catch(() => undefined);
-      if (idSlot !== undefined) slotRun = { cfg, apiKey, convId: conv.id };
-    }
-
-    const summaryDeps: Pick<RunnerDeps, "summarize" | "onSummary"> = primary
-      ? {
-          // Summaries run on the utility model (Settings → General), else the chat's own.
-          summarize: async (msgs, previous, sig, maxTokens) => summarizeMessages(await backgroundTarget(cfg, modelId, conv), msgs, previous, sig, maxTokens),
-          onSummary: (summary) => useConversations.getState().setContextSummary(conv.id, summary),
-        }
-      : {}; // once per send: compared replies leave out what doesn't fit instead of summarising again
-
     let final: Message | undefined;
     try {
+      if (override) {
+        const other = conv.providerId !== cfg.id || conv.modelId !== modelId;
+        // Another model keeps its own pinned context window / keep-alive (see comparedParams).
+        conv = { ...conv, providerId: cfg.id, modelId, ...(other ? { params: comparedParams(conv.params) } : {}) };
+      } else if (conv.providerId !== cfg.id || conv.modelId !== modelId) {
+        await useConversations.getState().setModel(conv.id, cfg.id, modelId);
+        conv = { ...conv, providerId: cfg.id, modelId };
+        if (signal.aborted) return;
+      }
+
+      // Pre-v2 local OpenAI-compatible providers: detect llama.cpp/LM Studio for later turns (fire-and-forget).
+      useProviders.getState().ensureFlavor(cfg.id);
+
+      const settings = useSettings.getState().settings;
+      const apiKey = await apiKeyFor(cfg);
+      run.target.apiKey = apiKey;
+      if (signal.aborted) return;
+      const adapter = getAdapter(cfg.kind);
+
+      let lastPersist = 0;
+      let persistTimer: ReturnType<typeof setTimeout> | undefined;
+      // A continued message is already in the database.
+      const inserted = new Set<string>(opts.continueFrom ? [opts.continueFrom.id] : []);
+
+      // Upserts by id. A new message of the primary run extends the visible branch (it hangs below the
+      // current leaf) and becomes the leaf; a compared run's messages are added without moving the leaf.
+      const upsert = (m: Message) => {
+        set((s) => {
+          const copy = clone(m);
+          const idx = s.nodes.findIndex((x) => x.id === m.id);
+          if (idx === -1) return view([...s.nodes, copy], primary ? copy.id : s.leafId);
+          const nodes = s.nodes.slice();
+          nodes[idx] = copy;
+          return { nodes, messages: s.messages.map((x) => (x.id === m.id ? copy : x)) };
+        });
+      };
+
+      // Inserts a message the first time it is seen, updates it afterwards (assistant and tool messages alike).
+      const persistMessage = async (m: Message) => {
+        const snapshot = { ...m, parts: m.parts.map((p) => ({ ...p })) };
+        if (!inserted.has(m.id)) {
+          inserted.add(m.id);
+          await db.appendMessage(snapshot);
+          if (primary) await saveLeaf(conv.id, m.id);
+        } else {
+          await db.updateMessage(snapshot);
+        }
+      };
+
+      // llama.cpp slot persistence: the chat's own slot, its saved cache restored first (never blocks the reply).
+      // Compared replies leave the chat's slot alone.
+      let idSlot: number | undefined;
+      if (primary && slotCacheEnabled(cfg, settings)) {
+        idSlot = await prepareSlot(cfg, apiKey, conv.id).catch(() => undefined);
+        if (idSlot !== undefined) slotRun = { cfg, apiKey, convId: conv.id };
+        if (signal.aborted) return;
+      }
+
+      const summaryDeps: Pick<RunnerDeps, "summarize" | "onSummary"> = primary
+        ? {
+            // Summaries run on the utility model (Settings → General), else the chat's own.
+            summarize: async (msgs, previous, sig, maxTokens) => summarizeMessages(await backgroundTarget(cfg, modelId, conv), msgs, previous, sig, maxTokens),
+            onSummary: (summary) => useConversations.getState().setContextSummary(conv.id, summary),
+          }
+        : {}; // once per send: compared replies leave out what doesn't fit instead of summarising again
+
+      const retriever = await knowledgeRetriever(conv.id);
+      if (signal.aborted) return;
       final = await runTurn({
         adapter,
         cfg,
@@ -358,7 +385,7 @@ export const useChat = create<ChatState>((set, get) => {
         settings,
         conv,
         messages: history,
-        prefill: canContinue(cfg) ? opts.prefill : undefined,
+        prefill: canContinue(cfg, modelId) ? opts.prefill : undefined,
         continueFrom: opts.continueFrom,
         noThink: opts.noThink,
         tools: enabledTools(settings, conv.params?.tools),
@@ -372,7 +399,7 @@ export const useChat = create<ChatState>((set, get) => {
             }
           : undefined,
         ...summaryDeps,
-        retrieve: await knowledgeRetriever(conv.id),
+        retrieve: retriever,
         onLive: (l) => {
           if (!runs.has(run)) return;
           // A new completion id (next tool round) re-enables "Answer now".
@@ -410,6 +437,8 @@ export const useChat = create<ChatState>((set, get) => {
           await persistMessage(m);
         },
       });
+      // A summary request earlier in the turn may have marked the slot unknown; the reply refilled it.
+      if (idSlot !== undefined) claimSlot(cfg, conv.id, idSlot);
       void useConversations.getState().touch(conv.id);
     } catch (e) {
       set({ error: toAppError(e).message });
@@ -469,6 +498,7 @@ export const useChat = create<ChatState>((set, get) => {
             prefill,
             primary: t.primary,
             compareGroup: groupId,
+            batchSignal: controller.signal,
             onReply: noteReply(t.i),
             ...(t.primary ? {} : { target: { providerId: t.cfg.id, modelId: t.modelId } }),
           });
@@ -560,6 +590,9 @@ export const useChat = create<ChatState>((set, get) => {
       const parentId = get().leafId;
       const user: Message = { id: nanoid(), conversationId: conv.id, role: "user", parts, createdAt: Date.now(), ...(parentId ? { parentId } : {}) };
       set((s) => ({ ...view([...s.nodes, user], user.id), error: undefined }));
+      // Read now: after the awaits below another chat may be showing.
+      const history = get().messages;
+      const isFirst = history.filter((m) => m.role === "user").length === 1;
       try {
         await db.appendMessage(user);
         await saveLeaf(conv.id, user.id);
@@ -567,14 +600,14 @@ export const useChat = create<ChatState>((set, get) => {
         set({ error: toAppError(e).message });
         return;
       }
+      if (get().activeId !== conv.id) return;
 
-      const isFirst = get().messages.filter((m) => m.role === "user").length === 1;
       const primary = resolveTarget(conv);
       const others = primary
         ? compareTargets(conv.params?.compare, { providerId: primary.cfg.id, modelId: primary.modelId }, useProviders.getState().providers)
         : [];
-      if (primary && others.length) await runCompare(conv, get().messages, primary, others, opts?.prefill);
-      else await runFor(conv, get().messages, { prefill: opts?.prefill });
+      if (primary && others.length) await runCompare(conv, history, primary, others, opts?.prefill);
+      else await runFor(conv, history, { prefill: opts?.prefill });
       // Background tasks start only after every reply finished (a local server would otherwise interleave them).
       if (isFirst) maybeTitle(conv, trimmed);
     },
@@ -601,8 +634,11 @@ export const useChat = create<ChatState>((set, get) => {
       const { target } = run;
       const r = await endReasoning(target.cfg, target.apiKey, id, target.modelId);
       if (!runs.has(run) || run.live.completionId !== id) return;
-      if (r === "unsupported") setRunLive(run, { ...run.live, reasoningControl: false });
-      else if (r === "failed") setRunLive(run, { ...run.live, answerNowSent: false });
+      if (r === "unsupported") {
+        // Not available after all: fall back to stop-then-continue.
+        setRunLive(run, { ...run.live, reasoningControl: false, answerNowSent: false });
+        await get().answerNow(messageId);
+      } else if (r === "failed") setRunLive(run, { ...run.live, answerNowSent: false });
     },
 
     async regenerate(messageId, opts) {
@@ -623,9 +659,30 @@ export const useChat = create<ChatState>((set, get) => {
         } catch {
           // kept as a branch then
         }
+        // Another click (or chat switch) got in during the delete.
+        if (busy() || get().activeId !== conv.id) return;
       }
       set((s) => view(s.nodes, anchor.id));
       await runFor(conv, pathTo(tree, anchor.id), opts);
+    },
+
+    async regenerateCompared(messageId) {
+      const conv = activeConv();
+      if (!conv) return;
+      const tree = buildTree(get().nodes);
+      const old = tree.byId.get(messageId);
+      const group = old?.role === "assistant" ? old.meta?.compareGroup : undefined;
+      const anchor = regenerateAnchor(tree, messageId);
+      if (!old || !group || !anchor) return;
+      // Replies record the model id and the provider's name.
+      const providers = useProviders.getState().providers.filter((p) => p.enabled);
+      const hasModel = (p: ProviderConfig) => p.models.some((m) => m.id === old.meta?.model);
+      const cfg = providers.find((p) => p.name === old.meta?.provider && hasModel(p)) ?? providers.find(hasModel);
+      if (!cfg || !old.meta?.model) {
+        set({ error: `${old.meta?.model ?? "That model"} is no longer available.` });
+        return;
+      }
+      await runFor(conv, pathTo(tree, anchor.id), { target: { providerId: cfg.id, modelId: old.meta.model }, primary: false, compareGroup: group });
     },
 
     async edit(messageId, text) {
@@ -647,6 +704,7 @@ export const useChat = create<ChatState>((set, get) => {
         set({ error: toAppError(e).message });
         return;
       }
+      if (busy() || get().activeId !== conv.id) return;
       await runFor(conv, history);
     },
 
@@ -658,7 +716,7 @@ export const useChat = create<ChatState>((set, get) => {
       // Only the reply at the end of the visible branch, and not one waiting on tool results.
       if (!m || m.id !== messageId || leafId !== messageId || m.role !== "assistant" || m.parts.some((p) => p.type === "tool_call")) return;
       const target = resolveTarget(conv);
-      if (!target || !canContinue(target.cfg)) return;
+      if (!target || !canContinue(target.cfg, target.modelId)) return;
       await runFor(conv, messages.slice(0, -1), { continueFrom: m, noThink: opts?.noThink });
     },
 

@@ -63,3 +63,9 @@ test("generateTitle turns reasoning off for thinking models (and leaves it unset
   expect((a.requests[0] as { numCtx?: number }).numCtx).toBe(8192);
   expect("reasoning" in (a.requests[1] as object)).toBe(false);
 });
+
+test("generateTitle on llama.cpp always turns thinking off (it can't tell whether the model thinks)", async () => {
+  const a = adapterYielding([{ type: "text", delta: "Sky colour" }, { type: "done", finishReason: "stop" }]);
+  await generateTitle(a, { ...cfg, kind: "openai", flavor: "llamacpp" }, undefined, "m", "why is the sky blue?", new AbortController().signal);
+  expect((a.requests[0] as { reasoning?: unknown }).reasoning).toBe(false);
+});

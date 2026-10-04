@@ -291,18 +291,23 @@ describe("Phase 3", () => {
     expect(target.cfg.id).toBe("p1");
   });
 
-  test("live state follows the runner and is cleared at the end; Answer now hides when unsupported", async () => {
+  test("live state follows the runner and is cleared at the end; Answer now falls back to stop-then-continue when unsupported", async () => {
     const llama: ProviderConfig = { ...provider, id: "p1", flavor: "llamacpp", baseUrl: "http://localhost:8080/v1", hasApiKey: false };
     useProviders.setState({ providers: [llama] });
     vi.mocked(endReasoning).mockResolvedValue("unsupported");
     let seen: unknown;
-    let release!: () => void;
+    let call = 0;
     vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
-      const m: Message = { id: "a1", conversationId: deps.conv.id, role: "assistant", parts: [], createdAt: 5 };
+      if (++call > 1) {
+        const c: Message = { ...deps.continueFrom!, parts: [...deps.continueFrom!.parts, { type: "text", text: "Answer" }] };
+        deps.onAssistant(c);
+        return c;
+      }
+      const m: Message = { id: "a1", conversationId: deps.conv.id, role: "assistant", parentId: deps.messages.at(-1)?.id, parts: [{ type: "reasoning", text: "hmm" }], createdAt: 5 };
       deps.onAssistant(m);
       deps.onLive?.({ completionId: "c-1", progress: { processed: 10, total: 40 } });
       seen = useChat.getState().live;
-      await new Promise<void>((r) => (release = r));
+      await new Promise<void>((r) => deps.signal.addEventListener("abort", () => r()));
       return m;
     });
     const sending = useChat.getState().send("hi", []);
@@ -310,10 +315,40 @@ describe("Phase 3", () => {
     expect(seen).toMatchObject({ local: true, reasoningControl: true, completionId: "c-1", progress: { processed: 10, total: 40 } });
     await useChat.getState().answerNow();
     expect(endReasoning).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }), undefined, "c-1", "m1");
-    expect(useChat.getState().live?.reasoningControl).toBe(false);
-    release();
     await sending;
+    expect(runTurn).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(runTurn).mock.calls[1][0]).toMatchObject({ noThink: true, continueFrom: expect.objectContaining({ id: "a1" }) });
     expect(useChat.getState().live).toBeUndefined();
+  });
+
+  test("a chat switch while the user message is being saved doesn't run on the other chat's messages", async () => {
+    await showTree([node("x1", "user", undefined, 1)], "x1");
+    useConversations.setState({ items: [conv("c1"), conv("c2")], loaded: true });
+    let saved!: () => void;
+    vi.mocked(db.appendMessage).mockImplementationOnce(() => new Promise<void>((r) => (saved = r)));
+    scriptedRunTurn("ok");
+    const sending = useChat.getState().send("hi", []);
+    vi.mocked(db.listMessages).mockResolvedValue([{ ...node("y1", "user", undefined, 1), conversationId: "c2" }]);
+    await useChat.getState().open("c2");
+    saved();
+    await sending;
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(db.setActiveLeaf).not.toHaveBeenCalledWith("c2", expect.anything());
+  });
+
+  test("the run is registered before its first await: Stop during setup cancels it, a second regenerate is ignored", async () => {
+    await showTree([node("u1", "user", undefined, 1), node("a1", "assistant", "u1", 2)], "a1");
+    let key!: (v: string) => void;
+    vi.mocked(secrets.get).mockImplementationOnce(() => new Promise<string>((r) => (key = r)));
+    scriptedRunTurn("again");
+    const first = useChat.getState().regenerate("a1");
+    expect(useChat.getState().streaming).toBe(true);
+    const second = useChat.getState().regenerate("a1");
+    useChat.getState().stop();
+    key("sk");
+    await Promise.all([first, second]);
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(useChat.getState().streaming).toBe(false);
   });
 });
 
@@ -840,6 +875,28 @@ describe("Phase 9: compare mode", () => {
     expect(db.updateMessage).toHaveBeenCalledWith(expect.objectContaining({ id: "r-claude", meta: expect.objectContaining({ compareKept: true }) }));
     expect(savedLeaves().at(-1)).toBe("tool-claude");
     expect(s.branches["r-claude"]).toMatchObject({ count: 2 });
+  });
+
+  test("regenerating a compare column asks that column's model again, in the same group, without moving the leaf", async () => {
+    const u = { ...node("u1", "user", undefined, 1) };
+    const mine = { ...node("r-m1", "assistant", "u1", 2), meta: { compareGroup: "g1", model: "m1", provider: "OpenAI" } };
+    const theirs = { ...node("r-claude", "assistant", "u1", 3), meta: { compareGroup: "g1", model: "claude", provider: "Anthropic" } };
+    await showTree([u, mine, theirs], "r-m1");
+    let n = 0;
+    vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
+      const m: Message = { id: `again-${++n}`, parentId: deps.messages.at(-1)?.id, conversationId: deps.conv.id, role: "assistant", parts: [{ type: "text", text: "x" }], createdAt: 9, meta: { ...deps.meta, model: deps.conv.modelId } };
+      deps.onAssistant(m);
+      await deps.persist(m);
+      return m;
+    });
+    await useChat.getState().regenerateCompared("r-claude");
+    const deps = vi.mocked(runTurn).mock.calls[0][0];
+    expect(deps.cfg.id).toBe("pa");
+    expect(deps.conv.modelId).toBe("claude");
+    expect(deps.meta).toEqual({ compareGroup: "g1" });
+    expect(deps.messages.map((m) => m.id)).toEqual(["u1"]);
+    expect(useChat.getState().leafId).toBe("r-m1");
+    expect(useChat.getState().nodes.find((m) => m.id === "again-1")?.parentId).toBe("u1");
   });
 
   test("Answer now targets the reply it was pressed on", async () => {

@@ -11,14 +11,20 @@ const user: Message = { id: "u", conversationId: "c", role: "user", parts: [{ ty
 const req = (prefill?: string): ChatRequest => ({ model: "m", stream: true, messages: [user], prefill });
 const last = <T,>(xs: T[]) => xs[xs.length - 1];
 
-test("canContinue: local servers, Anthropic and Gemini yes; hosted OpenAI-compatible no", () => {
-  expect(canContinue({ kind: "ollama" })).toBe(true);
-  expect(canContinue({ kind: "openai", flavor: "llamacpp" })).toBe(true);
-  expect(canContinue({ kind: "openai", flavor: "lmstudio" })).toBe(true);
-  expect(canContinue({ kind: "openai", flavor: "generic" })).toBe(false);
-  expect(canContinue({ kind: "openai" })).toBe(false);
-  expect(canContinue({ kind: "anthropic" })).toBe(true);
-  expect(canContinue({ kind: "gemini" })).toBe(true);
+test("canContinue: local servers, older Claude models and Gemini yes; hosted OpenAI-compatible no", () => {
+  expect(canContinue({ kind: "ollama" }, "m")).toBe(true);
+  expect(canContinue({ kind: "openai", flavor: "llamacpp" }, "m")).toBe(true);
+  expect(canContinue({ kind: "openai", flavor: "lmstudio" }, "m")).toBe(true);
+  expect(canContinue({ kind: "openai", flavor: "generic" }, "m")).toBe(false);
+  expect(canContinue({ kind: "openai" }, "m")).toBe(false);
+  expect(canContinue({ kind: "gemini" }, "m")).toBe(true);
+  // Claude: prefill works before 4.6 only.
+  for (const id of ["claude-3-5-sonnet-20241022", "claude-3-opus-20240229", "claude-3-7-sonnet-latest", "claude-sonnet-4-20250514", "claude-opus-4-0", "claude-opus-4-1-20250805", "claude-sonnet-4-5", "claude-haiku-4-5-20251001", "claude-opus-4-5"]) {
+    expect([id, canContinue({ kind: "anthropic" }, id)]).toEqual([id, true]);
+  }
+  for (const id of ["claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-7", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5", "claude-fable-5-1", "some-new-model"]) {
+    expect([id, canContinue({ kind: "anthropic" }, id)]).toEqual([id, false]);
+  }
 });
 
 test("Ollama: a trailing assistant message carries the prefill", () => {

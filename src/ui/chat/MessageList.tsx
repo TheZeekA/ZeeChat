@@ -3,7 +3,7 @@ import { ArrowDown } from "lucide-react";
 import { activeCompareGroup } from "../../engine/compare";
 import { buildTree } from "../../engine/tree";
 import type { Message } from "../../engine/types";
-import { chatCapabilities, useChat } from "../../stores/chat";
+import { chatCapabilities, streamingReplyId, useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
 import { useProviders } from "../../stores/providers";
 import { AssistantMessage } from "./AssistantMessage";
@@ -48,6 +48,9 @@ export function MessageList({ messages, streaming }: MessageListProps) {
   const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
   const lastIdx = messages.length - 1;
   const branches = useChat((s) => s.branches);
+  const liveById = useChat((s) => s.liveById);
+  // The streaming reply: after a tool round the leaf is a tool message, not the assistant still answering.
+  const streamingId = streaming ? streamingReplyId(messages, liveById) : undefined;
   const activeId = useChat((s) => s.activeId);
   const providers = useProviders((s) => s.providers);
   const conversations = useConversations((s) => s.items);
@@ -84,7 +87,7 @@ export function MessageList({ messages, streaming }: MessageListProps) {
                 <AssistantMessage
                   key={m.id}
                   message={m}
-                  streaming={streaming && last}
+                  streaming={m.id === streamingId}
                   pinnable={!streaming}
                   branch={branches[m.id]}
                   busy={streaming}
