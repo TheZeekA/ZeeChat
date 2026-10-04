@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   mcpServers: [],
   appIcon: { variant: "classic", color: "#FF1744" },
+  knowledge: { topK: 6 },
 };
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };

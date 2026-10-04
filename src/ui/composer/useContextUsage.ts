@@ -3,15 +3,17 @@
 // (cached per message, so normally only the newest messages cost a request).
 
 import { useEffect, useMemo, useState } from "react";
-import { measureContext, overflowPolicyFor, type ContextUsage } from "../../engine/context";
+import { contextBudget, expectedKnowledgeTokens, measureContext, overflowPolicyFor, type ContextUsage } from "../../engine/context";
 import { secrets } from "../../engine/ipc";
 import { contextLimitFor, requestParams } from "../../engine/params";
 import { buildSystemPrompt, stableToolDefinitions } from "../../engine/prompt";
+import { DEFAULT_RETRIEVAL_TOKENS, RETRIEVAL_SHARE } from "../../engine/rag";
 import { canTokenize, exactCounter, primeTokenCounts } from "../../engine/tokenize";
 import { enabledTools } from "../../engine/tools/registry";
 import type { OverflowPolicy, Part } from "../../engine/types";
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
+import { useKnowledge } from "../../stores/knowledge";
 import { secretKeyFor, useProviders } from "../../stores/providers";
 import { useSettings } from "../../stores/settings";
 import { useCurrentModel } from "../layout/ModelPicker";
@@ -36,6 +38,7 @@ export function useContextUsage(text: string, attachments: Part[]): ContextMeter
   const provider = useProviders((s) => (current ? s.providers.find((p) => p.id === current.providerId) : undefined));
   const settings = useSettings((s) => s.settings);
   const modelId = current?.model.id;
+  const hasKnowledge = useKnowledge((s) => s.chatKbIds.length > 0);
 
   // Frozen while a reply streams: re-measuring the whole history on every token is wasted work.
   const [history, setHistory] = useState(messages);
@@ -76,6 +79,11 @@ export function useContextUsage(text: string, attachments: Part[]): ContextMeter
     const params = requestParams(provider, modelId, settings, source);
     const limit = contextLimitFor(provider, modelId, settings, source);
     const tools = current.model.tools !== false ? stableToolDefinitions(enabledTools(settings).map((t) => t.definition)) : [];
+    const knowledge = !hasKnowledge
+      ? 0
+      : limit
+        ? expectedKnowledgeTokens(history, contextBudget(limit, params.maxTokens), RETRIEVAL_SHARE)
+        : DEFAULT_RETRIEVAL_TOKENS;
     const usage = measureContext({
       numCtx: limit ?? 0,
       maxTokens: params.maxTokens,
@@ -86,7 +94,8 @@ export function useContextUsage(text: string, attachments: Part[]): ContextMeter
       draftText,
       draftParts: attachments,
       exact: exactRev > 0 && canTokenize(provider) ? exactCounter(provider, modelId) : undefined,
+      knowledge,
     });
     return { usage: limit ? usage : undefined, tokens: usage.used, policy: overflowPolicyFor(source, settings) };
-  }, [provider, current, modelId, conv, chatDraft, settings, history, draftText, attachments, exactRev]);
+  }, [provider, current, modelId, conv, chatDraft, settings, history, draftText, attachments, exactRev, hasKnowledge]);
 }

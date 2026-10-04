@@ -1,22 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Paperclip, PenLine, Plus, SlidersHorizontal, Square, X } from "lucide-react";
+import { ArrowUp, BookOpen, Paperclip, PenLine, Plus, SlidersHorizontal, Square, X } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { filesFromDataTransfer, partsFromFiles, partsFromPaths, pickFiles } from "../../engine/attachments";
+import { filesFromDataTransfer, partsFromFiles, partsFromPaths, pickFiles, sourcePathOf } from "../../engine/attachments";
+import { estimateTokens } from "../../engine/context";
+import { fileAsText } from "../../engine/providers/common";
 import type { Part } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { chatCapabilities, useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
+import { useKnowledge } from "../../stores/knowledge";
 import { useProviders } from "../../stores/providers";
 import { useSettings } from "../../stores/settings";
 import { MenuItem, Popover } from "../common/Popover";
 import { Tooltip } from "../common/Tooltip";
 import { AttachmentChip } from "./AttachmentChip";
 import { ContextMeter } from "./ContextMeter";
+import { KnowledgeChips, KnowledgePopover } from "./KnowledgePopover";
 import { ThinkPicker } from "./ThinkPicker";
 import { ToolsPopover } from "./ToolsPopover";
 import { useContextUsage } from "./useContextUsage";
 
 const MAX_ROWS = 8;
+/** An attached file using more than this share of the prompt budget is offered "Index instead of pasting". */
+const LARGE_ATTACHMENT_SHARE = 0.5;
+
+type FilePart = Extract<Part, { type: "file" }>;
 
 export interface ComposerProps {
   /** Text to prefill (e.g. from a suggestion chip). Applied whenever it changes. */
@@ -30,6 +38,9 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
   const [errors, setErrors] = useState<string[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  /** File parts being moved into a temporary knowledge base. */
+  const [indexing, setIndexing] = useState<Part[]>([]);
   const [dragging, setDragging] = useState(false);
   /** "Start reply with…": text the reply must begin with (assistant prefill), when the provider can continue. */
   const [replyStartOn, setReplyStartOn] = useState(false);
@@ -37,6 +48,7 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const plusBtn = useRef<HTMLButtonElement>(null);
   const toolsBtn = useRef<HTMLButtonElement>(null);
+  const knowledgeBtn = useRef<HTMLButtonElement>(null);
 
   const streaming = useChat((s) => s.streaming);
   const sendWithEnter = useSettings((s) => s.settings.sendWithEnter);
@@ -45,6 +57,33 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
   const activeId = useChat((s) => s.activeId);
   const providers = useProviders((s) => s.providers);
   const conversations = useConversations((s) => s.items);
+  const attachedKbs = useKnowledge((s) => s.chatKbIds.length);
+  useEffect(() => {
+    if (!useKnowledge.getState().loaded) void useKnowledge.getState().load();
+  }, []);
+  useEffect(() => {
+    void useKnowledge.getState().syncChat(activeId);
+  }, [activeId]);
+  const budget = context?.usage?.budget;
+  const largeFiles = useMemo(
+    () =>
+      budget
+        ? attachments.filter((p): p is FilePart => p.type === "file" && !indexing.includes(p) && estimateTokens(fileAsText(p)) > budget * LARGE_ATTACHMENT_SHARE)
+        : [],
+    [attachments, budget, indexing],
+  );
+  /** "Index instead of pasting": the file goes into a temporary knowledge base attached to this chat. */
+  const indexInstead = async (part: FilePart) => {
+    setIndexing((xs) => [...xs, part]);
+    try {
+      await useKnowledge.getState().indexAttachment(part, sourcePathOf(part));
+      setAttachments((a) => a.filter((x) => x !== part));
+    } catch (e) {
+      setErrors([e instanceof Error ? e.message : String(e)]);
+    } finally {
+      setIndexing((xs) => xs.filter((x) => x !== part));
+    }
+  };
   // Recomputed when the chat or its provider changes.
   const canPrefill = useMemo(() => chatCapabilities(activeId).canContinue, [activeId, providers, conversations]);
 
@@ -167,6 +206,22 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
             ))}
           </div>
         )}
+        <KnowledgeChips />
+        {largeFiles.map((p) => (
+          <div key={`large-${attachments.indexOf(p)}`} className="mx-4 mt-2 flex items-center gap-2 rounded-xl bg-hover px-3 py-2 text-xs text-secondary">
+            <span className="min-w-0 flex-1">
+              <span className="font-medium text-primary">{p.name}</span> would use about {estimateTokens(fileAsText(p)).toLocaleString()} tokens,{" "}
+              {Math.round((estimateTokens(fileAsText(p)) / (budget ?? 1)) * 100)}% of the context. Index it to search the relevant parts instead.
+            </span>
+            <button
+              type="button"
+              onClick={() => void indexInstead(p)}
+              className="shrink-0 rounded-full border border-line-strong px-2.5 py-1 text-primary hover:bg-main"
+            >
+              Index instead of pasting
+            </button>
+          </div>
+        ))}
         {canPrefill && replyStartOn && (
           <div className="flex items-center gap-2 px-5 pt-3 text-sm">
             <PenLine className="h-3.5 w-3.5 shrink-0 text-tertiary" />
@@ -222,6 +277,15 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
             className="flex h-9 items-center gap-1.5 rounded-full px-3 text-sm text-primary hover:bg-hover"
           >
             <SlidersHorizontal className="h-4 w-4" /> Tools
+          </button>
+          <button
+            ref={knowledgeBtn}
+            type="button"
+            aria-label="Knowledge"
+            onClick={() => setKnowledgeOpen(true)}
+            className={cn("flex h-9 items-center gap-1.5 rounded-full px-3 text-sm text-primary hover:bg-hover", attachedKbs > 0 && "bg-hover")}
+          >
+            <BookOpen className="h-4 w-4" /> Knowledge{attachedKbs > 0 ? ` · ${attachedKbs}` : ""}
           </button>
           <ThinkPicker />
           {canPrefill && (
@@ -288,6 +352,7 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
         </MenuItem>
       </Popover>
       <ToolsPopover open={toolsOpen} onClose={() => setToolsOpen(false)} anchor={toolsBtn.current} />
+      <KnowledgePopover open={knowledgeOpen} onClose={() => setKnowledgeOpen(false)} anchor={knowledgeBtn.current} />
     </div>
   );
 }

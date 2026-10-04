@@ -7,6 +7,7 @@ import {
   estimateTokens,
   fitToContext,
   IMAGE_TOKENS,
+  expectedKnowledgeTokens,
   measureContext,
   MESSAGE_OVERHEAD,
   overflowPolicyFor,
@@ -265,5 +266,22 @@ describe("measureContext", () => {
     const exact = measureContext({ numCtx: 4096, history: h, modelId: "m", exact: () => 7 });
     expect(exact.accuracy).toBe("exact");
     expect(exact.history).toBe(14);
+  });
+});
+
+describe("knowledge in the meter", () => {
+  test("expected excerpt tokens: last reply's amount, capped; the cap when unknown", () => {
+    const reply = (t?: number): Message => ({ ...msg("assistant", [{ type: "text", text: "r" }]), meta: t ? { retrievedTokens: t } : undefined });
+    expect(expectedKnowledgeTokens([], 1000, 0.3)).toBe(300);
+    expect(expectedKnowledgeTokens([reply(120), reply()], 1000, 0.3)).toBe(120);
+    expect(expectedKnowledgeTokens([reply(900)], 1000, 0.3)).toBe(300);
+  });
+
+  test("measureContext adds the knowledge slice to the total", () => {
+    const base = measureContext({ numCtx: 8192, history: [], modelId: "m", draftText: "hello" });
+    expect(base.knowledge).toBeUndefined();
+    const withKb = measureContext({ numCtx: 8192, history: [], modelId: "m", draftText: "hello", knowledge: 500 });
+    expect(withKb.knowledge).toBe(500);
+    expect(withKb.used).toBe(base.used + 500);
   });
 });

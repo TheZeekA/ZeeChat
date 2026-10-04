@@ -13,6 +13,7 @@ import { MessageActions, PinnedBadge } from "./MessageActions";
 import { MessageStats } from "./MessageStats";
 import { PendingStatus } from "./PendingStatus";
 import { ReasoningBlock } from "./ReasoningBlock";
+import { SourcesList } from "./SourcesList";
 import { TokenView } from "./TokenView";
 import { ToolCallCard } from "./ToolCallCard";
 
@@ -157,6 +158,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             <FastForward className="h-3.5 w-3.5" /> Continue
           </button>
         )}
+        {!streaming && !!message.meta?.sources?.length && <SourcesList sources={message.meta.sources} />}
         {!streaming && <MessageStats meta={message.meta} />}
         {!streaming && message.meta?.pinned && <PinnedBadge className="mt-1" />}
         {!streaming && (

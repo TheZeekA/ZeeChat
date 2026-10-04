@@ -182,6 +182,20 @@ export interface MessageMeta {
   contextDropped?: number;
   /** Our token estimate of the prompt that `tokensIn` measured (calibrates later estimates). */
   promptEstimate?: number;
+  /** Knowledge-base excerpts given to the model for this reply (cited as [n]). */
+  sources?: KbSource[];
+  /** Estimated tokens of those excerpts (the context meter's "Knowledge" slice). */
+  retrievedTokens?: number;
+}
+
+/** One retrieved excerpt, as cited in a reply. */
+export interface KbSource {
+  n: number;
+  doc: string;
+  heading?: string;
+  kbId: string;
+  chunkId: number;
+  score: number;
 }
 
 export interface Message {
@@ -244,6 +258,17 @@ export interface Settings {
   utilityModel?: { providerId: string; modelId: string };
   /** Windows app icon picked in Settings → General (applied by the `apply_app_icon` command). */
   appIcon: { variant: "classic" | "light" | "symbol"; color: string };
+  /** Knowledge bases (Settings → Knowledge). */
+  knowledge: KnowledgeSettings;
+}
+
+export interface KnowledgeSettings {
+  /** Excerpts given to the model per turn (after reranking). */
+  topK: number;
+  /** Embedding model for new knowledge bases and chat attachments indexed instead of pasted. */
+  defaultEmbed?: { providerId: string; modelId: string };
+  /** llama.cpp reranker (`/v1/rerank`); unset = fused hybrid ranking only. */
+  rerank?: { providerId: string; modelId: string };
 }
 
 // ---- engine-level types --------------------------------------------------

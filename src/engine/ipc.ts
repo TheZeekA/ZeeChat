@@ -148,3 +148,91 @@ export const appIcon = {
   /** `pngs` are base64 PNGs at several sizes; an empty list restores the built-in icon. */
   apply: (pngs: { size: number; png: string }[]) => call<AppIconResult>("apply_app_icon", { pngs }),
 };
+
+// ---- knowledge bases (src-tauri/src/kb.rs) ----------------------------------------------
+
+export interface KnowledgeBase {
+  id: string;
+  name: string;
+  embedProviderId: string;
+  embedModel: string;
+  /** Embedding size, fixed by the first stored vector (null until then / after a reset). */
+  dims: number | null;
+  /** Temporary KB holding a large chat attachment ("Index instead of pasting"). */
+  ephemeral: boolean;
+  createdAt: number;
+  updatedAt: number;
+  docCount: number;
+  chunkCount: number;
+  embeddedCount: number;
+}
+
+export type KbDocumentStatus = "indexing" | "ready" | "error";
+
+export interface KbDocument {
+  id: string;
+  kbId: string;
+  name: string;
+  size: number;
+  chunkCount: number;
+  addedAt: number;
+  status: KbDocumentStatus;
+  error: string | null;
+}
+
+export interface KbChunkText {
+  id: number;
+  docId: string;
+  text: string;
+  heading: string | null;
+}
+
+export interface KbChunk {
+  id: number;
+  kbId: string;
+  docId: string;
+  docName: string;
+  heading: string | null;
+  text: string;
+}
+
+export interface KbHit {
+  chunkId: number;
+  kbId: string;
+  docId: string;
+  docName: string;
+  heading: string | null;
+  text: string;
+  ord: number;
+  /** Fused (RRF) score. */
+  score: number;
+  vectorScore: number | null;
+  vectorRank: number | null;
+  keywordRank: number | null;
+}
+
+export const kb = {
+  list: (includeEphemeral = false) => call<KnowledgeBase[]>("kb_list", { includeEphemeral }),
+  create: (name: string, embedProviderId: string, embedModel: string, ephemeral = false) =>
+    call<KnowledgeBase>("kb_create", { name, embedProviderId, embedModel, ephemeral }),
+  /** A different provider/model clears every stored vector (the documents need re-embedding). */
+  update: (id: string, name: string, embedProviderId: string, embedModel: string) =>
+    call<KnowledgeBase>("kb_update", { id, name, embedProviderId, embedModel }),
+  resetEmbeddings: (id: string) => call<KnowledgeBase>("kb_reset_embeddings", { id }),
+  delete: (id: string) => call<void>("kb_delete", { id }),
+  listDocuments: (kbId: string) => call<KbDocument[]>("kb_list_documents", { kbId }),
+  deleteDocument: (docId: string) => call<void>("kb_delete_document", { docId }),
+  setDocumentStatus: (docId: string, status: KbDocumentStatus, error?: string) =>
+    call<void>("kb_set_document_status", { docId, status, error: error ?? null }),
+  /** Extracts + chunks a file and stores the chunks without embeddings. */
+  prepareDocument: (kbId: string, path: string) => call<{ document: KbDocument; chunks: KbChunkText[] }>("kb_prepare_document", { kbId, path }),
+  prepareText: (kbId: string, name: string, text: string) =>
+    call<{ document: KbDocument; chunks: KbChunkText[] }>("kb_prepare_text", { kbId, name, text }),
+  pendingChunks: (kbId: string, docId?: string) => call<KbChunkText[]>("kb_pending_chunks", { kbId, docId: docId ?? null }),
+  storeEmbeddings: (kbId: string, ids: number[], vectors: number[][]) => call<void>("kb_store_embeddings", { kbId, ids, vectors }),
+  search: (kbIds: string[], queryVec: number[] | null, queryText: string, k: number) =>
+    call<KbHit[]>("kb_search", { kbIds, queryVec, queryText, k }),
+  getChunks: (ids: number[]) => call<KbChunk[]>("kb_get_chunks", { ids }),
+  conversationList: (conversationId: string) => call<string[]>("kb_conversation_list", { conversationId }),
+  conversationSet: (conversationId: string, kbIds: string[]) => call<void>("kb_conversation_set", { conversationId, kbIds }),
+};
