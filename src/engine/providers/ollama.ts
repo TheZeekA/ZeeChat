@@ -1,8 +1,8 @@
 // Ollama native API adapter (/api/chat NDJSON streaming, /api/tags + /api/show for models).
 
-import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, StreamEvent } from "../types";
+import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, StreamEvent, UsageEvent } from "../types";
 import { createNdjsonParser } from "../ndjson";
-import { createThinkSplitter } from "../think";
+import { createThinkSplitter, thinkEvents } from "../think";
 import { fetchJson, imagesOf, joinUrl, openStream, textOf, toolCallsOf, toolResultsOf } from "./common";
 
 export function buildOllamaBody(req: ChatRequest): Record<string, unknown> {
@@ -78,7 +78,40 @@ interface OllamaChunk {
   prompt_eval_count?: number;
   eval_count?: number;
   eval_duration?: number; // nanoseconds
+  prompt_eval_duration?: number; // nanoseconds
+  /** Newer Ollama: prompt tokens reused from the cache (not counted in prompt_eval_count). */
+  prompt_eval_cached_count?: number;
+  load_duration?: number; // nanoseconds
+  total_duration?: number; // nanoseconds
   error?: string;
+}
+
+const nsToMs = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v / 1e6) : undefined);
+
+/**
+ * Usage + timings from the final chunk. Ollama's prompt_eval_count counts only the tokens it evaluated, not
+ * the cached prefix, so when the cached count is reported tokensIn becomes the full prompt (exact calibration).
+ */
+export function ollamaUsage(chunk: OllamaChunk): UsageEvent | undefined {
+  if (chunk.prompt_eval_count === undefined && chunk.eval_count === undefined) return undefined;
+  const usage: UsageEvent = { type: "usage", tokensIn: chunk.prompt_eval_count, tokensOut: chunk.eval_count };
+  const cached = chunk.prompt_eval_cached_count;
+  if (typeof cached === "number" && cached > 0) {
+    usage.cachedTokens = cached;
+    usage.tokensIn = (chunk.prompt_eval_count ?? 0) + cached;
+  }
+  const evalMs = nsToMs(chunk.eval_duration);
+  if (evalMs) usage.evalMs = evalMs;
+  const promptMs = nsToMs(chunk.prompt_eval_duration);
+  if (promptMs) {
+    usage.promptMs = promptMs;
+    if (chunk.prompt_eval_count) usage.promptTokensPerSecond = Math.round((chunk.prompt_eval_count / (promptMs / 1000)) * 10) / 10;
+  }
+  const loadMs = nsToMs(chunk.load_duration);
+  if (loadMs) usage.loadMs = loadMs;
+  const totalMs = nsToMs(chunk.total_duration);
+  if (totalMs) usage.totalMs = totalMs;
+  return usage;
 }
 
 export async function* parseOllamaStream(body: AsyncIterable<Uint8Array>): AsyncIterable<StreamEvent> {
@@ -100,9 +133,7 @@ export async function* parseOllamaStream(body: AsyncIterable<Uint8Array>): Async
     const m = chunk.message;
     if (m?.thinking) yield { type: "reasoning", delta: m.thinking };
     if (m?.content) {
-      for (const seg of think.push(m.content)) {
-        yield { type: seg.kind === "reasoning" ? "reasoning" : "text", delta: seg.text };
-      }
+      yield* thinkEvents(think.push(m.content));
     }
     for (const tc of m?.tool_calls ?? []) {
       sawToolCall = true;
@@ -118,10 +149,7 @@ export async function* parseOllamaStream(body: AsyncIterable<Uint8Array>): Async
     }
     if (chunk.done) {
       finish = chunk.done_reason;
-      if (chunk.prompt_eval_count !== undefined || chunk.eval_count !== undefined) {
-        usage = { type: "usage", tokensIn: chunk.prompt_eval_count, tokensOut: chunk.eval_count };
-        if (typeof chunk.eval_duration === "number" && chunk.eval_duration > 0) usage.evalMs = Math.round(chunk.eval_duration / 1e6);
-      }
+      usage = ollamaUsage(chunk);
     }
   };
 
@@ -135,9 +163,7 @@ export async function* parseOllamaStream(body: AsyncIterable<Uint8Array>): Async
     yield* handle(obj);
     if (stop) return;
   }
-  for (const seg of think.flush()) {
-    yield { type: seg.kind === "reasoning" ? "reasoning" : "text", delta: seg.text };
-  }
+  yield* thinkEvents(think.flush());
   if (usage) yield usage;
   yield { type: "done", finishReason: sawToolCall ? "tool_calls" : (finish ?? "stop") };
 }

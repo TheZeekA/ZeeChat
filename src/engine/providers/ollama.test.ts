@@ -1,4 +1,4 @@
-import { buildOllamaBody, parseOllamaStream, ollamaAdapter } from "./ollama";
+import { buildOllamaBody, ollamaUsage, parseOllamaStream, ollamaAdapter } from "./ollama";
 import type { ChatRequest, ProviderConfig } from "../types";
 import { bodyOf, collect, fakeHttp, fixture } from "../../test/helpers";
 import { __transport, type HttpEvent } from "../http";
@@ -289,5 +289,46 @@ test("listModels records think levels from /api/show and sizes from /api/tags", 
   expect(models).toEqual([
     { id: "gpt-oss:20b", vision: false, tools: true, reasoning: true, thinkLevels: ["low", "medium", "high"], sizeBytes: 13780000000 },
     { id: "llama3.2", vision: false, tools: false, reasoning: false },
+  ]);
+});
+
+test("final chunk timings: prompt time and speed, load time, total", async () => {
+  const s =
+    '{"message":{"role":"assistant","content":"hi"},"done":false}\n' +
+    '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":2000,"prompt_eval_duration":500000000,' +
+    '"eval_count":30,"eval_duration":1500000000,"load_duration":4200000000,"total_duration":6300000000}\n';
+  const usage = (await collect(parseOllamaStream(bodyOf(s)))).find((e) => e.type === "usage");
+  expect(usage).toEqual({
+    type: "usage",
+    tokensIn: 2000,
+    tokensOut: 30,
+    evalMs: 1500,
+    promptMs: 500,
+    promptTokensPerSecond: 4000,
+    loadMs: 4200,
+    totalMs: 6300,
+  });
+});
+
+test("cached prompt tokens are added to tokensIn (prompt_eval_count excludes them)", () => {
+  expect(ollamaUsage({ done: true, prompt_eval_count: 50, prompt_eval_cached_count: 950, eval_count: 5 })).toMatchObject({
+    tokensIn: 1000,
+    cachedTokens: 950,
+  });
+  expect(ollamaUsage({ done: true, prompt_eval_count: 50, eval_count: 5 })).toEqual({ type: "usage", tokensIn: 50, tokensOut: 5 });
+  expect(ollamaUsage({ done: true })).toBeUndefined();
+});
+
+test("an orphan </think> (template-opened reasoning) maps to retro_reasoning", async () => {
+  const s =
+    '{"message":{"role":"assistant","content":"step one "},"done":false}\n' +
+    '{"message":{"role":"assistant","content":"two</think>Done"},"done":false}\n' +
+    '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}\n';
+  const evs = await collect(parseOllamaStream(bodyOf(s)));
+  expect(evs.slice(0, 4)).toEqual([
+    { type: "text", delta: "step one " },
+    { type: "retro_reasoning" },
+    { type: "reasoning", delta: "two" },
+    { type: "text", delta: "Done" },
   ]);
 });

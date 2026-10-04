@@ -130,3 +130,52 @@ test("estimated token counts are marked with a tilde and hidden while streaming"
   rerender(<AssistantMessage message={msg([{ type: "text", text: "x" }], { tokensOut: 90, tokensEstimated: true, tokensPerSecond: 10 })} streaming={false} />);
   expect(screen.getByTestId("message-stats")).toHaveTextContent("~90 tokens");
 });
+
+test("stats tooltip lists prompt speed, cache, first token and load time", () => {
+  render(
+    <AssistantMessage
+      message={msg([{ type: "text", text: "done" }], {
+        model: "qwen3",
+        tokensIn: 12000,
+        cachedTokens: 8000,
+        tokensOut: 100,
+        tokensPerSecond: 50,
+        promptTokensPerSecond: 2000,
+        promptMs: 2000,
+        firstTokenMs: 2400,
+        loadMs: 4200,
+        durationMs: 5000,
+      })}
+      streaming={false}
+    />,
+  );
+  fireEvent.mouseEnter(screen.getByText(/100 tokens/).parentElement!);
+  const details = screen.getByTestId("message-stats-details");
+  expect(details).toHaveTextContent("12,000 tokens (8,000 cached)");
+  expect(details).toHaveTextContent("2,000 tok/s · 2.00s");
+  expect(details).toHaveTextContent("Generation50.0 tok/s");
+  expect(details).toHaveTextContent("First token2.40s");
+  expect(details).toHaveTextContent("Model load4.20s");
+});
+
+test("pending bubble shows prompt progress; Answer now appears while reasoning on llama.cpp", () => {
+  const answerNow = vi.fn().mockResolvedValue(undefined);
+  useChat.setState({
+    answerNow,
+    live: { startedAt: Date.now(), local: true, maybeLoading: false, reasoningControl: true, progress: { processed: 3200, total: 12000 } },
+  } as never);
+  const { rerender } = render(<AssistantMessage message={msg([])} streaming />);
+  expect(screen.getByTestId("pending-status")).toHaveTextContent("Reading prompt 3,200 / 12,000 tokens");
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "27");
+  expect(screen.queryByRole("button", { name: /answer now/i })).not.toBeInTheDocument();
+
+  useChat.setState({ live: { startedAt: Date.now(), local: true, maybeLoading: false, reasoningControl: true, completionId: "c-1" } } as never);
+  rerender(<AssistantMessage message={msg([{ type: "reasoning", text: "hmm" }])} streaming />);
+  fireEvent.click(screen.getByRole("button", { name: /answer now/i }));
+  expect(answerNow).toHaveBeenCalled();
+
+  useChat.setState({ live: { startedAt: Date.now(), local: true, maybeLoading: false, reasoningControl: false, completionId: "c-1" } } as never);
+  rerender(<AssistantMessage message={msg([{ type: "reasoning", text: "hmm" }])} streaming />);
+  expect(screen.queryByRole("button", { name: /answer now/i })).not.toBeInTheDocument();
+  useChat.setState({ live: undefined } as never);
+});

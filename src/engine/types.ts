@@ -142,8 +142,16 @@ export interface MessageMeta {
   durationMs?: number;
   /** Time from request start to the first streamed token. */
   firstTokenMs?: number;
-  /** Output tokens per second over the generation phase. */
+  /** Output tokens per second over the generation phase (provider-measured when reported). */
   tokensPerSecond?: number;
+  /** Prompt processing time reported by the server (Ollama prompt_eval_duration, llama.cpp prompt_ms). */
+  promptMs?: number;
+  /** Prompt tokens processed per second (excludes tokens reused from the cache). */
+  promptTokensPerSecond?: number;
+  /** Prompt tokens reused from the server's cache (llama.cpp cache_n, Ollama, OpenAI cached_tokens). */
+  cachedTokens?: number;
+  /** Time the server spent loading the model for this reply (Ollama load_duration). */
+  loadMs?: number;
   /** True when tokensOut was estimated from text length (provider sent no usage). */
   tokensEstimated?: boolean;
   error?: string;
@@ -209,6 +217,11 @@ export interface Settings {
     overflow: OverflowPolicy;
   };
   mcpServers: McpServerConfig[];
+  /**
+   * Model for background tasks (chat titles, context summaries). Unset = the chat's own model.
+   * Falls back to the chat's model when the provider/model no longer exists.
+   */
+  utilityModel?: { providerId: string; modelId: string };
   /** Windows app icon picked in Settings → General (applied by the `apply_app_icon` command). */
   appIcon: { variant: "classic" | "light" | "symbol"; color: string };
 }
@@ -235,11 +248,35 @@ export interface ChatRequest extends Omit<GenParams, "think"> {
   stream: true;
 }
 
+/** Usage and timing figures a server reports (all optional; times in milliseconds). */
+export interface UsageEvent {
+  type: "usage";
+  /** Full prompt size, including tokens reused from the cache. */
+  tokensIn?: number;
+  tokensOut?: number;
+  /** Provider-measured generation time. */
+  evalMs?: number;
+  /** Provider-measured generation speed (llama.cpp predicted_per_second). */
+  tokensPerSecond?: number;
+  promptMs?: number;
+  promptTokensPerSecond?: number;
+  cachedTokens?: number;
+  loadMs?: number;
+  /** Server-side total time (Ollama total_duration). */
+  totalMs?: number;
+}
+
 export type StreamEvent =
   | { type: "text"; delta: string }
   | { type: "reasoning"; delta: string }
   | { type: "tool_call"; id?: string; name?: string; argsDelta: string; index?: number }
-  | { type: "usage"; tokensIn?: number; tokensOut?: number; /** provider-measured generation time */ evalMs?: number }
+  | UsageEvent
+  /** Prompt-processing progress (llama.cpp `return_progress`). Transient; never persisted. */
+  | { type: "progress"; processed: number; total: number; cached?: number }
+  /** The server's id for this completion (llama.cpp: needed for the reasoning control endpoint). */
+  | { type: "response_id"; id: string }
+  /** Everything streamed as text so far in this response was reasoning (orphan `</think>`). */
+  | { type: "retro_reasoning" }
   | { type: "done"; finishReason: string }
   | { type: "error"; message: string; status?: number };
 
