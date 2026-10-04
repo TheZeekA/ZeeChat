@@ -3,7 +3,7 @@ import type { Conversation, Message } from "./types";
 
 vi.mock("./ipc", async (orig) => ({
   ...(await orig<typeof import("./ipc")>()),
-  db: { listMessages: vi.fn() },
+  db: { listMessages: vi.fn(), getConversation: vi.fn().mockRejectedValue(new Error("not found")) },
   fs: { writeTextFile: vi.fn().mockResolvedValue(undefined), appDataDir: vi.fn() },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
@@ -30,13 +30,14 @@ const messages: Message[] = [
     conversationId: "c1",
     role: "assistant",
     createdAt: 2,
+    parentId: "u",
     parts: [
       { type: "reasoning", text: "hmm" },
       { type: "tool_call", id: "t", name: "web_search", args: { query: "rust" }, status: "done", result: "r" },
       { type: "text", text: "Here you go." },
     ],
   },
-  { id: "t", conversationId: "c1", role: "tool", createdAt: 3, parts: [{ type: "tool_result", toolCallId: "t", name: "web_search", content: "r" }] },
+  { id: "t", conversationId: "c1", role: "tool", createdAt: 3, parentId: "a", parts: [{ type: "tool_result", toolCallId: "t", name: "web_search", content: "r" }] },
 ];
 
 test("exportMarkdown renders title, roles, files, reasoning and tool calls; skips tool messages", () => {
@@ -69,4 +70,31 @@ test("buildJsonBundle collects every conversation with its messages", async () =
   vi.mocked(db.listMessages).mockResolvedValue(messages);
   const bundle = await buildJsonBundle([conv]);
   expect(bundle).toMatchObject({ app: "ZeeChat", version: 1, conversations: [{ conversation: conv, messages }] });
+});
+
+test("Markdown exports only the visible branch; JSON exports every branch with the active leaf", async () => {
+  const other: Message = { id: "a2", conversationId: "c1", role: "assistant", createdAt: 4, parentId: "u", parts: [{ type: "text", text: "Other version." }] };
+  vi.mocked(db.listMessages).mockResolvedValue([...messages, other]);
+  vi.mocked(db.getConversation).mockResolvedValue({ ...conv, activeLeafId: "t" });
+  vi.mocked(save).mockResolvedValue("C:\\out\\chat.md");
+  vi.mocked(fs.writeTextFile).mockClear();
+  await exportConversation(conv, "md");
+  const md = vi.mocked(fs.writeTextFile).mock.calls[0][1];
+  expect(md).toContain("Here you go.");
+  expect(md).not.toContain("Other version.");
+
+  // without a stored leaf: the latest activity
+  vi.mocked(db.getConversation).mockRejectedValueOnce(new Error("gone"));
+  vi.mocked(fs.writeTextFile).mockClear();
+  await exportConversation(conv, "md");
+  expect(vi.mocked(fs.writeTextFile).mock.calls[0][1]).toContain("Other version.");
+
+  const bundle = await buildJsonBundle([conv]);
+  expect(bundle.conversations[0].conversation.activeLeafId).toBe("t");
+  expect(bundle.conversations[0].messages.map((m) => [m.id, m.parentId])).toEqual([
+    ["u", undefined],
+    ["a", "u"],
+    ["t", "a"],
+    ["a2", "u"],
+  ]);
 });

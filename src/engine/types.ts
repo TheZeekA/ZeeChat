@@ -112,6 +112,8 @@ export interface Conversation {
   archived: boolean;
   /** Per-chat overrides (Chat settings panel). */
   params?: ConversationParams;
+  /** Leaf of the visible branch of the message tree (schema v3). Read-only here: set via `db.setActiveLeaf`. */
+  activeLeafId?: string;
 }
 
 export type Role = "system" | "user" | "assistant" | "tool";
@@ -245,6 +247,12 @@ export interface ChatRequest extends Omit<GenParams, "think"> {
   system?: string;
   tools?: ToolDefinition[];
   reasoning?: ThinkSetting;
+  /**
+   * Text the reply must start with (assistant prefill / "continue"). Adapters that support it send it
+   * as a trailing assistant turn; the stream then carries only what comes after it. Only set when
+   * `canContinue(cfg)` (providers/index.ts) is true.
+   */
+  prefill?: string;
   stream: true;
 }
 

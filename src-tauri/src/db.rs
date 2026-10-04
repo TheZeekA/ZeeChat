@@ -23,6 +23,10 @@ pub struct Conversation {
     /// Per-chat settings (generation overrides etc.), stored as JSON. Added in schema v2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
+    /// Leaf of the visible branch of the message tree. Added in schema v3. `update_conversation`
+    /// never writes it (a stale copy must not move the branch); use `set_active_leaf`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_leaf_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -104,6 +108,22 @@ CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, tit
 const SCHEMA_V2: &str = r#"
 ALTER TABLE conversations ADD COLUMN params TEXT;
 ALTER TABLE providers ADD COLUMN flavor TEXT;
+"#;
+
+/// v3: messages form a tree (`parent_id`); `active_leaf_id` picks the visible branch. Existing
+/// conversations become a single chain: each message's parent is the previous one (created_at, rowid).
+const SCHEMA_V3: &str = r#"
+ALTER TABLE conversations ADD COLUMN active_leaf_id TEXT;
+UPDATE messages SET parent_id = (
+  SELECT p.id FROM messages p
+  WHERE p.conversation_id = messages.conversation_id
+    AND (p.created_at < messages.created_at OR (p.created_at = messages.created_at AND p.rowid < messages.rowid))
+  ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1
+) WHERE parent_id IS NULL;
+UPDATE conversations SET active_leaf_id = (
+  SELECT m.id FROM messages m WHERE m.conversation_id = conversations.id ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1
+);
+CREATE INDEX idx_messages_parent ON messages(parent_id);
 "#;
 
 impl Db {
@@ -257,6 +277,46 @@ impl Db {
         })
     }
 
+    /// Points the conversation at the leaf of its visible branch (`None` clears it).
+    pub fn set_active_leaf(&self, conversation_id: &str, leaf_id: Option<&str>) -> AppResult<()> {
+        self.with(|c| {
+            let n = c.execute(
+                "UPDATE conversations SET active_leaf_id = ?2 WHERE id = ?1",
+                params![conversation_id, leaf_id],
+            )?;
+            if n == 0 {
+                return Err(AppError::Db { message: format!("conversation {conversation_id} not found") });
+            }
+            Ok(())
+        })
+    }
+
+    /// Deletes `message_id` and all its descendants (one branch of the tree); returns the deleted ids.
+    /// Clears `active_leaf_id` when it pointed into the deleted branch.
+    pub fn delete_subtree(&self, conversation_id: &str, message_id: &str) -> AppResult<Vec<String>> {
+        self.with(|c| {
+            let ids: Vec<String> = {
+                let mut st = c.prepare(
+                    "WITH RECURSIVE sub(id) AS ( \
+                       SELECT id FROM messages WHERE id = ?1 AND conversation_id = ?2 \
+                       UNION SELECT m.id FROM messages m JOIN sub ON m.parent_id = sub.id WHERE m.conversation_id = ?2 \
+                     ) SELECT id FROM sub",
+                )?;
+                let rows = st.query_map(params![message_id, conversation_id], |r| r.get::<_, String>(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            for id in &ids {
+                c.execute("DELETE FROM messages_fts WHERE message_id = ?1", [id])?;
+                c.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+                c.execute(
+                    "UPDATE conversations SET active_leaf_id = NULL WHERE id = ?1 AND active_leaf_id = ?2",
+                    params![conversation_id, id],
+                )?;
+            }
+            Ok(ids)
+        })
+    }
+
     /// Deletes `message_id` and every message after it (by creation order) in the conversation.
     pub fn delete_messages_from(&self, conversation_id: &str, message_id: &str) -> AppResult<()> {
         self.with(|c| {
@@ -385,7 +445,7 @@ impl Db {
 /// Brings the schema up to date, one `PRAGMA user_version` step at a time. Each step runs in a
 /// transaction together with its version bump, so a failed step leaves the database untouched.
 fn migrate(conn: &Connection) -> AppResult<()> {
-    let steps: [&str; 2] = [SCHEMA_V1, SCHEMA_V2];
+    let steps: [&str; 3] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in steps.iter().enumerate() {
         let target = i as i64 + 1;
@@ -400,7 +460,7 @@ fn migrate(conn: &Connection) -> AppResult<()> {
 }
 
 const CONVERSATION_COLS: &str =
-    "id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params";
+    "id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params, active_leaf_id";
 
 /// JSON column value; `None` and JSON null both store SQL NULL.
 fn json_text(v: &Option<Value>) -> Option<String> {
@@ -419,6 +479,7 @@ fn row_to_conversation(r: &rusqlite::Row) -> rusqlite::Result<Conversation> {
         pinned: r.get(7)?,
         archived: r.get(8)?,
         params: r.get::<_, Option<String>>(9)?.and_then(|s| serde_json::from_str(&s).ok()),
+        active_leaf_id: r.get(10)?,
     })
 }
 
@@ -531,6 +592,14 @@ pub fn delete_messages_from(db: State<'_, Db>, conversation_id: String, message_
     db.delete_messages_from(&conversation_id, &message_id)
 }
 #[tauri::command]
+pub fn set_active_leaf(db: State<'_, Db>, conversation_id: String, leaf_id: Option<String>) -> AppResult<()> {
+    db.set_active_leaf(&conversation_id, leaf_id.as_deref())
+}
+#[tauri::command]
+pub fn delete_subtree(db: State<'_, Db>, conversation_id: String, message_id: String) -> AppResult<Vec<String>> {
+    db.delete_subtree(&conversation_id, &message_id)
+}
+#[tauri::command]
 pub fn delete_all_conversations(db: State<'_, Db>) -> AppResult<()> {
     db.delete_all_conversations()
 }
@@ -575,6 +644,7 @@ mod tests {
             pinned: false,
             archived: false,
             params: None,
+            active_leaf_id: None,
         }
     }
 
@@ -703,7 +773,7 @@ mod tests {
     #[test]
     fn fresh_database_is_at_latest_version() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(user_version(&db), 2);
+        assert_eq!(user_version(&db), 3);
     }
 
     #[test]
@@ -725,7 +795,7 @@ mod tests {
         .unwrap();
 
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 2);
+        assert_eq!(user_version(&db), 3);
         let old = db.get_conversation("old").unwrap();
         assert_eq!(old.title, "Old chat");
         assert_eq!(old.system_prompt.as_deref(), Some("be terse"));
@@ -744,8 +814,96 @@ mod tests {
         // re-opening an up-to-date database is a no-op
         let conn = db.0.into_inner().unwrap();
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 2);
+        assert_eq!(user_version(&db), 3);
         assert_eq!(db.list_conversations(true).unwrap().len(), 1);
+    }
+
+    fn child(id: &str, conv: &str, parent: Option<&str>, at: i64) -> Message {
+        let mut m = msg(id, conv, id, at);
+        m.parent_id = parent.map(Into::into);
+        m
+    }
+
+    #[test]
+    fn migrates_v2_database_into_a_chain_with_active_leaf() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(SCHEMA_V2).unwrap();
+        conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+        conn.execute_batch(
+            "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, pinned, archived) VALUES \
+               ('a', 'A', 1, 1, 'p', 'm', 0, 0), ('b', 'B', 1, 1, 'p', 'm', 0, 0), ('empty', 'E', 1, 1, 'p', 'm', 0, 0); \
+             INSERT INTO messages (id, conversation_id, role, parts, created_at) VALUES \
+               ('a1', 'a', 'user', '[]', 10), ('b1', 'b', 'user', '[]', 5), ('a2', 'a', 'assistant', '[]', 20), \
+               ('a3', 'a', 'tool', '[]', 20), ('b2', 'b', 'assistant', '[]', 6), ('a4', 'a', 'user', '[]', 30);",
+        )
+        .unwrap();
+
+        let db = Db::init(conn).unwrap();
+        assert_eq!(user_version(&db), 3);
+        let parents: Vec<(String, Option<String>)> =
+            db.list_messages("a").unwrap().into_iter().map(|m| (m.id, m.parent_id)).collect();
+        assert_eq!(
+            parents,
+            vec![
+                ("a1".into(), None),
+                ("a2".into(), Some("a1".into())),
+                // same created_at as a2: rowid decides
+                ("a3".into(), Some("a2".into())),
+                ("a4".into(), Some("a3".into())),
+            ]
+        );
+        assert_eq!(db.list_messages("b").unwrap()[1].parent_id.as_deref(), Some("b1"));
+        assert_eq!(db.get_conversation("a").unwrap().active_leaf_id.as_deref(), Some("a4"));
+        assert_eq!(db.get_conversation("b").unwrap().active_leaf_id.as_deref(), Some("b2"));
+        assert_eq!(db.get_conversation("empty").unwrap().active_leaf_id, None);
+    }
+
+    #[test]
+    fn active_leaf_is_set_explicitly_and_survives_update_conversation() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_conversation(conv("c1")).unwrap();
+        db.append_message(child("u1", "c1", None, 1)).unwrap();
+        db.set_active_leaf("c1", Some("u1")).unwrap();
+        let mut c = db.get_conversation("c1").unwrap();
+        assert_eq!(c.active_leaf_id.as_deref(), Some("u1"));
+        // a stale copy without the leaf must not clear it
+        c.active_leaf_id = None;
+        c.title = "Renamed".into();
+        db.update_conversation(c).unwrap();
+        assert_eq!(db.get_conversation("c1").unwrap().active_leaf_id.as_deref(), Some("u1"));
+        db.set_active_leaf("c1", None).unwrap();
+        assert_eq!(db.get_conversation("c1").unwrap().active_leaf_id, None);
+        assert!(db.set_active_leaf("missing", Some("x")).is_err());
+    }
+
+    #[test]
+    fn list_messages_returns_every_branch_and_delete_subtree_removes_descendants() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_conversation(conv("c1")).unwrap();
+        // u1 → a1 → u2 → a2 ; u1 → a1b (sibling branch) → u3
+        db.append_message(child("u1", "c1", None, 1)).unwrap();
+        db.append_message(child("a1", "c1", Some("u1"), 2)).unwrap();
+        db.append_message(child("u2", "c1", Some("a1"), 3)).unwrap();
+        db.append_message(child("a2", "c1", Some("u2"), 4)).unwrap();
+        db.append_message(child("a1b", "c1", Some("u1"), 5)).unwrap();
+        db.append_message(child("u3", "c1", Some("a1b"), 6)).unwrap();
+        db.set_active_leaf("c1", Some("a2")).unwrap();
+        assert_eq!(db.list_messages("c1").unwrap().len(), 6);
+
+        let mut gone = db.delete_subtree("c1", "a1").unwrap();
+        gone.sort();
+        assert_eq!(gone, vec!["a1", "a2", "u2"]);
+        let left: Vec<String> = db.list_messages("c1").unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(left, vec!["u1", "a1b", "u3"]);
+        // the active leaf was inside the deleted branch → cleared
+        assert_eq!(db.get_conversation("c1").unwrap().active_leaf_id, None);
+        // search no longer finds deleted text, still finds the kept branch
+        assert!(db.search_conversations("a2").unwrap().is_empty());
+        assert_eq!(db.search_conversations("u3").unwrap().len(), 1);
+        // wrong conversation: nothing happens
+        assert!(db.delete_subtree("other", "u1").unwrap().is_empty());
+        assert_eq!(db.list_messages("c1").unwrap().len(), 3);
     }
 
     #[test]

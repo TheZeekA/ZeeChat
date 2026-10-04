@@ -137,3 +137,20 @@ describe("think picker", () => {
     expect(btn).toHaveTextContent("Think: High");
   });
 });
+
+test("Start reply with: the text is sent as the reply prefill, then the field resets", async () => {
+  render(<Composer />);
+  fireEvent.click(screen.getByRole("button", { name: /start reply with/i }));
+  fireEvent.change(screen.getByRole("textbox", { name: /start reply with/i }), { target: { value: "Sure! Here" } });
+  const box = screen.getByRole("textbox", { name: /message/i });
+  fireEvent.change(box, { target: { value: "list three fruits" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  await waitFor(() => expect(useChat.getState().send).toHaveBeenCalledWith("list three fruits", [], { prefill: "Sure! Here" }));
+  expect(screen.queryByRole("textbox", { name: /start reply with/i })).toBeNull();
+});
+
+test("Start reply with is not offered for hosted OpenAI-compatible providers", () => {
+  useProviders.setState({ providers: [{ ...provider, kind: "openai", flavor: "generic", baseUrl: "https://api.openai.com/v1" }] });
+  render(<Composer />);
+  expect(screen.queryByRole("button", { name: /start reply with/i })).toBeNull();
+});

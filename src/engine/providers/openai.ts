@@ -66,6 +66,8 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
       }
     }
   }
+  // llama.cpp (and LM Studio) treat a final assistant message as a prefill to continue; hosted APIs don't.
+  if (req.prefill && (flavor === "llamacpp" || flavor === "lmstudio")) messages.push({ role: "assistant", content: req.prefill });
 
   const body: Record<string, unknown> = {
     model: req.model,

@@ -1,7 +1,9 @@
-// Conversation export: Markdown for reading, JSON for backup/re-import.
+// Conversation export: Markdown for reading (the visible branch), JSON for backup/re-import (every
+// branch: messages keep their parentId, the conversation its activeLeafId).
 
 import { save } from "@tauri-apps/plugin-dialog";
 import { db, fs } from "./ipc";
+import { activePath } from "./tree";
 import type { Conversation, Message, Part } from "./types";
 
 function partToMarkdown(p: Part): string {
@@ -40,9 +42,18 @@ export interface ExportBundle {
   conversations: Array<{ conversation: Conversation; messages: Message[] }>;
 }
 
+/** The stored conversation (current active leaf); the given copy when it can't be read. */
+async function fresh(conv: Conversation): Promise<Conversation> {
+  try {
+    return { ...conv, activeLeafId: (await db.getConversation(conv.id)).activeLeafId };
+  } catch {
+    return conv;
+  }
+}
+
 export async function buildJsonBundle(conversations: Conversation[]): Promise<ExportBundle> {
   const out: ExportBundle["conversations"] = [];
-  for (const c of conversations) out.push({ conversation: c, messages: await db.listMessages(c.id) });
+  for (const c of conversations) out.push({ conversation: await fresh(c), messages: await db.listMessages(c.id) });
   return { app: "ZeeChat", version: 1, exportedAt: new Date().toISOString(), conversations: out };
 }
 
@@ -60,8 +71,13 @@ export async function saveTextAs(suggested: string, contents: string, ext: "md" 
 }
 
 export async function exportConversation(conv: Conversation, format: "md" | "json"): Promise<string | null> {
-  const messages = await db.listMessages(conv.id);
-  const contents = format === "md" ? exportMarkdown(conv, messages) : JSON.stringify(await buildJsonBundle([conv]), null, 2);
+  let contents: string;
+  if (format === "md") {
+    const current = await fresh(conv);
+    contents = exportMarkdown(current, activePath(await db.listMessages(conv.id), current.activeLeafId));
+  } else {
+    contents = JSON.stringify(await buildJsonBundle([conv]), null, 2);
+  }
   return saveTextAs(`${safeName(conv.title)}.${format}`, contents, format);
 }
 

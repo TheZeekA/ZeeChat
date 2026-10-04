@@ -55,6 +55,8 @@ pub fn run() {
             db::append_message,
             db::update_message,
             db::delete_messages_from,
+            db::set_active_leaf,
+            db::delete_subtree,
             db::search_conversations,
             db::get_settings,
             db::set_settings,

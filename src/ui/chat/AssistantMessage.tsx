@@ -1,10 +1,12 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import { FastForward } from "lucide-react";
 import { BrandMark } from "../common/Brand";
+import type { BranchInfo } from "../../engine/tree";
 import type { Message } from "../../engine/types";
 import { useChat } from "../../stores/chat";
 import { useSettings } from "../../stores/settings";
 import { cn } from "../../lib/cn";
+import { BranchNav, DeleteBranchDialog } from "./BranchNav";
 import { ErrorBanner } from "./ErrorBanner";
 import { Markdown } from "./Markdown";
 import { MessageActions, PinnedBadge } from "./MessageActions";
@@ -18,9 +20,30 @@ export interface AssistantMessageProps {
   streaming: boolean;
   /** Offer the "Keep in context" action (not while a reply is streaming). */
   pinnable?: boolean;
+  /** Sibling versions (regenerations) of this reply. */
+  branch?: BranchInfo;
+  /** Some reply is streaming (disables the version navigator). */
+  busy?: boolean;
+  /** Last reply and the provider can continue it. */
+  canContinue?: boolean;
 }
 
-export const AssistantMessage = memo(function AssistantMessage({ message, streaming, pinnable = false }: AssistantMessageProps) {
+/** Replies that were cut off: Continue is offered prominently. */
+function cutOff(m: Message): boolean {
+  const reason = m.meta?.finishReason;
+  const hasText = m.parts.some((p) => p.type === "text" && p.text.trim());
+  return reason === "length" || reason === "aborted" || (!!m.meta?.error && hasText);
+}
+
+export const AssistantMessage = memo(function AssistantMessage({
+  message,
+  streaming,
+  pinnable = false,
+  branch,
+  busy = false,
+  canContinue = false,
+}: AssistantMessageProps) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const text = message.parts
     .filter((p) => p.type === "text")
     .map((p) => (p as { text: string }).text)
@@ -34,7 +57,16 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
   const last = message.parts[message.parts.length - 1];
   // Nothing streamed yet (the elapsed "Loading model…" state counts from the request start).
   const awaiting = message.parts.length === 0;
-  const canAnswerNow = streaming && last?.type === "reasoning" && !!live?.completionId && live.reasoningControl && !live.answerNowSent;
+  // llama.cpp ends the reasoning server-side; elsewhere (can continue) the reply is stopped and continued
+  // without thinking, which only works while it has no tool calls.
+  const canAnswerNow =
+    streaming &&
+    last?.type === "reasoning" &&
+    !!live &&
+    !live.answerNowSent &&
+    ((!!live.completionId && live.reasoningControl) || (!live.reasoningControl && !!live.canContinue && !message.parts.some((p) => p.type === "tool_call")));
+  const continueReply = () => void useChat.getState().continueMessage(message.id);
+  const prominentContinue = canContinue && cutOff(message);
 
   return (
     <div className="group flex gap-4 py-3 fade-in" data-role="assistant">
@@ -81,17 +113,33 @@ export const AssistantMessage = memo(function AssistantMessage({ message, stream
           </div>
         )}
         {message.meta?.error && <ErrorBanner message={message.meta.error} onRetry={regenerate} />}
+        {!streaming && prominentContinue && (
+          <button
+            type="button"
+            onClick={continueReply}
+            title="Continue writing this reply"
+            className="mb-1 mt-2 flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-xs text-secondary hover:bg-hover hover:text-primary"
+          >
+            <FastForward className="h-3.5 w-3.5" /> Continue
+          </button>
+        )}
         {!streaming && <MessageStats meta={message.meta} />}
         {!streaming && message.meta?.pinned && <PinnedBadge className="mt-1" />}
         {!streaming && (
-          <MessageActions
-            message={message}
-            text={text}
-            onRegenerate={regenerate}
-            onTogglePin={pinnable ? () => void useChat.getState().togglePin(message.id) : undefined}
-            className="mt-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
-          />
+          <div className="mt-1 flex items-center gap-1">
+            {branch && <BranchNav messageId={message.id} branch={branch} disabled={busy} />}
+            <MessageActions
+              message={message}
+              text={text}
+              onRegenerate={regenerate}
+              onTogglePin={pinnable ? () => void useChat.getState().togglePin(message.id) : undefined}
+              onContinue={canContinue && !prominentContinue ? continueReply : undefined}
+              onDeleteBranch={branch && !busy ? () => setConfirmDelete(true) : undefined}
+              className="opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+            />
+          </div>
         )}
+        {branch && <DeleteBranchDialog messageId={message.id} open={confirmDelete} onClose={() => setConfirmDelete(false)} />}
       </div>
     </div>
   );

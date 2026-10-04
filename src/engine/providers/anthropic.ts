@@ -61,6 +61,9 @@ export function buildAnthropicBody(req: ChatRequest): Record<string, unknown> {
     }
     push(m.role === "assistant" ? "assistant" : "user", blocks);
   }
+  // Native prefill: the reply continues a final assistant turn (which must not end in whitespace).
+  const prefill = req.prefill?.trimEnd();
+  if (prefill) push("assistant", [{ type: "text", text: prefill }]);
 
   const body: Record<string, unknown> = {
     model: req.model,

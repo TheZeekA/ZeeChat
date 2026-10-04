@@ -45,11 +45,16 @@ export const db = {
   updateConversation: (conversation: Conversation) => call<void>("update_conversation", { conversation }),
   deleteConversation: (id: string) => call<void>("delete_conversation", { id }),
   deleteAllConversations: () => call<void>("delete_all_conversations"),
+  /** Every message of the conversation (all branches), oldest first. */
   listMessages: (conversationId: string) => call<Message[]>("list_messages", { conversationId }),
   appendMessage: (message: Message) => call<void>("append_message", { message }),
   updateMessage: (message: Message) => call<void>("update_message", { message }),
   deleteMessagesFrom: (conversationId: string, messageId: string) =>
     call<void>("delete_messages_from", { conversationId, messageId }),
+  /** Sets the leaf of the visible branch (`null` clears it). */
+  setActiveLeaf: (conversationId: string, leafId: string | null) => call<void>("set_active_leaf", { conversationId, leafId }),
+  /** Deletes a message and all its descendants; returns the deleted ids. */
+  deleteSubtree: (conversationId: string, messageId: string) => call<string[]>("delete_subtree", { conversationId, messageId }),
   searchConversations: (q: string) => call<SearchHit[]>("search_conversations", { q }),
   getSettings: () => call<Record<string, unknown>>("get_settings"),
   setSettings: (settings: unknown) => call<void>("set_settings", { settings }),

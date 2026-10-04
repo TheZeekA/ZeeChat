@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
 import type { Message } from "../../engine/types";
+import { chatCapabilities, useChat } from "../../stores/chat";
+import { useConversations } from "../../stores/conversations";
+import { useProviders } from "../../stores/providers";
 import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 
@@ -41,6 +44,12 @@ export function MessageList({ messages, streaming }: MessageListProps) {
 
   const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
   const lastIdx = messages.length - 1;
+  const branches = useChat((s) => s.branches);
+  const activeId = useChat((s) => s.activeId);
+  const providers = useProviders((s) => s.providers);
+  const conversations = useConversations((s) => s.items);
+  // Recomputed when the chat or its provider changes.
+  const caps = useMemo(() => chatCapabilities(activeId), [activeId, providers, conversations]);
 
   return (
     <div className="relative h-full">
@@ -48,10 +57,32 @@ export function MessageList({ messages, streaming }: MessageListProps) {
         <div className="mx-auto w-full max-w-3xl px-4 pb-6 pt-2">
           {messages.map((m, i) => {
             if (m.role === "user") {
-              return <UserMessage key={m.id} message={m} editable={!streaming} isLast={i === lastUserIdx} pinnable={!streaming} />;
+              return (
+                <UserMessage
+                  key={m.id}
+                  message={m}
+                  editable={!streaming}
+                  isLast={i === lastUserIdx}
+                  local={caps.local}
+                  pinnable={!streaming}
+                  branch={branches[m.id]}
+                  busy={streaming}
+                />
+              );
             }
             if (m.role === "assistant") {
-              return <AssistantMessage key={m.id} message={m} streaming={streaming && i === lastIdx} pinnable={!streaming} />;
+              const last = i === lastIdx;
+              return (
+                <AssistantMessage
+                  key={m.id}
+                  message={m}
+                  streaming={streaming && last}
+                  pinnable={!streaming}
+                  branch={branches[m.id]}
+                  busy={streaming}
+                  canContinue={last && !streaming && caps.canContinue && !m.parts.some((p) => p.type === "tool_call")}
+                />
+              );
             }
             return null; // tool messages are rendered inside the assistant's tool cards
           })}
