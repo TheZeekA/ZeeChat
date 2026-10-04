@@ -1,7 +1,8 @@
 // OpenAI Chat Completions adapter. Also serves llama.cpp, LM Studio, OpenRouter, Groq,
 // Mistral, DeepSeek, xAI, Together and any other OpenAI-compatible endpoint.
 
-import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, StreamEvent } from "../types";
+import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, ProviderFlavor, StreamEvent } from "../types";
+import { REASONING_SERIES_RE } from "../params";
 import { createSseParser } from "../sse";
 import { createThinkSplitter } from "../think";
 import {
@@ -22,7 +23,11 @@ type OaiMessage =
   | { role: "assistant"; content: string | null; tool_calls?: Array<Record<string, unknown>> }
   | { role: "tool"; tool_call_id: string; content: string };
 
-export function buildOpenAIBody(req: ChatRequest): Record<string, unknown> {
+/**
+ * Builds a Chat Completions body. Standard fields go to every server; llama.cpp / LM Studio extras only
+ * when the provider's flavor says that server is behind the URL (hosted APIs reject unknown fields).
+ */
+export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "generic"): Record<string, unknown> {
   const messages: OaiMessage[] = [];
   if (req.system) messages.push({ role: "system", content: req.system });
 
@@ -73,12 +78,55 @@ export function buildOpenAIBody(req: ChatRequest): Record<string, unknown> {
       function: { name: t.name, description: t.description, parameters: t.parameters },
     }));
   }
-  // OpenAI reasoning-series models reject `max_tokens` and non-default `temperature`.
-  const reasoningSeries = /^(o[1-9](-|$)|gpt-5)/i.test(req.model);
-  if (req.temperature !== undefined && !reasoningSeries) body.temperature = req.temperature;
+  const set = (key: string, v: unknown) => {
+    if (v !== undefined) body[key] = v;
+  };
+  // OpenAI reasoning-series models reject `max_tokens` and non-default sampling params.
+  const reasoningSeries = flavor === "generic" && REASONING_SERIES_RE.test(req.model);
+  if (!reasoningSeries) {
+    set("temperature", req.temperature);
+    set("top_p", req.topP);
+    set("presence_penalty", req.presencePenalty);
+    set("frequency_penalty", req.frequencyPenalty);
+  }
   if (req.maxTokens !== undefined) {
     if (reasoningSeries) body.max_completion_tokens = req.maxTokens;
     else body.max_tokens = req.maxTokens;
+  }
+  set("seed", req.seed);
+  if (req.stop?.length) body.stop = req.stop;
+  if (req.responseFormat) {
+    body.response_format =
+      req.responseFormat.type === "json"
+        ? { type: "json_object" }
+        : { type: "json_schema", json_schema: { name: "response", schema: req.responseFormat.schema } };
+  }
+
+  if (flavor === "llamacpp" || flavor === "lmstudio") {
+    set("top_k", req.topK);
+    set("min_p", req.minP);
+    set("repeat_penalty", req.repeatPenalty);
+  }
+  if (flavor === "llamacpp") {
+    set("repeat_last_n", req.repeatLastN);
+    set("dry_multiplier", req.dryMultiplier);
+    set("dry_base", req.dryBase);
+    set("dry_allowed_length", req.dryAllowedLength);
+    set("xtc_probability", req.xtcProbability);
+    set("xtc_threshold", req.xtcThreshold);
+    set("top_n_sigma", req.topNSigma);
+    // Reuse the KV cache for the shared prompt prefix between turns.
+    body.cache_prompt = true;
+    if (req.reasoning !== undefined) {
+      const kwargs: Record<string, unknown> = { enable_thinking: req.reasoning !== false };
+      if (typeof req.reasoning === "string") {
+        kwargs.reasoning_effort = req.reasoning;
+        body.reasoning_effort = req.reasoning;
+      }
+      body.chat_template_kwargs = kwargs;
+    }
+  } else if (reasoningSeries && typeof req.reasoning === "string") {
+    body.reasoning_effort = req.reasoning;
   }
   return body;
 }
@@ -168,6 +216,108 @@ function headersFor(cfg: ProviderConfig, apiKey?: string): Record<string, string
   return h;
 }
 
+/** Server root for native (non-/v1) endpoints: base URL without a trailing `/v1`. */
+export const serverRoot = (baseUrl: string) => baseUrl.replace(/\/+$/, "").replace(/\/v1$/i, "");
+
+/** GET that never throws: undefined on any failure (404 on servers without the endpoint, etc.). */
+async function probe<T>(cfg: ProviderConfig, apiKey: string | undefined, path: string): Promise<T | undefined> {
+  try {
+    return await fetchJson<T>({ url: joinUrl(serverRoot(cfg.baseUrl), path), method: "GET", headers: headersFor(cfg, apiKey), timeoutMs: 5000 });
+  } catch {
+    return undefined;
+  }
+}
+
+interface LlamaProps {
+  n_ctx?: number;
+  default_generation_settings?: { n_ctx?: number };
+  modalities?: { vision?: boolean };
+}
+
+interface LmsEntry {
+  id?: string;
+  key?: string;
+  type?: string;
+  max_context_length?: number;
+  capabilities?: { vision?: boolean };
+  size_bytes?: number;
+}
+
+interface LmsModel {
+  id: string;
+  type: string;
+  contextLength?: number;
+  vision?: boolean;
+  sizeBytes?: number;
+}
+
+/**
+ * LM Studio's native model listing: `/api/v1/models` (`{models:[{key, type, max_context_length,
+ * capabilities}]}`) on current versions, `/api/v0/models` (`{data:[{id, type: llm|vlm|embeddings}]}`)
+ * on older ones. Undefined when neither answers with typed entries (i.e. not LM Studio).
+ */
+async function lmStudioModels(cfg: ProviderConfig, apiKey: string | undefined): Promise<LmsModel[] | undefined> {
+  for (const path of ["/api/v1/models", "/api/v0/models"]) {
+    const j = await probe<{ models?: LmsEntry[]; data?: LmsEntry[] }>(cfg, apiKey, path);
+    const list = Array.isArray(j?.models) ? j.models : Array.isArray(j?.data) ? j.data : undefined;
+    if (!list) continue;
+    const out: LmsModel[] = [];
+    for (const e of list) {
+      const id = e?.key ?? e?.id;
+      if (typeof id !== "string" || typeof e.type !== "string" || typeof e.max_context_length !== "number") continue;
+      const m: LmsModel = { id, type: e.type, contextLength: e.max_context_length };
+      if (typeof e.capabilities?.vision === "boolean") m.vision = e.capabilities.vision;
+      else if (e.type === "vlm") m.vision = true;
+      if (typeof e.size_bytes === "number") m.sizeBytes = e.size_bytes;
+      out.push(m);
+    }
+    if (out.length || list.length === 0) return out;
+  }
+  return undefined;
+}
+
+const isLlamaProps = (p: LlamaProps | undefined) =>
+  !!p && typeof p === "object" && (!!p.default_generation_settings || typeof p.n_ctx === "number");
+
+/** llama.cpp answers /props; LM Studio answers its native model listing; anything else is generic. */
+export async function detectFlavor(cfg: ProviderConfig, apiKey?: string): Promise<ProviderFlavor> {
+  if (isLlamaProps(await probe<LlamaProps>(cfg, apiKey, "/props"))) return "llamacpp";
+  if (await lmStudioModels(cfg, apiKey)) return "lmstudio";
+  return "generic";
+}
+
+/** Adds what the local server knows (context length, vision, size) to the plain /models listing. */
+async function enrichModels(cfg: ProviderConfig, apiKey: string | undefined, models: ModelInfo[]): Promise<ModelInfo[]> {
+  if (cfg.flavor === "llamacpp") {
+    const props = await probe<LlamaProps>(cfg, apiKey, "/props");
+    if (!isLlamaProps(props)) return models;
+    const ctx = props!.default_generation_settings?.n_ctx ?? props!.n_ctx;
+    const vision = props!.modalities?.vision;
+    return models.map((m) => ({
+      ...m,
+      ...(typeof ctx === "number" && ctx > 0 ? { contextLength: ctx } : {}),
+      ...(typeof vision === "boolean" ? { vision } : {}),
+    }));
+  }
+  if (cfg.flavor === "lmstudio") {
+    const lms = await lmStudioModels(cfg, apiKey);
+    if (!lms) return models;
+    const byId = new Map(lms.map((m) => [m.id, m]));
+    return models
+      .filter((m) => !/^embedding/.test(byId.get(m.id)?.type ?? ""))
+      .map((m) => {
+        const info = byId.get(m.id);
+        if (!info) return m;
+        const out: ModelInfo = { ...m };
+        if (info.contextLength) out.contextLength = info.contextLength;
+        if (info.vision !== undefined) out.vision = info.vision;
+        if (info.sizeBytes) out.sizeBytes = info.sizeBytes;
+        return out;
+      });
+  }
+  return models;
+}
+
 export const openaiAdapter: ProviderAdapter = {
   kind: "openai",
 
@@ -183,8 +333,10 @@ export const openaiAdapter: ProviderAdapter = {
       .filter((id) => typeof id === "string" && isChatModelId(id))
       .sort()
       .map((id) => ({ id, ...guessCapabilities(id) }));
-    return models;
+    return enrichModels(cfg, apiKey, models);
   },
+
+  detectFlavor,
 
   async *chat(cfg, apiKey, req, signal) {
     const ctx = { name: cfg.name, baseUrl: cfg.baseUrl };
@@ -193,7 +345,7 @@ export const openaiAdapter: ProviderAdapter = {
         { url: joinUrl(cfg.baseUrl, "/chat/completions"), method: "POST", headers: headersFor(cfg, apiKey), body: JSON.stringify(body), signal },
         ctx,
       );
-    const body = buildOpenAIBody(req);
+    const body = buildOpenAIBody(req, cfg.flavor);
     let opened = await send(body);
     // Some OpenAI-compatible servers reject `stream_options`; retry once without it.
     if (!opened.ok && opened.event.type === "error" && opened.event.status === 400 && /stream_options/i.test(opened.body ?? "")) {

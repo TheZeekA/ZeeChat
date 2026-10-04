@@ -39,11 +39,32 @@ export function buildOllamaBody(req: ChatRequest): Record<string, unknown> {
     }));
   }
   const options: Record<string, unknown> = {};
-  if (req.temperature !== undefined) options.temperature = req.temperature;
-  if (req.maxTokens !== undefined) options.num_predict = req.maxTokens;
+  const opt = (key: string, v: unknown) => {
+    if (v !== undefined) options[key] = v;
+  };
+  opt("num_ctx", req.numCtx);
+  opt("temperature", req.temperature);
+  opt("top_p", req.topP);
+  opt("top_k", req.topK);
+  opt("min_p", req.minP);
+  opt("repeat_penalty", req.repeatPenalty);
+  opt("repeat_last_n", req.repeatLastN);
+  opt("presence_penalty", req.presencePenalty);
+  opt("frequency_penalty", req.frequencyPenalty);
+  opt("seed", req.seed);
+  if (req.stop?.length) options.stop = req.stop;
+  opt("num_predict", req.maxTokens);
   if (Object.keys(options).length) body.options = options;
   if (req.reasoning !== undefined) body.think = req.reasoning;
+  if (req.keepAlive !== undefined && req.keepAlive.trim() !== "") body.keep_alive = keepAliveValue(req.keepAlive);
+  if (req.responseFormat) body.format = req.responseFormat.type === "json" ? "json" : req.responseFormat.schema;
   return body;
+}
+
+/** Ollama parses string keep_alive as a Go duration ("5m"); bare numbers must be sent as seconds. */
+export function keepAliveValue(v: string): string | number {
+  const t = v.trim();
+  return /^-?\d+$/.test(t) ? Number(t) : t;
 }
 
 interface OllamaChunk {
@@ -130,6 +151,8 @@ function headersFor(cfg: ProviderConfig, apiKey?: string): Record<string, string
 interface ShowResponse {
   capabilities?: string[];
   model_info?: Record<string, unknown>;
+  /** Newer Ollama: effort levels for models whose think accepts strings (gpt-oss). */
+  thinking?: { values?: unknown[]; default?: unknown };
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
@@ -149,14 +172,17 @@ export const ollamaAdapter: ProviderAdapter = {
   kind: "ollama",
 
   async listModels(cfg, apiKey) {
-    const tags = await fetchJson<{ models?: Array<{ name: string }> }>({
+    const tags = await fetchJson<{ models?: Array<{ name: string; size?: number }> }>({
       url: joinUrl(cfg.baseUrl, "/api/tags"),
       method: "GET",
       headers: headersFor(cfg, apiKey),
       timeoutMs: 15000,
     });
-    const names = (tags.models ?? []).map((m) => m.name).sort();
+    const sizes = new Map((tags.models ?? []).map((m) => [m.name, m.size]));
+    const names = [...sizes.keys()].sort();
     return mapLimit(names, 4, async (id): Promise<ModelInfo> => {
+      const size = sizes.get(id);
+      const withSize = (m: ModelInfo): ModelInfo => (typeof size === "number" && size > 0 ? { ...m, sizeBytes: size } : m);
       try {
         const show = await fetchJson<ShowResponse>({
           url: joinUrl(cfg.baseUrl, "/api/show"),
@@ -176,9 +202,14 @@ export const ollamaAdapter: ProviderAdapter = {
           reasoning: caps.includes("thinking"),
         };
         if (typeof ctx === "number") model.contextLength = ctx;
-        return model;
+        const levels = (show.thinking?.values ?? []).filter((v): v is string => typeof v === "string" && v !== "");
+        if (levels.length) {
+          model.thinkLevels = levels;
+          model.reasoning = true;
+        }
+        return withSize(model);
       } catch {
-        return { id };
+        return withSize({ id });
       }
     });
   },

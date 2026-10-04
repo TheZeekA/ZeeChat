@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import { nanoid } from "nanoid";
-import { ExternalLink, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { ExternalLink, Loader2, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { PRESETS, type ProviderPreset } from "../../engine/providers";
-import type { ModelInfo, ProviderConfig, ProviderKind } from "../../engine/types";
+import type { GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind } from "../../engine/types";
 import { useProviders } from "../../stores/providers";
 import { Button } from "../common/Button";
+import { ModelSettingsDialog } from "../params/ModelSettingsDialog";
 import { Input, Select, inputClass } from "./Field";
 import { cn } from "../../lib/cn";
 
@@ -15,6 +16,13 @@ export interface ProviderFormProps {
 }
 
 const KIND_LABEL: Record<ProviderKind, string> = { openai: "OpenAI-compatible", ollama: "Ollama", anthropic: "Anthropic", gemini: "Gemini" };
+
+const FLAVOR_OPTIONS: Array<{ value: ProviderFlavor | ""; label: string }> = [
+  { value: "", label: "Detect automatically" },
+  { value: "llamacpp", label: "llama.cpp (llama-server)" },
+  { value: "lmstudio", label: "LM Studio" },
+  { value: "generic", label: "Other (standard API only)" },
+];
 
 function presetFor(p: ProviderConfig | undefined): ProviderPreset {
   if (!p) return PRESETS.find((x) => x.id === "ollama")!;
@@ -33,6 +41,8 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
   const [clearKey, setClearKey] = useState(false);
   const [headers, setHeaders] = useState(existing?.headers && Object.keys(existing.headers).length ? JSON.stringify(existing.headers, null, 2) : "");
   const [models, setModels] = useState<ModelInfo[]>(existing?.models ?? []);
+  const [flavor, setFlavor] = useState<ProviderFlavor | undefined>(existing ? existing.flavor : presetFor(undefined).flavor);
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [newModel, setNewModel] = useState("");
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState<"test" | "refresh" | "save" | null>(null);
@@ -47,6 +57,7 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
     setBaseUrl(p.baseUrl);
     setName(p.name);
     setHeaders(p.headers ? JSON.stringify(p.headers, null, 2) : "");
+    setFlavor(p.flavor);
     setStatus(null);
   };
 
@@ -59,7 +70,7 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
     return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
   };
 
-  const draft = (): ProviderConfig => ({
+  const draft = (withHeaders = true): ProviderConfig => ({
     id,
     kind,
     name: name.trim() || preset.name,
@@ -67,7 +78,8 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
     hasApiKey: hasStoredKey || !!apiKey.trim(),
     enabled: existing?.enabled ?? true,
     models,
-    headers: parseHeaders(),
+    headers: withHeaders ? parseHeaders() : undefined,
+    ...(kind === "openai" && flavor ? { flavor } : {}),
   });
 
   const run = async (what: "test" | "refresh" | "save") => {
@@ -75,7 +87,9 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
     setError(null);
     try {
       if (what === "test") {
-        setStatus(await store.testConnection(draft(), apiKey.trim() || undefined));
+        const res = await store.testConnection(draft(), apiKey.trim() || undefined);
+        if (res.flavor) setFlavor(res.flavor);
+        setStatus(res);
       } else if (what === "refresh") {
         // Save first so refreshModels can read the key from the store.
         await store.save(draft(), apiKey.trim() ? apiKey.trim() : clearKey ? null : undefined);
@@ -83,6 +97,7 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
         setClearKey(false);
         const fresh = await store.refreshModels(id);
         setModels(fresh);
+        setFlavor(useProviders.getState().find(id)?.flavor);
         setStatus({ ok: true, message: `Found ${fresh.length} model${fresh.length === 1 ? "" : "s"}.` });
       } else {
         await store.save(draft(), apiKey.trim() ? apiKey.trim() : clearKey ? null : undefined);
@@ -99,6 +114,13 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
 
   const setFlag = (mid: string, key: "vision" | "tools", value: boolean) =>
     setModels((ms) => ms.map((m) => (m.id === mid ? { ...m, [key]: value } : m)));
+
+  const saveModelParams = async (mid: string, params: GenParams | undefined) => {
+    setModels((ms) => ms.map((m) => (m.id === mid ? withParams(m, params) : m)));
+    // Saved providers take effect right away; a new one gets it with the form's Save.
+    if (useProviders.getState().find(id)?.models.some((m) => m.id === mid)) await store.setModelParams(id, mid, params);
+  };
+  const settingsModel = settingsFor ? models.find((m) => m.id === settingsFor) : undefined;
 
   const addModel = () => {
     const mid = newModel.trim();
@@ -142,8 +164,30 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
         </div>
         <div className="flex flex-col gap-1 text-sm">
           <label htmlFor="pf-url" className="font-medium">Base URL</label>
-          <Input id="pf-url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://…" spellCheck={false} />
+          <Input
+            id="pf-url"
+            value={baseUrl}
+            onChange={(e) => {
+              setBaseUrl(e.target.value);
+              setFlavor(undefined); // possibly a different server: detect again
+            }}
+            placeholder="https://…"
+            spellCheck={false}
+          />
         </div>
+        {kind === "openai" && (
+          <div className="col-span-2 flex flex-col gap-1 text-sm">
+            <label htmlFor="pf-flavor" className="font-medium">Server type</label>
+            <Select id="pf-flavor" value={flavor ?? ""} onChange={(e) => setFlavor((e.target.value || undefined) as ProviderFlavor | undefined)}>
+              {FLAVOR_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+            <span className="text-xs text-tertiary">Extra sampler settings (top-k, min-p, DRY…) are only sent to llama.cpp and LM Studio.</span>
+          </div>
+        )}
         {needsKey && (
           <div className="col-span-2 flex flex-col gap-1 text-sm">
             <span className="flex items-center justify-between font-medium">
@@ -204,6 +248,7 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
                 <th className="px-3 py-2 text-left font-semibold">Models ({models.length})</th>
                 <th className="w-16 py-2 text-center font-semibold" title="Model accepts image input">Vision</th>
                 <th className="w-16 py-2 text-center font-semibold" title="Model supports tool / function calling">Tools</th>
+                <th className="w-10 py-2" aria-label="Settings" />
                 <th className="w-10 py-2" aria-label="Remove" />
               </tr>
             </thead>
@@ -220,6 +265,17 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
                     </td>
                     <td className="text-center">
                       <input type="checkbox" aria-label="tools" title="Supports tool / function calling" checked={m.tools !== false} onChange={(e) => setFlag(m.id, "tools", e.target.checked)} />
+                    </td>
+                    <td className="text-center">
+                      <button
+                        type="button"
+                        aria-label={`Settings for ${m.id}`}
+                        title={m.params ? "Model settings (customised)" : "Model settings"}
+                        className={m.params ? "text-primary" : "text-tertiary hover:text-primary"}
+                        onClick={() => setSettingsFor(m.id)}
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                      </button>
                     </td>
                     <td className="text-center">
                       <button type="button" aria-label={`Remove ${m.id}`} className="text-tertiary hover:text-danger" onClick={() => setModels((ms) => ms.filter((x) => x.id !== m.id))}>
@@ -257,6 +313,16 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
 
       {error && <p className="text-xs text-danger">{error}</p>}
 
+      {settingsModel && (
+        <ModelSettingsDialog
+          open
+          onClose={() => setSettingsFor(null)}
+          provider={draft(false)}
+          model={settingsModel}
+          onSave={(params) => saveModelParams(settingsModel.id, params)}
+        />
+      )}
+
       <div className="flex justify-end gap-2">
         <Button variant="secondary" onClick={onDone}>
           Cancel
@@ -267,4 +333,9 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
       </div>
     </form>
   );
+}
+
+function withParams(m: ModelInfo, params: GenParams | undefined): ModelInfo {
+  const { params: _old, ...rest } = m;
+  return params ? { ...rest, params } : rest;
 }

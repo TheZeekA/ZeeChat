@@ -1,4 +1,5 @@
-import { buildOpenAIBody, parseOpenAIStream, openaiAdapter } from "./openai";
+import { buildOpenAIBody, detectFlavor, parseOpenAIStream, openaiAdapter, serverRoot } from "./openai";
+import { __transport, type HttpEvent } from "../http";
 import type { ChatRequest, ProviderConfig } from "../types";
 import { bodyOf, chunkedBody, collect, fakeHttp, fixture } from "../../test/helpers";
 
@@ -231,4 +232,180 @@ test("401 and connection errors are prefixed with the provider name", async () =
   fakeHttpFailure("error sending request: tcp connect error: connection refused (os error 10061)");
   evs = await collect(openaiAdapter.chat(cfg, "k", mixedReq, new AbortController().signal));
   expect(evs[0]).toMatchObject({ type: "error", message: expect.stringMatching(/^Can't reach OpenAI at https:\/\/api\.openai\.com\/v1/) });
+});
+
+const plain: ChatRequest = {
+  model: "qwen3-8b",
+  stream: true,
+  messages: [{ id: "u", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] }],
+};
+const everything: ChatRequest = {
+  ...plain,
+  temperature: 0.6,
+  topP: 0.95,
+  topK: 20,
+  minP: 0.05,
+  repeatPenalty: 1.1,
+  repeatLastN: 64,
+  presencePenalty: 0.4,
+  frequencyPenalty: 0.3,
+  seed: 7,
+  stop: ["<|end|>"],
+  maxTokens: 256,
+  numCtx: 32768,
+  keepAlive: "5m",
+  reasoning: false,
+  dryMultiplier: 0.8,
+  dryBase: 1.75,
+  dryAllowedLength: 2,
+  xtcProbability: 0.5,
+  xtcThreshold: 0.1,
+  topNSigma: 1,
+};
+const STANDARD_KEYS = ["model", "stream", "stream_options", "messages", "temperature", "top_p", "presence_penalty", "frequency_penalty", "seed", "stop", "max_tokens"];
+
+test("generic (hosted) servers get standard fields only", () => {
+  const body = buildOpenAIBody(everything, "generic");
+  expect(Object.keys(body).sort()).toEqual([...STANDARD_KEYS].sort());
+  expect(body).toMatchObject({ temperature: 0.6, top_p: 0.95, presence_penalty: 0.4, frequency_penalty: 0.3, seed: 7, stop: ["<|end|>"], max_tokens: 256 });
+  // undefined flavor (not detected yet) is treated as generic
+  expect(buildOpenAIBody(everything)).toEqual(body);
+});
+
+test("LM Studio gets the samplers it accepts, nothing llama.cpp-only", () => {
+  const body = buildOpenAIBody(everything, "lmstudio");
+  expect(Object.keys(body).sort()).toEqual([...STANDARD_KEYS, "top_k", "min_p", "repeat_penalty"].sort());
+  expect(body).toMatchObject({ top_k: 20, min_p: 0.05, repeat_penalty: 1.1 });
+});
+
+test("llama.cpp gets the full sampler set, cache_prompt and thinking kwargs", () => {
+  const body = buildOpenAIBody(everything, "llamacpp");
+  expect(body).toMatchObject({
+    top_k: 20,
+    min_p: 0.05,
+    repeat_penalty: 1.1,
+    repeat_last_n: 64,
+    dry_multiplier: 0.8,
+    dry_base: 1.75,
+    dry_allowed_length: 2,
+    xtc_probability: 0.5,
+    xtc_threshold: 0.1,
+    top_n_sigma: 1,
+    cache_prompt: true,
+    chat_template_kwargs: { enable_thinking: false },
+  });
+  expect(body.reasoning_effort).toBeUndefined();
+  expect(body.num_ctx).toBeUndefined();
+  expect(body.keep_alive).toBeUndefined();
+  const effort = buildOpenAIBody({ ...plain, reasoning: "high" }, "llamacpp");
+  expect(effort.reasoning_effort).toBe("high");
+  expect(effort.chat_template_kwargs).toEqual({ enable_thinking: true, reasoning_effort: "high" });
+  expect(buildOpenAIBody(plain, "llamacpp").chat_template_kwargs).toBeUndefined();
+});
+
+test("thinking is only mentioned to hosted APIs as reasoning_effort for reasoning-series models", () => {
+  expect(buildOpenAIBody({ ...plain, reasoning: true }, "generic").chat_template_kwargs).toBeUndefined();
+  expect(buildOpenAIBody({ ...plain, model: "gpt-4o", reasoning: "high" }, "generic").reasoning_effort).toBeUndefined();
+  const o3 = buildOpenAIBody({ ...plain, model: "o3-mini", reasoning: "low", topP: 0.9 }, "generic");
+  expect(o3.reasoning_effort).toBe("low");
+  expect(o3.top_p).toBeUndefined();
+});
+
+test("response_format: json object and json schema", () => {
+  expect(buildOpenAIBody({ ...plain, responseFormat: { type: "json" } }).response_format).toEqual({ type: "json_object" });
+  const schema = { type: "object", properties: { n: { type: "number" } } };
+  expect(buildOpenAIBody({ ...plain, responseFormat: { type: "json_schema", schema } }, "llamacpp").response_format).toEqual({
+    type: "json_schema",
+    json_schema: { name: "response", schema },
+  });
+});
+
+function routeHttp(routes: Record<string, { status: number; body: string }>) {
+  const urls: string[] = [];
+  __transport.createChannel = () => ({ onmessage: () => {} });
+  __transport.invoke = async (cmd, args) => {
+    if (cmd !== "stream_request") return undefined;
+    const url = (args.req as { url: string }).url;
+    urls.push(url);
+    const r = routes[url] ?? { status: 404, body: "Not Found" };
+    const ch = args.onEvent as { onmessage: (e: HttpEvent) => void };
+    await Promise.resolve();
+    ch.onmessage({ type: "status", code: r.status, headers: {} });
+    ch.onmessage({ type: "chunk", data: [...new TextEncoder().encode(r.body)] });
+    ch.onmessage({ type: "done" });
+    return undefined;
+  };
+  return urls;
+}
+
+const local = (baseUrl: string, flavor?: ProviderConfig["flavor"]): ProviderConfig => ({ ...cfg, baseUrl, hasApiKey: false, headers: undefined, flavor });
+
+test("serverRoot strips a trailing /v1", () => {
+  expect(serverRoot("http://localhost:8080/v1")).toBe("http://localhost:8080");
+  expect(serverRoot("http://localhost:8080/v1/")).toBe("http://localhost:8080");
+  expect(serverRoot("http://host/api")).toBe("http://host/api");
+});
+
+test("detects llama.cpp from /props", async () => {
+  const urls = routeHttp({ "http://localhost:8080/props": { status: 200, body: '{"default_generation_settings":{"n_ctx":16384},"modalities":{"vision":true}}' } });
+  expect(await detectFlavor(local("http://localhost:8080/v1"))).toBe("llamacpp");
+  expect(urls).toEqual(["http://localhost:8080/props"]);
+});
+
+test("detects LM Studio from its native model listing (v1, then v0)", async () => {
+  routeHttp({
+    "http://localhost:1234/api/v1/models": { status: 200, body: '{"models":[{"key":"qwen3-8b","type":"llm","max_context_length":32768}]}' },
+  });
+  expect(await detectFlavor(local("http://localhost:1234/v1"))).toBe("lmstudio");
+  routeHttp({
+    "http://localhost:1234/api/v0/models": { status: 200, body: '{"data":[{"id":"qwen3-8b","type":"llm","max_context_length":32768,"state":"loaded"}]}' },
+  });
+  expect(await detectFlavor(local("http://localhost:1234/v1"))).toBe("lmstudio");
+});
+
+test("anything else (404s, unrelated JSON, transport errors) is generic", async () => {
+  routeHttp({ "http://localhost:8000/api/v0/models": { status: 200, body: '{"data":[{"id":"x"}]}' } });
+  expect(await detectFlavor(local("http://localhost:8000/v1"))).toBe("generic");
+  const { fakeHttpFailure } = await import("../../test/helpers");
+  fakeHttpFailure("tcp connect error (os error 10061)");
+  expect(await detectFlavor(local("http://localhost:8000/v1"))).toBe("generic");
+});
+
+test("llama.cpp listModels takes context length and vision from /props", async () => {
+  routeHttp({
+    "http://localhost:8080/v1/models": { status: 200, body: '{"data":[{"id":"gemma-3-12b-it"}]}' },
+    "http://localhost:8080/props": { status: 200, body: '{"n_ctx":8192,"modalities":{"vision":true}}' },
+  });
+  expect(await openaiAdapter.listModels(local("http://localhost:8080/v1", "llamacpp"))).toEqual([
+    { id: "gemma-3-12b-it", vision: true, tools: true, contextLength: 8192 },
+  ]);
+});
+
+test("llama.cpp listModels survives a missing /props", async () => {
+  routeHttp({ "http://localhost:8080/v1/models": { status: 200, body: '{"data":[{"id":"some-model"}]}' } });
+  expect(await openaiAdapter.listModels(local("http://localhost:8080/v1", "llamacpp"))).toEqual([{ id: "some-model", vision: false, tools: true }]);
+});
+
+test("LM Studio listModels adds context length, vision, size and hides embedding models", async () => {
+  routeHttp({
+    "http://localhost:1234/v1/models": { status: 200, body: '{"data":[{"id":"qwen2.5-vl-7b"},{"id":"nomic-text-v1.5"},{"id":"qwen3-8b"}]}' },
+    "http://localhost:1234/api/v1/models": {
+      status: 200,
+      body:
+        '{"models":[{"key":"qwen2.5-vl-7b","type":"llm","max_context_length":128000,"capabilities":{"vision":true},"size_bytes":5000},' +
+        '{"key":"nomic-text-v1.5","type":"embedding","max_context_length":2048},{"key":"qwen3-8b","type":"llm","max_context_length":32768,"capabilities":{"vision":false}}]}',
+    },
+  });
+  expect(await openaiAdapter.listModels(local("http://localhost:1234/v1", "lmstudio"))).toEqual([
+    { id: "qwen2.5-vl-7b", vision: true, tools: true, contextLength: 128000, sizeBytes: 5000 },
+    { id: "qwen3-8b", vision: false, tools: true, contextLength: 32768 },
+  ]);
+});
+
+test("chat sends flavor-gated params to the configured server", async () => {
+  const calls = fakeHttp(200, fixture("openai-stream.txt"));
+  await collect(openaiAdapter.chat(local("http://localhost:8080/v1", "llamacpp"), undefined, { ...plain, topK: 40 }, new AbortController().signal));
+  const body = JSON.parse((calls.find((c) => c.cmd === "stream_request")!.args.req as { body: string }).body);
+  expect(body.top_k).toBe(40);
+  expect(body.cache_prompt).toBe(true);
 });

@@ -53,3 +53,13 @@ test("temperature slider and stream reasoning toggle persist", async () => {
   fireEvent.click(screen.getByRole("switch", { name: /show reasoning/i }));
   await waitFor(() => expect(useSettings.getState().settings.generation.streamReasoning).toBe(false));
 });
+
+test("default context length and recommended presets are editable", async () => {
+  render(<GeneralTab />);
+  const ctx = screen.getByLabelText(/default context length/i);
+  expect(ctx).toHaveValue("8192");
+  fireEvent.change(ctx, { target: { value: "32768" } });
+  await waitFor(() => expect(useSettings.getState().settings.generation.defaultNumCtx).toBe(32768));
+  fireEvent.click(screen.getByRole("switch", { name: /apply recommended presets/i }));
+  await waitFor(() => expect(useSettings.getState().settings.generation.usePresets).toBe(false));
+});

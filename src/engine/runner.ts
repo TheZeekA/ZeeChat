@@ -2,6 +2,8 @@
 // feed results back, repeat (bounded), and keep the store informed on every update.
 
 import { nanoid } from "nanoid";
+import { requestParams } from "./params";
+import { findPreset } from "./presets";
 import { buildSystemPrompt } from "./prompt";
 import { createToolCallAccumulator } from "./toolArgs";
 import { executeTool, type Tool } from "./tools/registry";
@@ -56,6 +58,16 @@ function stripUnsupported(messages: Message[], vision: boolean, notices: string[
   return out;
 }
 
+/** For models whose card says "no system prompt" (DeepSeek R1): prepend it to the first user turn. */
+export function foldSystemIntoFirstUser(system: string, messages: Message[]): Message[] {
+  const idx = messages.findIndex((m) => m.role === "user");
+  if (idx === -1) return messages;
+  const m = messages[idx];
+  const out = messages.slice();
+  out[idx] = { ...m, parts: [{ type: "text", text: system }, ...m.parts] };
+  return out;
+}
+
 export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const now = deps.now ?? Date.now;
   const newId = deps.newId ?? nanoid;
@@ -67,7 +79,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const tools = supportsTools ? deps.tools : [];
   const notices: string[] = [];
 
-  const history: Message[] = stripUnsupported([...deps.messages], supportsVision, notices);
+  let history: Message[] = stripUnsupported([...deps.messages], supportsVision, notices);
 
   const assistant: Message = {
     id: newId(),
@@ -112,22 +124,19 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     return assistant;
   };
 
-  const system = buildSystemPrompt(deps.settings, deps.conv, tools.length > 0);
-  const gen = deps.settings.generation;
+  let system = buildSystemPrompt(deps.settings, deps.conv, tools.length > 0);
+  const params = requestParams(deps.cfg, deps.conv.modelId, deps.settings, deps.conv);
+  if (system && deps.settings.generation.usePresets && findPreset(deps.conv.modelId)?.foldSystemPrompt) {
+    history = foldSystemIntoFirstUser(system, history);
+    system = undefined;
+  }
 
   for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
-    const req: ChatRequest = {
-      model: deps.conv.modelId,
-      stream: true,
-      messages: history,
-      // Only mention thinking for models known to support it (Ollama 400s otherwise). For those, an explicit
-      // false matters: thinking models (qwen3, deepseek-r1…) think by default when the flag is omitted.
-      reasoning: modelInfo?.reasoning === true ? gen.streamReasoning : undefined,
-    };
+    // `reasoning` is only set for models that may think (see effectiveThink): Ollama 400s otherwise, and an
+    // explicit false matters because thinking models (qwen3, deepseek-r1…) think when the flag is omitted.
+    const req: ChatRequest = { ...params, model: deps.conv.modelId, stream: true, messages: history };
     if (system) req.system = system;
     if (tools.length) req.tools = tools.map((t) => t.definition);
-    if (gen.temperature !== undefined) req.temperature = gen.temperature;
-    if (gen.maxTokens !== undefined) req.maxTokens = gen.maxTokens;
 
     const acc = createToolCallAccumulator();
     let sawToolCall = false;

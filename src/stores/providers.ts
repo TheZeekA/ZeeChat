@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { db, secrets, toAppError } from "../engine/ipc";
-import { getAdapter } from "../engine/providers";
-import type { ModelInfo, ProviderConfig, ProviderKind } from "../engine/types";
+import { cleanParams } from "../engine/params";
+import { getAdapter, presetFlavor } from "../engine/providers";
+import type { GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind } from "../engine/types";
 
 export const secretKeyFor = (providerId: string) => `provider:${providerId}`;
 
@@ -20,18 +21,44 @@ interface ProvidersState {
   save(p: ProviderConfig, apiKey?: string | null): Promise<void>;
   remove(id: string): Promise<void>;
   refreshModels(id: string): Promise<ModelInfo[]>;
-  testConnection(p: ProviderConfig, apiKey?: string): Promise<{ ok: boolean; message: string }>;
+  /** Lists models; also reports a newly detected server flavor for OpenAI-compatible providers. */
+  testConnection(p: ProviderConfig, apiKey?: string): Promise<{ ok: boolean; message: string; flavor?: ProviderFlavor }>;
+  /** Stores per-model generation overrides (undefined/empty clears them). */
+  setModelParams(providerId: string, modelId: string, params: GenParams | undefined): Promise<void>;
   modelOptions(): ModelOption[];
   find(id: string): ProviderConfig | undefined;
 }
 
-/** Fresh listing merged with user overrides (vision/tools/label) kept from the stored list. */
+/** Fields the user edits; everything else (context length, think levels, size…) comes from the server. */
+const USER_MODEL_KEYS = ["label", "vision", "tools", "params"] as const;
+
+/** Fresh listing merged with user overrides (vision/tools/label/params) kept from the stored list. */
 export function mergeModelLists(stored: ModelInfo[], fresh: ModelInfo[]): ModelInfo[] {
   const overrides = new Map(stored.map((m) => [m.id, m]));
   return fresh.map((m) => {
     const o = overrides.get(m.id);
-    return o ? { ...m, ...o } : m;
+    if (!o) return m;
+    const out: Record<string, unknown> = { ...m };
+    for (const k of USER_MODEL_KEYS) {
+      if (o[k] !== undefined) out[k] = o[k];
+    }
+    return out as unknown as ModelInfo;
   });
+}
+
+/**
+ * Lists models, identifying the server behind an OpenAI-compatible URL the first time round (hosted
+ * preset URLs are known to be generic and never probed). Returns the config with its flavor filled in.
+ */
+async function listWithFlavor(p: ProviderConfig, apiKey: string | undefined): Promise<{ cfg: ProviderConfig; models: ModelInfo[] }> {
+  const adapter = getAdapter(p.kind);
+  let models = await adapter.listModels(p, apiKey);
+  if (p.kind !== "openai" || p.flavor || !adapter.detectFlavor) return { cfg: p, models };
+  const flavor = presetFlavor(p) === "generic" ? "generic" : await adapter.detectFlavor(p, apiKey);
+  const cfg = { ...p, flavor };
+  // Local servers know more than /models says (context length, vision): list again with the flavor set.
+  if (flavor !== "generic") models = await adapter.listModels(cfg, apiKey);
+  return { cfg, models };
 }
 
 export const useProviders = create<ProvidersState>((set, get) => ({
@@ -75,9 +102,9 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     const p = get().find(id);
     if (!p) throw new Error("Provider not found");
     const apiKey = p.hasApiKey ? ((await secrets.get(secretKeyFor(id))) ?? undefined) : undefined;
-    const fresh = await getAdapter(p.kind).listModels(p, apiKey);
+    const { cfg, models: fresh } = await listWithFlavor(p, apiKey);
     const models = mergeModelLists(p.models, fresh);
-    const next = { ...p, models };
+    const next = { ...cfg, models };
     await db.upsertProvider(next);
     set((s) => ({ providers: s.providers.map((x) => (x.id === id ? next : x)) }));
     return models;
@@ -86,11 +113,30 @@ export const useProviders = create<ProvidersState>((set, get) => ({
   async testConnection(p, apiKey) {
     try {
       const key = apiKey ?? (p.hasApiKey ? ((await secrets.get(secretKeyFor(p.id))) ?? undefined) : undefined);
-      const models = await getAdapter(p.kind).listModels(p, key);
-      return { ok: true, message: `Connected. ${models.length} model${models.length === 1 ? "" : "s"} available.` };
+      const { cfg, models } = await listWithFlavor(p, key);
+      const res: { ok: boolean; message: string; flavor?: ProviderFlavor } = {
+        ok: true,
+        message: `Connected. ${models.length} model${models.length === 1 ? "" : "s"} available.`,
+      };
+      if (cfg.flavor && cfg.flavor !== p.flavor) res.flavor = cfg.flavor;
+      return res;
     } catch (e) {
       return { ok: false, message: toAppError(e).message };
     }
+  },
+
+  async setModelParams(providerId, modelId, params) {
+    const p = get().find(providerId);
+    if (!p) throw new Error("Provider not found");
+    const clean = cleanParams(params);
+    const models = p.models.map((m) => {
+      if (m.id !== modelId) return m;
+      const { params: _old, ...rest } = m;
+      return clean ? { ...rest, params: clean } : rest;
+    });
+    const next = { ...p, models };
+    await db.upsertProvider(next);
+    set((s) => ({ providers: s.providers.map((x) => (x.id === providerId ? next : x)) }));
   },
 
   modelOptions() {
