@@ -2,8 +2,20 @@
 // whether a model fits in VRAM at its context length, and load/unload/pull/delete/copy actions.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Cpu, Download, Info, Play, RefreshCw, Square, Trash2, X } from "lucide-react";
-import { BACKEND_LABEL, createManager, isManagedProvider, type LoadedState, type ManagedModel, type ModelDetails, type ModelManager, type PullProgress } from "../../engine/models";
+import { Copy, Cpu, Download, Info, Play, RefreshCw, ScanSearch, Square, Trash2, X } from "lucide-react";
+import { isLlamaServerProvider } from "../../engine/flavor";
+import {
+  BACKEND_LABEL,
+  createManager,
+  isManagedProvider,
+  type LaunchDetails,
+  type LoadedState,
+  type ManagedModel,
+  type ModelDetails,
+  type ModelManager,
+  type PullProgress,
+} from "../../engine/models";
+import { isLocalUrl } from "../../engine/providers";
 import { requestParams } from "../../engine/params";
 import type { ProviderConfig } from "../../engine/types";
 import { formatBytes, primaryAdapter, usableVram, type GpuInfo } from "../../engine/vram";
@@ -50,10 +62,112 @@ function mergeLoaded(models: ManagedModel[], loaded: Map<string, LoadedState>): 
 }
 
 const backendOf = (p: ProviderConfig | undefined) =>
-  p?.kind === "ollama" ? "ollama" : p?.flavor === "llamacpp" ? "llamacpp" : p?.flavor === "lmstudio" ? "lmstudio" : undefined;
+  p?.kind === "ollama" ? "ollama" : p && isLlamaServerProvider(p) ? "llamacpp" : p?.flavor === "lmstudio" ? "lmstudio" : undefined;
+
+/** Enabled OpenAI-compatible providers on a local/LAN URL whose server type wasn't recognised. */
+export const unrecognisedLocal = (providers: ProviderConfig[]) =>
+  providers.filter((p) => p.enabled && p.kind === "openai" && (!p.flavor || p.flavor === "generic") && isLocalUrl(p.baseUrl));
+
+/** No managed provider: say why, and offer to re-detect local servers whose type wasn't recognised. */
+function EmptyState({ providers }: { providers: ProviderConfig[] }) {
+  const candidates = unrecognisedLocal(providers);
+  const [busy, setBusy] = useState<string>();
+  const [result, setResult] = useState<Record<string, string>>({});
+  const detect = async (p: ProviderConfig) => {
+    setBusy(p.id);
+    try {
+      await useProviders.getState().refreshModels(p.id);
+      const flavor = useProviders.getState().find(p.id)?.flavor;
+      setResult((r) => ({
+        ...r,
+        [p.id]: flavor && flavor !== "generic" ? "" : "Still not recognised as llama.cpp, llama-swap or LM Studio. If you know what it is, set Server type in Providers.",
+      }));
+    } catch (e) {
+      setResult((r) => ({ ...r, [p.id]: toAppError(e).message }));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const one = candidates.length === 1;
+  return (
+    <div className="flex flex-col items-start gap-3 py-6">
+      <p className="text-sm text-secondary">Add an Ollama, llama.cpp, llama-swap or LM Studio provider to manage its models here.</p>
+      {candidates.length > 0 && (
+        <div className="flex w-full flex-col gap-2 rounded-xl border border-line px-3 py-2.5">
+          <p className="text-xs text-secondary">
+            {one ? "This local provider's" : "These local providers'"} server type wasn't recognised, so {one ? "it isn't" : "they aren't"} listed here. Detect it
+            again, or set <strong>Server type</strong> in Providers.
+          </p>
+          <ul className="flex flex-col gap-1.5" aria-label="Unrecognised local providers">
+            {candidates.map((p) => (
+              <li key={p.id} className="flex flex-col gap-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-sm text-primary" title={p.baseUrl}>
+                    {p.name} <span className="text-xs text-tertiary">{p.baseUrl}</span>
+                  </span>
+                  <Button variant="secondary" size="sm" disabled={!!busy} onClick={() => void detect(p)}>
+                    <ScanSearch className={cn("h-4 w-4", busy === p.id && "animate-pulse")} /> {busy === p.id ? "Detecting…" : "Detect server type"}
+                  </Button>
+                </div>
+                {result[p.id] && <p className="text-xs text-tertiary">{result[p.id]}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <Button variant="secondary" size="sm" onClick={() => useUi.getState().openSettings("providers")}>
+        Go to Providers
+      </Button>
+      <ServerTips />
+    </div>
+  );
+}
+
+/** "ctx 65,536 · KV q8_0 · ngl 999 · port 6103" from a llama-swap launch command. */
+export function launchSummary(l: LaunchDetails): string {
+  const kv = l.cacheTypeK || l.cacheTypeV ? `KV ${l.cacheTypeK ?? "f16"}${l.cacheTypeV && l.cacheTypeV !== (l.cacheTypeK ?? "f16") ? `/${l.cacheTypeV}` : ""}` : undefined;
+  return [
+    l.ctxSize ? `ctx ${l.ctxSize.toLocaleString()}` : undefined,
+    kv,
+    l.gpuLayers ? `ngl ${l.gpuLayers}` : undefined,
+    l.parallel && l.parallel > 1 ? `${l.parallel} slots` : undefined,
+    l.port ? `port ${l.port}` : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Info drawer for a running llama-swap model: parsed launch flags and the raw command. */
+function LaunchDrawer({ launch }: { launch: LaunchDetails }) {
+  return (
+    <div className="flex flex-col gap-2">
+      {launch.modelFile && <p className="selectable text-xs text-secondary">Model file: {launch.modelFile}</p>}
+      {launch.flags.length > 0 && (
+        <details open>
+          <summary className="cursor-pointer text-xs font-medium text-secondary">Launch flags</summary>
+          <table className="selectable mt-1 w-full font-mono text-[11px] text-primary">
+            <tbody>
+              {launch.flags.map(([flag, value], i) => (
+                <tr key={`${flag}-${i}`} className="align-top">
+                  <td className="whitespace-nowrap pr-3 text-secondary">{flag}</td>
+                  <td className="break-all">{value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+      <details>
+        <summary className="cursor-pointer text-xs font-medium text-secondary">Command</summary>
+        <pre className="selectable mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-code p-2 font-mono text-[11px] text-primary">{launch.cmd}</pre>
+      </details>
+    </div>
+  );
+}
 
 /** llama.cpp: opt-in per-chat slots whose KV cache is saved to / restored from disk on chat switch. */
 function SlotCacheCard({ provider }: { provider: ProviderConfig }) {
+  const swap = provider.flavor === "llamaswap";
   const on = useSettings((s) => s.settings.llamacppSlotCache === true);
   const update = useSettings((s) => s.update);
   const support = slotSupport(provider);
@@ -66,7 +180,8 @@ function SlotCacheCard({ provider }: { provider: ProviderConfig }) {
         </label>
         <p className="text-xs text-secondary">
           Each chat gets its own server slot; its prompt cache is saved when you switch chats and restored when you come back, so
-          long chats don't have to be re-processed. Needs llama-server started with <code>--slot-save-path &lt;folder&gt;</code>.
+          long chats don't have to be re-processed. Needs llama-server started with <code>--slot-save-path &lt;folder&gt;</code>
+          {swap ? " (in each model's cmd in the llama-swap config; only used while that model is running)" : ""}.
         </p>
         {status && <p className="mt-1 text-xs text-tertiary">{status}</p>}
       </div>
@@ -77,7 +192,7 @@ function SlotCacheCard({ provider }: { provider: ProviderConfig }) {
 
 type Panel = { id: string; mode: "info" | "copy" | "delete" } | null;
 
-function GpuCard({ gpu, loadedBytes }: { gpu: GpuInfo | undefined; loadedBytes: number }) {
+function GpuCard({ gpu, loadedBytes, serverKv }: { gpu: GpuInfo | undefined; loadedBytes: number; serverKv?: string }) {
   const kvType = useSettings((s) => s.settings.kvCacheType ?? "f16");
   const update = useSettings((s) => s.update);
   const adapter = primaryAdapter(gpu);
@@ -119,6 +234,7 @@ function GpuCard({ gpu, loadedBytes }: { gpu: GpuInfo | undefined; loadedBytes: 
           <option value="q8_0">q8_0</option>
           <option value="q4_0">q4_0</option>
         </Select>
+        {serverKv && <span title="From the running model's launch flags (-ctk)">server: {serverKv}</span>}
       </label>
     </div>
   );
@@ -384,21 +500,15 @@ export function ModelsTab() {
     if (provider) await useProviders.getState().refreshModels(provider.id).catch(() => undefined);
   };
 
-  if (!provider) {
-    return (
-      <div className="flex flex-col items-start gap-3 py-6">
-        <p className="text-sm text-secondary">Add an Ollama, llama.cpp or LM Studio provider to manage its models here.</p>
-        <Button variant="secondary" size="sm" onClick={() => useUi.getState().openSettings("providers")}>
-          Go to Providers
-        </Button>
-        <ServerTips />
-      </div>
-    );
-  }
+  if (!provider) return <EmptyState providers={allProviders} />;
 
   const loadedBytes = loadedVram(models.flatMap((m) => (m.loaded ? [m.loaded] : [])));
   const kvType = settings.kvCacheType ?? "f16";
   const readOnly = manager && !manager.load && !manager.unload;
+  const swap = manager?.backend === "llamaswap";
+  // llama-swap: the KV-cache type the running llama-servers were started with (shown next to the fit estimate's KV setting).
+  const serverKv = models.find((m) => m.launch?.cacheTypeK)?.launch?.cacheTypeK;
+  const anyRunning = models.some((m) => m.status === "loaded" || m.status === "loading");
 
   return (
     <div className="flex flex-col gap-3">
@@ -410,6 +520,11 @@ export function ModelsTab() {
             </option>
           ))}
         </Select>
+        {manager?.unloadAll && anyRunning && (
+          <Button variant="secondary" size="sm" disabled={!!busy["*"]} onClick={() => void run("*", "Unloading all", () => manager.unloadAll!(), listChanged)}>
+            <Square className="h-3.5 w-3.5" /> Unload all
+          </Button>
+        )}
         <Button variant="icon" size="sm" aria-label="Refresh" title="Refresh" onClick={() => void refresh()} disabled={!manager}>
           <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
         </Button>
@@ -424,8 +539,8 @@ export function ModelsTab() {
         </p>
       )}
 
-      <GpuCard gpu={gpu} loadedBytes={loadedBytes} />
-      {provider.kind === "openai" && provider.flavor === "llamacpp" && <SlotCacheCard provider={provider} />}
+      <GpuCard gpu={gpu} loadedBytes={loadedBytes} serverKv={serverKv} />
+      {isLlamaServerProvider(provider) && <SlotCacheCard provider={provider} />}
       {manager?.pull && <PullBox manager={manager} onDone={() => void listChanged()} />}
 
       {error && (
@@ -456,19 +571,23 @@ export function ModelsTab() {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="selectable truncate text-sm font-medium text-primary" title={m.id}>
-                      {cfgModel?.label ?? m.id}
+                      {cfgModel?.label ?? m.name ?? m.id}
                     </span>
                     {m.status === "loaded" && (
                       <span className="rounded-md border border-emerald-600/40 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600" title="Loaded in memory">
                         {share ?? "Loaded"}
                       </span>
                     )}
-                    {m.status === "loading" && <span className="rounded-md border border-line px-1.5 py-0.5 text-[11px] text-secondary">Loading…</span>}
+                    {m.status === "loading" && (
+                      <span className="rounded-md border border-line px-1.5 py-0.5 text-[11px] text-secondary">{m.serverState === "starting" ? "Starting…" : "Loading…"}</span>
+                    )}
+                    {m.status === "unloading" && <span className="rounded-md border border-line px-1.5 py-0.5 text-[11px] text-secondary">Unloading…</span>}
                     {m.status === "failed" && <span className="rounded-md border border-red-400/40 px-1.5 py-0.5 text-[11px] text-danger">Failed to load</span>}
                     {/* A loaded model shows what it actually uses (the GPU share above), not the estimate. */}
                     {fit && m.status !== "loaded" && <FitBadge fit={fit} nCtx={numCtx} />}
                   </div>
                   {meta && <div className="truncate text-xs text-secondary">{meta}</div>}
+                  {m.launch && launchSummary(m.launch) && <div className="truncate text-xs text-tertiary">{launchSummary(m.launch)}</div>}
                   {m.loaded && (m.loaded.contextLength || expires !== undefined || m.loaded.sizeBytes) ? (
                     <div className="text-xs text-tertiary">
                       {[
@@ -495,22 +614,34 @@ export function ModelsTab() {
                       <Square className="h-3.5 w-3.5" />
                     </Button>
                   )}
-                  {m.status !== "loaded" && m.status !== "loading" && manager?.load && (
+                  {m.status !== "loaded" && m.status !== "loading" && m.status !== "unloading" && manager?.load && (
                     <Button
                       variant="icon"
                       size="sm"
                       aria-label={`Load ${m.id}`}
-                      title={manager.backend === "llamacpp-router" ? "Load" : `Load with ${numCtx.toLocaleString()} tokens of context`}
+                      title={
+                        manager.backend === "llamacpp-router"
+                          ? "Load"
+                          : swap
+                            ? "Load (llama-swap starts its llama-server and may unload others)"
+                            : `Load with ${numCtx.toLocaleString()} tokens of context`
+                      }
                       disabled={!!action}
                       onClick={() =>
-                        void run(m.id, "Loading", () => manager.load!(m.id, { contextLength: manager.backend === "llamacpp-router" ? undefined : numCtx, keepAlive }), refresh)
+                        void run(
+                          m.id,
+                          "Loading",
+                          () => manager.load!(m.id, { contextLength: manager.backend === "llamacpp-router" || swap ? undefined : numCtx, keepAlive }),
+                          // llama-swap: the provider learns the model's n_ctx once it runs.
+                          swap ? listChanged : refresh,
+                        )
                       }
                     >
                       <Play className="h-3.5 w-3.5" />
                     </Button>
                   )}
-                  {manager?.show && (
-                    <Button variant="icon" size="sm" aria-label={`Info for ${m.id}`} title="Template & parameters" aria-expanded={open === "info"} onClick={() => toggle("info")}>
+                  {(manager?.show || m.launch) && (
+                    <Button variant="icon" size="sm" aria-label={`Info for ${m.id}`} title={m.launch ? "Launch flags & command" : "Template & parameters"} aria-expanded={open === "info"} onClick={() => toggle("info")}>
                       <Info className="h-3.5 w-3.5" />
                     </Button>
                   )}
@@ -528,7 +659,7 @@ export function ModelsTab() {
               </div>
               {open === "info" && (
                 <div className="mt-2">
-                  <InfoDrawer details={details[m.id]} />
+                  {m.launch ? <LaunchDrawer launch={m.launch} /> : <InfoDrawer details={details[m.id]} />}
                 </div>
               )}
               {open === "copy" && (

@@ -21,6 +21,7 @@ import {
 import { appendTokens, countTokens, finalizeTokens, supportsLogprobs } from "./logprobs";
 import { contextLimitFor, requestParams, toolRoundTemperature } from "./params";
 import { findPreset } from "./presets";
+import { isLlamaServerProvider } from "./flavor";
 import { isLocalProvider } from "./providers";
 import { buildSystemPrompt, stableToolDefinitions } from "./prompt";
 import { retrievalCap, userQueryText, withRetrievedContext, type Retrieval } from "./rag";
@@ -409,7 +410,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     const req: ChatRequest = { ...params, model: deps.conv.modelId, stream: true, messages: prepared.messages };
     // A prefilled reply is answer text: thinking can't come first any more. llama.cpp doesn't say whether a
     // model thinks, and rejects a prefill while the template's enable_thinking is on: always ask it explicitly.
-    const llamaCpp = deps.cfg.kind === "openai" && deps.cfg.flavor === "llamacpp";
+    const llamaCpp = isLlamaServerProvider(deps.cfg);
     if ((req.reasoning !== undefined || llamaCpp) && (deps.noThink || prefill)) req.reasoning = false;
     // Later tool rounds resend this message (prefix included) as history instead.
     if (round === 1 && prefill) req.prefill = prefill;

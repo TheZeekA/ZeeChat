@@ -26,6 +26,9 @@ export const toolResultsOf = (m: Message) =>
 
 export const joinUrl = (base: string, path: string) => `${base.replace(/\/+$/, "")}${path}`;
 
+/** Server root for native (non-/v1) endpoints: base URL without a trailing `/v1`. */
+export const serverRoot = (baseUrl: string) => baseUrl.replace(/\/+$/, "").replace(/\/v1$/i, "");
+
 /** Extracts a human-readable message from a provider error body. */
 export function errorMessageFrom(status: number, body: string): string {
   const text = body.trim();

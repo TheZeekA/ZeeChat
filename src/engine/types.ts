@@ -4,10 +4,11 @@ export type ProviderKind = "openai" | "ollama" | "anthropic" | "gemini";
 
 /**
  * Which server sits behind an OpenAI-compatible (`kind: "openai"`) provider. Non-standard sampler
- * fields are only sent to `llamacpp` (and the subset LM Studio accepts to `lmstudio`); `generic`
+ * fields are only sent to `llamacpp` and `llamaswap` (llama-swap proxying llama-server instances; see
+ * isLlamaServer) and the subset LM Studio accepts to `lmstudio`; `generic`
  * (hosted APIs, unknown servers) gets standard Chat Completions fields only.
  */
-export type ProviderFlavor = "llamacpp" | "lmstudio" | "generic";
+export type ProviderFlavor = "llamacpp" | "llamaswap" | "lmstudio" | "generic";
 
 /** Thinking control: off/on, or an effort level ("low" | "medium" | "high" | model-defined). */
 export type ThinkSetting = boolean | string;

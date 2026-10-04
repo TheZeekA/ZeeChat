@@ -135,10 +135,44 @@ test("refreshModels detects the flavor of an unknown OpenAI-compatible server an
   expect(useProviders.getState().providers[0].flavor).toBe("llamacpp");
   expect(db.upsertProvider).toHaveBeenCalledWith(expect.objectContaining({ flavor: "llamacpp" }));
 
-  // a known flavor is never re-probed
+  // a local URL is re-identified on every Refresh (the server behind the port may have changed)...
+  detectFlavor.mockClear();
+  await useProviders.getState().refreshModels("p1");
+  expect(detectFlavor).toHaveBeenCalledTimes(1);
+  // ...but a detection that only finds "generic" never replaces a known server type
+  detectFlavor.mockResolvedValue("generic");
+  await useProviders.getState().refreshModels("p1");
+  expect(useProviders.getState().providers[0].flavor).toBe("llamacpp");
+  // a known hosted one is never probed
+  useProviders.setState({ providers: [{ ...p1, flavor: "generic" }] });
   detectFlavor.mockClear();
   await useProviders.getState().refreshModels("p1");
   expect(detectFlavor).not.toHaveBeenCalled();
+});
+
+test("a local provider stored as generic is re-detected (llama-swap) and re-listed with the new flavor", async () => {
+  const swap = { ...p1, baseUrl: "http://127.0.0.1:9931/v1", flavor: "generic" as const, models: [{ id: "qwen", contextLength: 65536 }] };
+  useProviders.setState({ providers: [swap] });
+  const listModels = vi.fn().mockImplementation(async (cfg: ProviderConfig) => (cfg.flavor === "llamaswap" ? [{ id: "qwen", label: "Qwen" }] : [{ id: "qwen" }]));
+  const detectFlavor = vi.fn().mockResolvedValue("llamaswap");
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn(), detectFlavor });
+  const models = await useProviders.getState().refreshModels("p1");
+  expect(useProviders.getState().providers[0].flavor).toBe("llamaswap");
+  // the context length learnt while the model was loaded survives a listing without it (unloaded)
+  expect(models).toEqual([{ id: "qwen", label: "Qwen", contextLength: 65536 }]);
+  expect(listModels).toHaveBeenLastCalledWith(expect.objectContaining({ flavor: "llamaswap" }), undefined);
+});
+
+test("load() runs one background detection per local generic/unknown provider", async () => {
+  const swap = { ...p1, id: "swap", baseUrl: "http://127.0.0.1:9931/v1", flavor: "generic" as const };
+  const off = { ...swap, id: "off", enabled: false };
+  vi.mocked(db.listProviders).mockResolvedValue([p1, swap, off]);
+  const detectFlavor = vi.fn().mockResolvedValue("llamaswap");
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels: vi.fn().mockResolvedValue([{ id: "m" }]), chat: vi.fn(), detectFlavor });
+  await useProviders.getState().load();
+  await vi.waitFor(() => expect(useProviders.getState().find("swap")?.flavor).toBe("llamaswap"));
+  expect(detectFlavor).toHaveBeenCalledTimes(1);
+  expect(useProviders.getState().find("off")?.flavor).toBe("generic");
 });
 
 test("hosted preset URLs are generic without probing; testConnection reports a new flavor", async () => {
@@ -160,10 +194,10 @@ test("setModelParams stores cleaned per-model overrides and clears them", async 
   expect(useProviders.getState().providers[0].models[0]).toEqual({ id: "a" });
 });
 
-test("ensureFlavor detects pre-v2 local OpenAI-compatible providers once, never hosted or known ones", async () => {
+test("ensureFlavor detects local OpenAI-compatible providers without a recognised type once, never hosted or known ones", async () => {
   const legacy = { ...p1, id: "old", baseUrl: "http://192.168.1.20:8080/v1" };
   const hosted = { ...p1, id: "hosted" };
-  const known = { ...legacy, id: "known", flavor: "generic" as const };
+  const known = { ...legacy, id: "known", flavor: "lmstudio" as const };
   useProviders.setState({ providers: [legacy, hosted, known] });
   const listModels = vi.fn().mockResolvedValue([{ id: "m" }]);
   const detectFlavor = vi.fn().mockResolvedValue("llamacpp");

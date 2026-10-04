@@ -20,6 +20,7 @@ const KIND_LABEL: Record<ProviderKind, string> = { openai: "OpenAI-compatible", 
 const FLAVOR_OPTIONS: Array<{ value: ProviderFlavor | ""; label: string }> = [
   { value: "", label: "Detect automatically" },
   { value: "llamacpp", label: "llama.cpp (llama-server)" },
+  { value: "llamaswap", label: "llama-swap (llama-server per model)" },
   { value: "lmstudio", label: "LM Studio" },
   { value: "generic", label: "Other (standard API only)" },
 ];
@@ -185,7 +186,7 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
                 </option>
               ))}
             </Select>
-            <span className="text-xs text-tertiary">Extra sampler settings (top-k, min-p, DRY…) are only sent to llama.cpp and LM Studio.</span>
+            <span className="text-xs text-tertiary">Extra sampler settings (top-k, min-p, DRY…) are only sent to llama.cpp, llama-swap and LM Studio.</span>
           </div>
         )}
         {needsKey && (
