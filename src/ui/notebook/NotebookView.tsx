@@ -53,22 +53,34 @@ function ModelSelect({ providerId, modelId, onChange }: { providerId: string | n
   const options = useMemo(() => completionProviders(providers), [providers]);
   const value = providerId && modelId ? targetKey(providerId, modelId) : "";
   const known = options.some((p) => p.id === providerId && p.models.some((m) => m.id === modelId));
+  // Shown greyed out so it's clear why e.g. Gemini or Claude models are missing.
+  const excluded = useMemo(() => providers.filter((p) => p.enabled && !completionBackend(p) && p.models.length), [providers]);
+  const empty = !options.some((p) => p.models.length);
   return (
     <Select
       aria-label="Notebook model"
       className="h-8 max-w-[260px] text-sm"
-      value={value}
+      value={empty && !value ? "" : value}
       onChange={(e) => {
         const [p, ...rest] = e.target.value.split("::");
         if (p) onChange(p, rest.join("::"));
       }}
     >
-      {!value && <option value="">Choose a model…</option>}
+      {!value && <option value="">{empty ? "No compatible models" : "Choose a model…"}</option>}
       {value && !known && <option value={value}>{modelId}</option>}
       {options.map((p) => (
         <optgroup key={p.id} label={p.name}>
           {p.models.map((m) => (
             <option key={m.id} value={targetKey(p.id, m.id)}>
+              {m.label ?? m.id}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+      {excluded.map((p) => (
+        <optgroup key={p.id} label={`${p.name}: no raw-completion API`} disabled>
+          {p.models.map((m) => (
+            <option key={m.id} value={targetKey(p.id, m.id)} disabled>
               {m.label ?? m.id}
             </option>
           ))}
@@ -93,8 +105,9 @@ function EmptyNotebooks() {
         <NotebookPen className="h-8 w-8 text-tertiary" />
         <h2 className="text-lg font-semibold">Notebooks</h2>
         <p className="max-w-md text-sm text-secondary">
-          Raw completion: write any text and the model continues it from the cursor, with no chat template. Works with Ollama, llama.cpp and
-          OpenAI-compatible servers that offer <code>/completions</code>.
+          A plain-text document the model continues from your cursor: no chat roles, no template. Use it for base (non-chat) models,
+          story and document drafting, few-shot prompts, or seeing exactly how a model continues a prompt. Works with Ollama, llama.cpp,
+          llama-swap, LM Studio and OpenAI-compatible servers with <code>/completions</code>; not with Gemini or Claude.
         </p>
         <Button variant="primary" onClick={() => void useNotebooks.getState().create()}>
           <Plus className="h-4 w-4" /> New notebook
@@ -148,6 +161,7 @@ export function NotebookView() {
 
   const store = useNotebooks.getState();
   const unsupported = cfg && !completionBackend(cfg);
+  const noModels = useProviders((s) => !completionProviders(s.providers).some((p) => p.models.length));
   const generate = () => void store.generate(editor.current?.selectionEnd ?? nb.content.length);
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -264,6 +278,16 @@ export function NotebookView() {
           </span>
         ) : unsupported ? (
           <span className="flex-1 text-danger">{cfg?.name} has no raw-completion API. Pick an Ollama or OpenAI-compatible model.</span>
+        ) : noModels ? (
+          <span className="flex flex-1 items-center gap-2">
+            <span>
+              Notebooks need a model with a raw-completion API: Ollama, llama.cpp, llama-swap, LM Studio or another OpenAI-compatible server.
+              Gemini and Claude don't offer one.
+            </span>
+            <button type="button" className="shrink-0 text-link underline" onClick={() => useUi.getState().openSettings("providers")}>
+              Add a provider
+            </button>
+          </span>
         ) : (
           <span className="flex-1">
             {generating ? "Generating… (Esc to stop)" : "Ctrl+Enter continues from the cursor · the text before it is the prompt"}

@@ -53,9 +53,23 @@ describe("NotebookView", () => {
     useProviders.setState({ providers: [llama, ollama, { ...ollama, id: "a", kind: "anthropic", name: "Anthropic", models: [{ id: "claude" }] }] });
     render(<NotebookView />);
     const select = screen.getByLabelText("Notebook model") as HTMLSelectElement;
-    expect([...select.options].map((o) => o.value)).toEqual(["l::qwen", "o::llama3"]);
+    expect([...select.options].filter((o) => !o.disabled).map((o) => o.value)).toEqual(["l::qwen", "o::llama3"]);
+    // Providers without raw completion are listed greyed out, with the reason.
+    expect(screen.getByRole("group", { name: "Anthropic: no raw-completion API" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "claude" })).toBeDisabled();
     fireEvent.change(select, { target: { value: "o::llama3" } });
     expect(useNotebooks.getState().items[0]).toMatchObject({ providerId: "o", modelId: "llama3" });
+  });
+
+  it("explains why the list is empty when only Gemini/Claude are configured", () => {
+    const gemini: ProviderConfig = { ...ollama, id: "g", kind: "gemini", name: "Google Gemini", models: [{ id: "gemini-3-pro" }] };
+    useProviders.setState({ providers: [gemini] });
+    useNotebooks.setState({ items: [{ id: "n1", title: "Story", content: "", providerId: null, modelId: null, createdAt: 1, updatedAt: 1 }] });
+    render(<NotebookView />);
+    expect(screen.getByRole("option", { name: "No compatible models" })).toBeInTheDocument();
+    expect(screen.getByText(/Notebooks need a model with a raw-completion API/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add a provider" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled();
   });
 
   it("offers the params each backend can send", () => {
