@@ -1,4 +1,4 @@
-import { buildOpenAIBody, detectFlavor, parseOpenAIStream, openaiAdapter, serverRoot } from "./openai";
+import { __resetReasoningControl, buildOpenAIBody, detectFlavor, endReasoning, parseOpenAIStream, openaiAdapter, reasoningControlSupported, serverRoot } from "./openai";
 import { __transport, type HttpEvent } from "../http";
 import type { ChatRequest, ProviderConfig } from "../types";
 import { bodyOf, chunkedBody, collect, fakeHttp, fixture } from "../../test/helpers";
@@ -408,4 +408,124 @@ test("chat sends flavor-gated params to the configured server", async () => {
   const body = JSON.parse((calls.find((c) => c.cmd === "stream_request")!.args.req as { body: string }).body);
   expect(body.top_k).toBe(40);
   expect(body.cache_prompt).toBe(true);
+});
+
+// ---- Phase 3: progress, timings, reasoning control -------------------------------------
+
+const sse = (...objs: unknown[]) => objs.map((o) => `data: ${typeof o === "string" ? o : JSON.stringify(o)}\n\n`).join("");
+
+test("llama.cpp gets return_progress and reasoning_control; hosted and LM Studio never do", () => {
+  const llama = buildOpenAIBody(plain, "llamacpp");
+  expect(llama.return_progress).toBe(true);
+  expect(llama.reasoning_control).toBe(true);
+  expect(buildOpenAIBody({ ...plain, reasoning: false }, "llamacpp").reasoning_control).toBeUndefined();
+  for (const flavor of ["generic", "lmstudio", undefined] as const) {
+    const body = buildOpenAIBody({ ...plain, reasoning: true }, flavor);
+    for (const k of ["return_progress", "reasoning_control", "cache_prompt", "chat_template_kwargs", "timings_per_token"]) expect(body[k]).toBeUndefined();
+  }
+});
+
+test("llama.cpp prompt_progress chunks become progress events; timings fill the usage event", async () => {
+  const body = sse(
+    { id: "chatcmpl-1", choices: [], prompt_progress: { total: 12000, cache: 2000, processed: 3200, time_ms: 900 } },
+    { id: "chatcmpl-1", choices: [], prompt_progress: { total: 12000, cache: 2000, processed: 12000, time_ms: 2900 } },
+    { id: "chatcmpl-1", choices: [{ delta: { content: "Hi" } }] },
+    {
+      id: "chatcmpl-1",
+      choices: [{ delta: {}, finish_reason: "stop" }],
+      usage: { prompt_tokens: 12000, completion_tokens: 40 },
+      timings: { cache_n: 2000, prompt_n: 10000, prompt_ms: 2900, prompt_per_second: 3448.3, predicted_n: 40, predicted_ms: 800, predicted_per_second: 50 },
+    },
+    "[DONE]",
+  );
+  const evs = await collect(parseOpenAIStream(bodyOf(body), { completionId: true }));
+  expect(evs).toEqual([
+    { type: "response_id", id: "chatcmpl-1" },
+    { type: "progress", processed: 3200, total: 12000, cached: 2000 },
+    { type: "progress", processed: 12000, total: 12000, cached: 2000 },
+    { type: "text", delta: "Hi" },
+    {
+      type: "usage",
+      tokensIn: 12000,
+      tokensOut: 40,
+      cachedTokens: 2000,
+      promptMs: 2900,
+      promptTokensPerSecond: 3448.3,
+      evalMs: 800,
+      tokensPerSecond: 50,
+    },
+    { type: "done", finishReason: "stop" },
+  ]);
+});
+
+test("timings without usage still give the full prompt size", async () => {
+  const body = sse({ choices: [{ delta: { content: "x" }, finish_reason: "stop" }], timings: { cache_n: 5, prompt_n: 10, predicted_n: 3 } }, "[DONE]");
+  const usage = (await collect(parseOpenAIStream(bodyOf(body)))).find((e) => e.type === "usage");
+  expect(usage).toMatchObject({ tokensIn: 15, tokensOut: 3, cachedTokens: 5 });
+});
+
+test("hosted streams: no completion id event; OpenAI cached_tokens is read", async () => {
+  const body = sse(
+    { id: "chatcmpl-x", choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] },
+    { id: "chatcmpl-x", choices: [], usage: { prompt_tokens: 100, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 64 } } },
+    "[DONE]",
+  );
+  const evs = await collect(parseOpenAIStream(bodyOf(body)));
+  expect(evs.some((e) => e.type === "response_id")).toBe(false);
+  expect(evs.find((e) => e.type === "usage")).toEqual({ type: "usage", tokensIn: 100, tokensOut: 2, cachedTokens: 64 });
+});
+
+test("an orphan </think> in content turns the earlier text into reasoning", async () => {
+  const body = sse({ choices: [{ delta: { content: "hmm, " } }] }, { choices: [{ delta: { content: "ok</think>Answer" }, finish_reason: "stop" }] }, "[DONE]");
+  const evs = await collect(parseOpenAIStream(bodyOf(body)));
+  expect(evs.slice(0, 4)).toEqual([
+    { type: "text", delta: "hmm, " },
+    { type: "retro_reasoning" },
+    { type: "reasoning", delta: "ok" },
+    { type: "text", delta: "Answer" },
+  ]);
+});
+
+test("chat reports the completion id only for llama.cpp", async () => {
+  const body = sse({ id: "c-9", choices: [{ delta: { content: "a" }, finish_reason: "stop" }] }, "[DONE]");
+  fakeHttp(200, body);
+  const llama = await collect(openaiAdapter.chat(local("http://localhost:8080/v1", "llamacpp"), undefined, plain, new AbortController().signal));
+  expect(llama[0]).toEqual({ type: "response_id", id: "c-9" });
+  fakeHttp(200, body);
+  const hosted = await collect(openaiAdapter.chat(cfg, "k", plain, new AbortController().signal));
+  expect(hosted.some((e) => e.type === "response_id")).toBe(false);
+});
+
+describe("endReasoning (Answer now)", () => {
+  beforeEach(() => __resetReasoningControl());
+  const llama = { ...local("http://localhost:8080/v1", "llamacpp"), id: "llama" };
+
+  test("POSTs the control action to the server root", async () => {
+    const calls = fakeHttp(200, "{}");
+    expect(await endReasoning(llama, undefined, "chatcmpl-1", "qwen3")).toBe("ok");
+    const req = calls.find((c) => c.cmd === "stream_request")!.args.req as { url: string; method: string; body: string };
+    expect(req.url).toBe("http://localhost:8080/v1/chat/completions/control");
+    expect(req.method).toBe("POST");
+    expect(JSON.parse(req.body)).toEqual({ id: "chatcmpl-1", action: "reasoning_end", model: "qwen3" });
+    expect(reasoningControlSupported(llama)).toBe(true);
+  });
+
+  test("404 marks the server unsupported for the session", async () => {
+    fakeHttp(404, "Not Found");
+    expect(await endReasoning(llama, undefined, "c", "m")).toBe("unsupported");
+    expect(reasoningControlSupported(llama)).toBe(false);
+    const calls = fakeHttp(200, "{}");
+    expect(await endReasoning(llama, undefined, "c", "m")).toBe("unsupported");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("other failures can be retried; non-llama.cpp providers never call it", async () => {
+    fakeHttp(500, "boom");
+    expect(await endReasoning(llama, undefined, "c", "m")).toBe("failed");
+    expect(reasoningControlSupported(llama)).toBe(true);
+    const calls = fakeHttp(200, "{}");
+    expect(await endReasoning(cfg, "k", "c", "m")).toBe("unsupported");
+    expect(await endReasoning(local("http://localhost:1234/v1", "lmstudio"), undefined, "c", "m")).toBe("unsupported");
+    expect(calls).toHaveLength(0);
+  });
 });

@@ -10,6 +10,7 @@ import { MenuItem, Popover } from "../common/Popover";
 import { Tooltip } from "../common/Tooltip";
 import { AttachmentChip } from "./AttachmentChip";
 import { ContextMeter } from "./ContextMeter";
+import { ThinkPicker } from "./ThinkPicker";
 import { ToolsPopover } from "./ToolsPopover";
 import { useContextUsage } from "./useContextUsage";
 
@@ -181,6 +182,7 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
           >
             <SlidersHorizontal className="h-4 w-4" /> Tools
           </button>
+          <ThinkPicker />
           <div className="flex-1" />
           {context && <ContextMeter data={context} />}
           {streaming ? (

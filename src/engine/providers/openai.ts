@@ -1,10 +1,11 @@
 // OpenAI Chat Completions adapter. Also serves llama.cpp, LM Studio, OpenRouter, Groq,
 // Mistral, DeepSeek, xAI, Together and any other OpenAI-compatible endpoint.
 
-import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, ProviderFlavor, StreamEvent } from "../types";
+import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, ProviderFlavor, StreamEvent, UsageEvent } from "../types";
+import { readAllText, streamRequest } from "../http";
 import { REASONING_SERIES_RE } from "../params";
 import { createSseParser } from "../sse";
-import { createThinkSplitter } from "../think";
+import { createThinkSplitter, thinkEvents } from "../think";
 import {
   fetchJson,
   guessCapabilities,
@@ -117,6 +118,10 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
     set("top_n_sigma", req.topNSigma);
     // Reuse the KV cache for the shared prompt prefix between turns.
     body.cache_prompt = true;
+    // Stream prompt-processing progress (`prompt_progress` chunks); older servers ignore it.
+    body.return_progress = true;
+    // Lets "Answer now" end the reasoning early via /v1/chat/completions/control (feature-detected).
+    if (req.reasoning !== false) body.reasoning_control = true;
     if (req.reasoning !== undefined) {
       const kwargs: Record<string, unknown> = { enable_thinking: req.reasoning !== false };
       if (typeof req.reasoning === "string") {
@@ -141,16 +146,64 @@ interface OaiChunk {
     };
     finish_reason?: string | null;
   }>;
-  usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } | null } | null;
   error?: { message?: string } | string;
+  id?: string;
+  /** llama.cpp: final chunk timings. */
+  timings?: {
+    cache_n?: number;
+    prompt_n?: number;
+    prompt_ms?: number;
+    prompt_per_second?: number;
+    predicted_n?: number;
+    predicted_ms?: number;
+    predicted_per_second?: number;
+  };
+  /** llama.cpp with `return_progress`: prompt-processing progress. */
+  prompt_progress?: { total?: number; cache?: number; processed?: number; time_ms?: number };
 }
 
-export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>): AsyncIterable<StreamEvent> {
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+
+/** Folds a chunk's `usage` / llama.cpp `timings` into the usage event reported at the end. */
+function mergeUsage(prev: UsageEvent | undefined, chunk: OaiChunk): UsageEvent | undefined {
+  const u = chunk.usage;
+  const t = chunk.timings;
+  if (!u && !t) return prev;
+  const out: UsageEvent = { ...(prev ?? { type: "usage" }) };
+  const put = <K extends keyof UsageEvent>(k: K, v: UsageEvent[K] | undefined) => {
+    if (v !== undefined) out[k] = v;
+  };
+  if (u) {
+    put("tokensIn", num(u.prompt_tokens));
+    put("tokensOut", num(u.completion_tokens));
+    put("cachedTokens", num(u.prompt_tokens_details?.cached_tokens));
+  }
+  if (t) {
+    const cache = num(t.cache_n);
+    const promptN = num(t.prompt_n);
+    put("cachedTokens", cache);
+    put("promptMs", num(t.prompt_ms));
+    put("promptTokensPerSecond", promptN ? num(t.prompt_per_second) : undefined);
+    put("evalMs", num(t.predicted_ms));
+    put("tokensPerSecond", num(t.predicted_n) ? num(t.predicted_per_second) : undefined);
+    if (out.tokensOut === undefined) put("tokensOut", num(t.predicted_n));
+    if (out.tokensIn === undefined && promptN !== undefined) out.tokensIn = promptN + (cache ?? 0);
+  }
+  return out;
+}
+
+/**
+ * Parses a Chat Completions SSE stream. `completionId`: also report the server's completion id
+ * (`response_id` event; llama.cpp needs it for the reasoning control endpoint).
+ */
+export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>, opts: { completionId?: boolean } = {}): AsyncIterable<StreamEvent> {
   const sse = createSseParser();
   const think = createThinkSplitter();
   let finish: string | undefined;
-  let usage: StreamEvent | undefined;
+  let usage: UsageEvent | undefined;
   let done = false;
+  let responseId: string | undefined;
 
   const handle = function* (data: string): Generator<StreamEvent> {
     if (data.trim() === "[DONE]") {
@@ -169,15 +222,23 @@ export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>): Async
       done = true;
       return;
     }
+    if (opts.completionId && !responseId && typeof chunk.id === "string" && chunk.id) {
+      responseId = chunk.id;
+      yield { type: "response_id", id: chunk.id };
+    }
+    const pp = chunk.prompt_progress;
+    if (pp && num(pp.total) && num(pp.processed) !== undefined) {
+      const ev: StreamEvent = { type: "progress", processed: pp.processed!, total: pp.total! };
+      if (num(pp.cache)) ev.cached = pp.cache;
+      yield ev;
+    }
     const choice = chunk.choices?.[0];
     const delta = choice?.delta;
     if (delta) {
       const reasoning = delta.reasoning_content ?? delta.reasoning;
       if (reasoning) yield { type: "reasoning", delta: reasoning };
       if (delta.content) {
-        for (const seg of think.push(delta.content)) {
-          yield { type: seg.kind === "reasoning" ? "reasoning" : "text", delta: seg.text };
-        }
+        yield* thinkEvents(think.push(delta.content));
       }
       for (const tc of delta.tool_calls ?? []) {
         const ev: StreamEvent = { type: "tool_call", argsDelta: tc.function?.arguments ?? "" };
@@ -188,9 +249,7 @@ export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>): Async
       }
     }
     if (choice?.finish_reason) finish = choice.finish_reason;
-    if (chunk.usage) {
-      usage = { type: "usage", tokensIn: chunk.usage.prompt_tokens, tokensOut: chunk.usage.completion_tokens };
-    }
+    usage = mergeUsage(usage, chunk);
   };
 
   for await (const bytes of body) {
@@ -203,9 +262,7 @@ export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>): Async
   if (!done) {
     for (const msg of sse.flush()) yield* handle(msg.data);
   }
-  for (const seg of think.flush()) {
-    yield { type: seg.kind === "reasoning" ? "reasoning" : "text", delta: seg.text };
-  }
+  yield* thinkEvents(think.flush());
   if (usage) yield usage;
   yield { type: "done", finishReason: finish ?? "stop" };
 }
@@ -318,6 +375,48 @@ async function enrichModels(cfg: ProviderConfig, apiKey: string | undefined, mod
   return models;
 }
 
+// ---- llama.cpp reasoning control ("Answer now") -------------------------------------
+
+/** Providers whose server answered the control endpoint with 404/400 (this session). */
+const controlUnsupported = new Set<string>();
+
+export const reasoningControlSupported = (cfg: Pick<ProviderConfig, "id" | "kind" | "flavor">) =>
+  cfg.kind === "openai" && cfg.flavor === "llamacpp" && !controlUnsupported.has(cfg.id);
+
+/** Test hook. */
+export const __resetReasoningControl = () => controlUnsupported.clear();
+
+/**
+ * Asks llama.cpp to end the reasoning of a running completion now (`POST {root}/v1/chat/completions/control`,
+ * needs `reasoning_control: true` on the request). 404/400 mark the server unsupported for the session.
+ */
+export async function endReasoning(
+  cfg: ProviderConfig,
+  apiKey: string | undefined,
+  completionId: string,
+  model: string,
+): Promise<"ok" | "unsupported" | "failed"> {
+  if (!reasoningControlSupported(cfg)) return "unsupported";
+  try {
+    const res = await streamRequest({
+      url: joinUrl(serverRoot(cfg.baseUrl), "/v1/chat/completions/control"),
+      method: "POST",
+      headers: headersFor(cfg, apiKey),
+      body: JSON.stringify({ id: completionId, action: "reasoning_end", model }),
+      timeoutMs: 5000,
+    });
+    await readAllText(res.body).catch(() => "");
+    if (res.status >= 200 && res.status < 300) return "ok";
+    if (res.status === 404 || res.status === 400 || res.status === 405 || res.status === 501) {
+      controlUnsupported.add(cfg.id);
+      return "unsupported";
+    }
+    return "failed";
+  } catch {
+    return "failed";
+  }
+}
+
 export const openaiAdapter: ProviderAdapter = {
   kind: "openai",
 
@@ -356,6 +455,6 @@ export const openaiAdapter: ProviderAdapter = {
       yield opened.event;
       return;
     }
-    yield* parseOpenAIStream(opened.res.body);
+    yield* parseOpenAIStream(opened.res.body, { completionId: cfg.flavor === "llamacpp" });
   },
 };

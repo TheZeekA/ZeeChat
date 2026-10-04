@@ -18,11 +18,15 @@ vi.mock("../engine/ipc", async (orig) => ({
 }));
 vi.mock("../engine/runner", () => ({ runTurn: vi.fn() }));
 vi.mock("../engine/title", () => ({ generateTitle: vi.fn() }));
+vi.mock("../engine/summarize", () => ({ summarizeMessages: vi.fn() }));
+vi.mock("../engine/providers/openai", async (orig) => ({ ...(await orig<typeof import("../engine/providers/openai")>()), endReasoning: vi.fn() }));
 vi.mock("../engine/providers", async (orig) => ({ ...(await orig<typeof import("../engine/providers")>()), getAdapter: vi.fn() }));
 
 import { db, secrets } from "../engine/ipc";
 import { runTurn, type RunnerDeps } from "../engine/runner";
 import { generateTitle } from "../engine/title";
+import { summarizeMessages } from "../engine/summarize";
+import { endReasoning } from "../engine/providers/openai";
 import { getAdapter } from "../engine/providers";
 import { useChat } from "./chat";
 import { useConversations } from "./conversations";
@@ -245,4 +249,80 @@ test("the runner gets summarize/onSummary hooks; exact counting only for llama.c
   useChat.getState().newChat();
   await useChat.getState().send("again", []);
   expect(vi.mocked(runTurn).mock.calls[1][0].countTokens).toBeTypeOf("function");
+});
+
+describe("Phase 3", () => {
+  const small: ProviderConfig = { id: "p2", kind: "ollama", name: "Local", baseUrl: "http://localhost:11434", hasApiKey: false, enabled: true, models: [{ id: "tiny" }] };
+
+  test("the title is generated only after the reply has finished streaming", async () => {
+    let release!: () => void;
+    vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
+      const m: Message = { id: "a1", conversationId: deps.conv.id, role: "assistant", parts: [{ type: "text", text: "x" }], createdAt: 5 };
+      deps.onAssistant(m);
+      await new Promise<void>((r) => (release = r));
+      return m;
+    });
+    const sending = useChat.getState().send("hello", []);
+    await vi.waitFor(() => expect(runTurn).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(generateTitle).not.toHaveBeenCalled();
+    release();
+    await sending;
+    await vi.waitFor(() => expect(generateTitle).toHaveBeenCalled());
+  });
+
+  test("titles and summaries use the background tasks model when one is set", async () => {
+    useProviders.setState({ providers: [provider, small] });
+    useSettings.setState({ settings: { ...useSettings.getState().settings, utilityModel: { providerId: "p2", modelId: "tiny" } } });
+    scriptedRunTurn("ok");
+    await useChat.getState().send("hi", []);
+    await vi.waitFor(() => expect(generateTitle).toHaveBeenCalled());
+    const [, titleCfg, titleKey, titleModel] = vi.mocked(generateTitle).mock.calls[0];
+    expect(titleCfg.id).toBe("p2");
+    expect(titleKey).toBeUndefined();
+    expect(titleModel).toBe("tiny");
+
+    vi.mocked(summarizeMessages).mockResolvedValue("sum");
+    const deps = vi.mocked(runTurn).mock.calls[0][0];
+    await deps.summarize!([], undefined, new AbortController().signal, 100);
+    const target = vi.mocked(summarizeMessages).mock.calls[0][0];
+    expect(target.cfg.id).toBe("p2");
+    expect(target.modelId).toBe("tiny");
+  });
+
+  test("without a utility model the chat's own model (and num_ctx) does the summary", async () => {
+    vi.mocked(summarizeMessages).mockResolvedValue("sum");
+    scriptedRunTurn("ok");
+    await useChat.getState().send("hi", []);
+    const deps = vi.mocked(runTurn).mock.calls[0][0];
+    await deps.summarize!([], undefined, new AbortController().signal, 100);
+    const target = vi.mocked(summarizeMessages).mock.calls[0][0];
+    expect(target).toMatchObject({ modelId: "m1", apiKey: "sk", params: { numCtx: 8192 } });
+    expect(target.cfg.id).toBe("p1");
+  });
+
+  test("live state follows the runner and is cleared at the end; Answer now hides when unsupported", async () => {
+    const llama: ProviderConfig = { ...provider, id: "p1", flavor: "llamacpp", baseUrl: "http://localhost:8080/v1", hasApiKey: false };
+    useProviders.setState({ providers: [llama] });
+    vi.mocked(endReasoning).mockResolvedValue("unsupported");
+    let seen: unknown;
+    let release!: () => void;
+    vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
+      const m: Message = { id: "a1", conversationId: deps.conv.id, role: "assistant", parts: [], createdAt: 5 };
+      deps.onAssistant(m);
+      deps.onLive?.({ completionId: "c-1", progress: { processed: 10, total: 40 } });
+      seen = useChat.getState().live;
+      await new Promise<void>((r) => (release = r));
+      return m;
+    });
+    const sending = useChat.getState().send("hi", []);
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    expect(seen).toMatchObject({ local: true, reasoningControl: true, completionId: "c-1", progress: { processed: 10, total: 40 } });
+    await useChat.getState().answerNow();
+    expect(endReasoning).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }), undefined, "c-1", "m1");
+    expect(useChat.getState().live?.reasoningControl).toBe(false);
+    release();
+    await sending;
+    expect(useChat.getState().live).toBeUndefined();
+  });
 });

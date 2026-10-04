@@ -1,6 +1,6 @@
 // Summaries for the `summarize` overflow policy: condenses the messages that no longer fit the context
-// window (plus the previous summary, if any) into one short summary. The target is any provider/model —
-// the chat's own today; Phase 3's "utility model" setting plugs in here without changing callers.
+// window (plus the previous summary, if any) into one short summary. The target is any provider/model:
+// the "Background tasks model" (Settings → General) when set, else the chat's own (see stores/chat.ts).
 
 import { estimateTokens, promptTextOf } from "./context";
 import type { ChatRequest, Message, ProviderAdapter, ProviderConfig } from "./types";
