@@ -36,8 +36,7 @@ pub fn install_panic_hook(dir: PathBuf) {
 }
 
 pub fn logs_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
-    use tauri::Manager;
-    app.path().app_data_dir().ok().map(|d| d.join("logs"))
+    crate::data_dir(app).ok().map(|d| d.join("logs"))
 }
 
 /// Front-end errors land in `frontend.log`.
