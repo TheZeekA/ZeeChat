@@ -91,3 +91,13 @@ test("create applies draft chat settings; setParams persists cleaned overrides a
   await useConversations.getState().setParams(c.id, {});
   expect(useConversations.getState().find(c.id)?.params).toBeUndefined();
 });
+
+test("setContextSummary keeps the other per-chat settings", async () => {
+  const c = await useConversations.getState().create("p1", "m1", { params: { temperature: 0.3, overflow: "summarize" } });
+  const summary = { text: "recap", throughId: "m9", createdAt: 5 };
+  await useConversations.getState().setContextSummary(c.id, summary);
+  expect(useConversations.getState().find(c.id)?.params).toEqual({ temperature: 0.3, overflow: "summarize", contextSummary: summary });
+  expect(db.updateConversation).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ contextSummary: summary }) }));
+  await useConversations.getState().setContextSummary(c.id, undefined);
+  expect(useConversations.getState().find(c.id)?.params).toEqual({ temperature: 0.3, overflow: "summarize" });
+});

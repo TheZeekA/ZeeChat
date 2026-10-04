@@ -63,3 +63,11 @@ test("default context length and recommended presets are editable", async () => 
   fireEvent.click(screen.getByRole("switch", { name: /apply recommended presets/i }));
   await waitFor(() => expect(useSettings.getState().settings.generation.usePresets).toBe(false));
 });
+
+test("global overflow policy defaults to truncate and is editable", async () => {
+  render(<GeneralTab />);
+  const select = screen.getByLabelText(/when the context is full/i);
+  expect(select).toHaveValue("truncate");
+  fireEvent.change(select, { target: { value: "summarize" } });
+  await waitFor(() => expect(useSettings.getState().settings.generation.overflow).toBe("summarize"));
+});

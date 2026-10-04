@@ -6,7 +6,9 @@ import { db, secrets, toAppError } from "../engine/ipc";
 import { getAdapter } from "../engine/providers";
 import { requestParams } from "../engine/params";
 import { runTurn } from "../engine/runner";
+import { summarizeMessages } from "../engine/summarize";
 import { generateTitle } from "../engine/title";
+import { canTokenize, exactCounter, primeTokenCounts } from "../engine/tokenize";
 import { enabledTools } from "../engine/tools/registry";
 import type { Conversation, Message, Part, ProviderConfig } from "../engine/types";
 import { useConversations } from "./conversations";
@@ -28,6 +30,8 @@ interface ChatState {
   stop(): void;
   regenerate(messageId: string): Promise<void>;
   edit(messageId: string, text: string): Promise<void>;
+  /** "Keep in context": toggles meta.pinned so the overflow policy never drops the message. */
+  togglePin(messageId: string): Promise<void>;
   clearError(): void;
   setDraft(draft: ChatDraft): void;
 }
@@ -62,8 +66,13 @@ export const useChat = create<ChatState>((set, get) => {
       conv = { ...conv, providerId: target.cfg.id, modelId: target.modelId };
     }
 
+    // Pre-v2 local OpenAI-compatible providers: detect llama.cpp/LM Studio for later turns (fire-and-forget).
+    useProviders.getState().ensureFlavor(target.cfg.id);
+
     const settings = useSettings.getState().settings;
     const apiKey = target.cfg.hasApiKey ? ((await secrets.get(secretKeyFor(target.cfg.id))) ?? undefined) : undefined;
+    const { cfg, modelId } = target;
+    const adapter = getAdapter(cfg.kind);
     controller?.abort();
     controller = new AbortController();
     const signal = controller.signal;
@@ -97,14 +106,26 @@ export const useChat = create<ChatState>((set, get) => {
 
     try {
       await runTurn({
-        adapter: getAdapter(target.cfg.kind),
-        cfg: target.cfg,
+        adapter,
+        cfg,
         apiKey,
         settings,
         conv,
         messages: history,
         tools: enabledTools(settings),
         signal,
+        countTokens: canTokenize(cfg)
+          ? async (msgs) => {
+              await primeTokenCounts(cfg, apiKey, modelId, msgs, signal);
+              return canTokenize(cfg) ? exactCounter(cfg, modelId) : undefined;
+            }
+          : undefined,
+        // Summaries use the chat's own model for now (Phase 3 adds a utility-model setting).
+        summarize: (msgs, previous, sig, maxTokens) => {
+          const { numCtx, keepAlive, reasoning } = requestParams(cfg, modelId, settings, conv);
+          return summarizeMessages({ adapter, cfg, apiKey, modelId, params: { numCtx, keepAlive, reasoning } }, msgs, previous, sig, maxTokens);
+        },
+        onSummary: (summary) => useConversations.getState().setContextSummary(conv.id, summary),
         onAssistant: (m) => {
           if (get().activeId !== conv.id) return;
           upsert(m);
@@ -252,6 +273,20 @@ export const useChat = create<ChatState>((set, get) => {
       set({ messages: keep });
       await db.appendMessage(replaced);
       await runFor(conv, keep);
+    },
+
+    async togglePin(messageId) {
+      const m = get().messages.find((x) => x.id === messageId);
+      if (!m) return;
+      const { pinned: _old, ...rest } = m.meta ?? {};
+      const meta = m.meta?.pinned ? rest : { ...rest, pinned: true };
+      const next: Message = { ...m, meta: Object.keys(meta).length ? meta : undefined };
+      set((s) => ({ messages: s.messages.map((x) => (x.id === messageId ? next : x)) }));
+      try {
+        await db.updateMessage(next);
+      } catch (e) {
+        set((s) => ({ messages: s.messages.map((x) => (x.id === messageId ? m : x)), error: toAppError(e).message }));
+      }
     },
 
     setDraft(draft) {

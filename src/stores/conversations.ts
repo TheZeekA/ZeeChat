@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { db } from "../engine/ipc";
 import { cleanParams } from "../engine/params";
-import type { Conversation, ConversationParams, SearchHit } from "../engine/types";
+import type { ContextSummary, Conversation, ConversationParams, SearchHit } from "../engine/types";
 
 interface ConversationsState {
   items: Conversation[];
@@ -17,6 +17,8 @@ interface ConversationsState {
   setSystemPrompt(id: string, systemPrompt: string | undefined): Promise<void>;
   /** Replaces the per-chat overrides (undefined/empty clears them). */
   setParams(id: string, params: ConversationParams | undefined): Promise<void>;
+  /** Stores the `summarize` overflow policy's summary, keeping every other per-chat setting. */
+  setContextSummary(id: string, summary: ContextSummary | undefined): Promise<void>;
   remove(id: string): Promise<void>;
   touch(id: string, at?: number): Promise<void>;
   search(q: string): Promise<SearchHit[]>;
@@ -77,6 +79,7 @@ export const useConversations = create<ConversationsState>((set, get) => {
     setModel: (id, providerId, modelId) => patch(id, { providerId, modelId }),
     setSystemPrompt: (id, systemPrompt) => patch(id, { systemPrompt: systemPrompt?.trim() || undefined }),
     setParams: (id, params) => patch(id, { params: cleanParams(params) }),
+    setContextSummary: (id, summary) => patch(id, { params: cleanParams({ ...get().find(id)?.params, contextSummary: summary }) }),
 
     async remove(id) {
       await db.deleteConversation(id);

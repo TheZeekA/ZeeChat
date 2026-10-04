@@ -2,13 +2,30 @@
 // feed results back, repeat (bounded), and keep the store informed on every update.
 
 import { nanoid } from "nanoid";
-import { requestParams } from "./params";
+import {
+  calibrationRatio,
+  contextBudget,
+  countDroppedTurns,
+  droppedNotice,
+  estimateMessageTokens,
+  estimateSystemTokens,
+  estimateToolTokens,
+  fitToContext,
+  overflowPolicyFor,
+  planSummary,
+  scaledCounter,
+  summaryAllowance,
+  withSummary,
+  type TokenCounter,
+} from "./context";
+import { contextLimitFor, requestParams } from "./params";
 import { findPreset } from "./presets";
-import { buildSystemPrompt } from "./prompt";
+import { buildSystemPrompt, stableToolDefinitions } from "./prompt";
 import { createToolCallAccumulator } from "./toolArgs";
 import { executeTool, type Tool } from "./tools/registry";
 import type {
   ChatRequest,
+  ContextSummary,
   Conversation,
   Message,
   MessageMeta,
@@ -34,6 +51,15 @@ export interface RunnerDeps {
   /** Called once per completed tool call with the persisted tool-result message. */
   onToolMessage(m: Message): void;
   persist(m: Message): Promise<void>;
+  /** Exact per-message token counts (llama.cpp /tokenize); default: estimates calibrated from usage. */
+  countTokens?(messages: Message[]): Promise<TokenCounter | undefined>;
+  /**
+   * Writes the summary for the `summarize` overflow policy (`previous` = older summary to fold in).
+   * Without it that policy behaves like `truncate`.
+   */
+  summarize?(messages: Message[], previous: string | undefined, signal: AbortSignal, maxTokens: number): Promise<string>;
+  /** Persists a new conversation summary (Conversation.params.contextSummary). */
+  onSummary?(summary: ContextSummary): Promise<void> | void;
   signal: AbortSignal;
   now?: () => number;
   newId?: () => string;
@@ -79,7 +105,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const tools = supportsTools ? deps.tools : [];
   const notices: string[] = [];
 
-  let history: Message[] = stripUnsupported([...deps.messages], supportsVision, notices);
+  // Full history (grows with tool rounds); each round sends a context-fitted view of it.
+  const history: Message[] = stripUnsupported([...deps.messages], supportsVision, notices);
+  const baseNotices = [...notices];
 
   const assistant: Message = {
     id: newId(),
@@ -94,6 +122,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
 
   const setMeta = (patch: Partial<MessageMeta>) => {
     assistant.meta = { ...assistant.meta, ...patch };
+  };
+  const setContextNotices = (extra: string[]) => {
+    const all = [...baseNotices, ...extra];
+    setMeta({ notices: all.length ? all : undefined });
   };
   let firstTokenAt: number | undefined;
   let evalMs: number | undefined;
@@ -124,19 +156,93 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     return assistant;
   };
 
-  let system = buildSystemPrompt(deps.settings, deps.conv, tools.length > 0);
+  // Cache-friendly prompt: byte-stable system prompt and tool definitions (sorted, stable key order).
+  const baseSystem = buildSystemPrompt(deps.settings, deps.conv, tools.length > 0);
+  const toolDefs = tools.length ? stableToolDefinitions(tools.map((t) => t.definition)) : undefined;
   const params = requestParams(deps.cfg, deps.conv.modelId, deps.settings, deps.conv);
-  if (system && deps.settings.generation.usePresets && findPreset(deps.conv.modelId)?.foldSystemPrompt) {
-    history = foldSystemIntoFirstUser(system, history);
-    system = undefined;
-  }
+  const foldSystem = deps.settings.generation.usePresets && !!findPreset(deps.conv.modelId)?.foldSystemPrompt;
+  const limit = contextLimitFor(deps.cfg, deps.conv.modelId, deps.settings, deps.conv);
+  const policy = overflowPolicyFor(deps.conv, deps.settings);
+  let summary = deps.conv.params?.contextSummary;
+  /** Set when summarising failed: later tool rounds of this turn truncate instead of retrying. */
+  let summaryError: string | undefined;
+
+  /** Fits the history into the context window per the overflow policy; a string = refuse to send. */
+  const prepare = async (): Promise<{ system?: string; messages: Message[] } | string> => {
+    let system = baseSystem;
+    let messages = history;
+    const toolTokens = estimateToolTokens(toolDefs);
+    if (limit !== undefined) {
+      const budget = contextBudget(limit, params.maxTokens);
+      const fixed = estimateSystemTokens(system) + toolTokens;
+      let count: TokenCounter | undefined;
+      try {
+        count = await deps.countTokens?.(history);
+      } catch {
+        count = undefined;
+      }
+      count ??= scaledCounter(calibrationRatio(history, deps.conv.modelId, fixed));
+      let fit = fitToContext(history, { budget, fixed, count });
+      if (policy === "stop" && fit.total > budget) {
+        return (
+          `This conversation no longer fits in the context window (about ${fit.total.toLocaleString()} tokens; ` +
+          `${budget.toLocaleString()} available after reserving room for the reply). To continue, set "When the context is full" ` +
+          "in Chat settings to leave out or summarize old messages, increase the context length, unpin messages, or start a new chat."
+        );
+      }
+      const extra: string[] = [];
+      let summarized = false;
+      if (fit.dropped.length && policy === "summarize" && summaryError) extra.push(summaryError);
+      else if (fit.dropped.length && policy === "summarize" && deps.summarize) {
+        const allowance = summaryAllowance(budget);
+        fit = fitToContext(history, { budget, fixed: fixed + allowance, count });
+        const plan = planSummary(fit.dropped, summary);
+        if (plan.kind === "reuse") {
+          system = withSummary(system, plan.summary.text);
+          summarized = true;
+        } else if (plan.kind === "summarize") {
+          setContextNotices(["Summarizing earlier messages to fit the context window…"]);
+          deps.onAssistant(assistant);
+          try {
+            const text = await deps.summarize(plan.messages, plan.previous, deps.signal, allowance);
+            summary = { text, throughId: fit.dropped[fit.dropped.length - 1].id, createdAt: now() };
+            await deps.onSummary?.(summary);
+            system = withSummary(system, text);
+            summarized = true;
+          } catch (e) {
+            if (!deps.signal.aborted) {
+              const msg = e instanceof Error ? e.message : String(e);
+              summaryError = `Couldn't summarize the earlier messages (${msg}); they were left out instead.`;
+              extra.push(summaryError);
+            }
+          }
+        }
+      }
+      messages = fit.messages;
+      const dropped = countDroppedTurns(fit.dropped);
+      if (dropped) extra.unshift(droppedNotice(dropped, summarized));
+      setMeta({ contextDropped: dropped || undefined });
+      setContextNotices(extra);
+    }
+    // What the server will count as tokensIn for this request, in our estimate (calibrates later turns).
+    setMeta({ promptEstimate: estimateSystemTokens(system) + toolTokens + messages.reduce((n, m) => n + estimateMessageTokens(m), 0) });
+    if (system && foldSystem) {
+      messages = foldSystemIntoFirstUser(system, messages);
+      system = undefined;
+    }
+    return { system, messages };
+  };
 
   for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
+    const prepared = await prepare();
+    if (deps.signal.aborted) return finish({ finishReason: "aborted" });
+    if (typeof prepared === "string") return finish({ error: prepared, finishReason: "context_overflow" });
+
     // `reasoning` is only set for models that may think (see effectiveThink): Ollama 400s otherwise, and an
     // explicit false matters because thinking models (qwen3, deepseek-r1…) think when the flag is omitted.
-    const req: ChatRequest = { ...params, model: deps.conv.modelId, stream: true, messages: history };
-    if (system) req.system = system;
-    if (tools.length) req.tools = tools.map((t) => t.definition);
+    const req: ChatRequest = { ...params, model: deps.conv.modelId, stream: true, messages: prepared.messages };
+    if (prepared.system) req.system = prepared.system;
+    if (toolDefs) req.tools = toolDefs;
 
     const acc = createToolCallAccumulator();
     let sawToolCall = false;
