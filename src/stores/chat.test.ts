@@ -106,7 +106,10 @@ test("send on an empty chat creates the conversation, persists the user message,
   expect(deps.tools.map((t) => t.definition.name)).toContain("web_search");
 
   await vi.waitFor(() => expect(useConversations.getState().items[0].title).toBe("Generated Title"));
-  expect(generateTitle).toHaveBeenCalledWith(expect.anything(), provider, "sk", "m1", "hi there", expect.any(AbortSignal));
+  expect(generateTitle).toHaveBeenCalledWith(expect.anything(), provider, "sk", "m1", "hi there", expect.any(AbortSignal), {
+    numCtx: 8192,
+    keepAlive: undefined,
+  });
 });
 
 test("tool messages persisted by the runner are appended, and the assistant is appended once then updated", async () => {

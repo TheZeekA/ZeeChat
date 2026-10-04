@@ -20,6 +20,9 @@ pub struct Conversation {
     pub system_prompt: Option<String>,
     pub pinned: bool,
     pub archived: bool,
+    /// Per-chat settings (generation overrides etc.), stored as JSON. Added in schema v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -45,6 +48,9 @@ pub struct Provider {
     pub enabled: bool,
     pub models: Value,
     pub headers: Value,
+    /// Server behind an OpenAI-compatible URL ("llamacpp" | "lmstudio" | "generic"). Added in schema v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flavor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -94,6 +100,12 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, conversation_
 CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, title);
 "#;
 
+/// v2: per-chat settings JSON and the provider server flavor.
+const SCHEMA_V2: &str = r#"
+ALTER TABLE conversations ADD COLUMN params TEXT;
+ALTER TABLE providers ADD COLUMN flavor TEXT;
+"#;
+
 impl Db {
     pub fn open(path: &Path) -> AppResult<Db> {
         if let Some(parent) = path.parent() {
@@ -110,11 +122,7 @@ impl Db {
 
     fn init(conn: Connection) -> AppResult<Db> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version < 1 {
-            conn.execute_batch(SCHEMA_V1)?;
-            conn.execute_batch("PRAGMA user_version = 1;")?;
-        }
+        migrate(&conn)?;
         Ok(Db(Mutex::new(conn)))
     }
 
@@ -131,8 +139,7 @@ impl Db {
     pub fn list_conversations(&self, include_archived: bool) -> AppResult<Vec<Conversation>> {
         self.with(|c| {
             let sql = format!(
-                "SELECT id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived \
-                 FROM conversations {} ORDER BY pinned DESC, updated_at DESC",
+                "SELECT {CONVERSATION_COLS} FROM conversations {} ORDER BY pinned DESC, updated_at DESC",
                 if include_archived { "" } else { "WHERE archived = 0" }
             );
             let mut st = c.prepare(&sql)?;
@@ -144,8 +151,7 @@ impl Db {
     pub fn get_conversation(&self, id: &str) -> AppResult<Conversation> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived \
-                 FROM conversations WHERE id = ?1",
+                &format!("SELECT {CONVERSATION_COLS} FROM conversations WHERE id = ?1"),
                 [id],
                 row_to_conversation,
             )
@@ -157,9 +163,9 @@ impl Db {
     pub fn create_conversation(&self, conv: Conversation) -> AppResult<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived],
+                "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived, json_text(&conv.params)],
             )?;
             c.execute(
                 "INSERT INTO conversations_fts (conversation_id, title) VALUES (?1, ?2)",
@@ -173,8 +179,8 @@ impl Db {
         self.with(|c| {
             let n = c.execute(
                 "UPDATE conversations SET title = ?2, created_at = ?3, updated_at = ?4, provider_id = ?5, model_id = ?6, \
-                 system_prompt = ?7, pinned = ?8, archived = ?9 WHERE id = ?1",
-                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived],
+                 system_prompt = ?7, pinned = ?8, archived = ?9, params = ?10 WHERE id = ?1",
+                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived, json_text(&conv.params)],
             )?;
             if n == 0 {
                 return Err(AppError::Db { message: format!("conversation {} not found", conv.id) });
@@ -347,7 +353,7 @@ impl Db {
     pub fn list_providers(&self) -> AppResult<Vec<Provider>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT id, kind, name, base_url, has_api_key, enabled, models, headers FROM providers ORDER BY rowid",
+                "SELECT id, kind, name, base_url, has_api_key, enabled, models, headers, flavor FROM providers ORDER BY rowid",
             )?;
             let rows = st.query_map([], row_to_provider)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -357,11 +363,12 @@ impl Db {
     pub fn upsert_provider(&self, p: Provider) -> AppResult<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO providers (id, kind, name, base_url, has_api_key, enabled, models, headers) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                "INSERT INTO providers (id, kind, name, base_url, has_api_key, enabled, models, headers, flavor) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
                  ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, base_url = excluded.base_url, \
-                 has_api_key = excluded.has_api_key, enabled = excluded.enabled, models = excluded.models, headers = excluded.headers",
-                params![p.id, p.kind, p.name, p.base_url, p.has_api_key, p.enabled, p.models.to_string(), p.headers.to_string()],
+                 has_api_key = excluded.has_api_key, enabled = excluded.enabled, models = excluded.models, headers = excluded.headers, \
+                 flavor = excluded.flavor",
+                params![p.id, p.kind, p.name, p.base_url, p.has_api_key, p.enabled, p.models.to_string(), p.headers.to_string(), p.flavor],
             )?;
             Ok(())
         })
@@ -375,6 +382,31 @@ impl Db {
     }
 }
 
+/// Brings the schema up to date, one `PRAGMA user_version` step at a time. Each step runs in a
+/// transaction together with its version bump, so a failed step leaves the database untouched.
+fn migrate(conn: &Connection) -> AppResult<()> {
+    let steps: [&str; 2] = [SCHEMA_V1, SCHEMA_V2];
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    for (i, sql) in steps.iter().enumerate() {
+        let target = i as i64 + 1;
+        if version < target {
+            if let Err(e) = conn.execute_batch(&format!("BEGIN;\n{sql}\nPRAGMA user_version = {target};\nCOMMIT;")) {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+const CONVERSATION_COLS: &str =
+    "id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params";
+
+/// JSON column value; `None` and JSON null both store SQL NULL.
+fn json_text(v: &Option<Value>) -> Option<String> {
+    v.as_ref().filter(|v| !v.is_null()).map(|v| v.to_string())
+}
+
 fn row_to_conversation(r: &rusqlite::Row) -> rusqlite::Result<Conversation> {
     Ok(Conversation {
         id: r.get(0)?,
@@ -386,6 +418,7 @@ fn row_to_conversation(r: &rusqlite::Row) -> rusqlite::Result<Conversation> {
         system_prompt: r.get(6)?,
         pinned: r.get(7)?,
         archived: r.get(8)?,
+        params: r.get::<_, Option<String>>(9)?.and_then(|s| serde_json::from_str(&s).ok()),
     })
 }
 
@@ -415,6 +448,7 @@ fn row_to_provider(r: &rusqlite::Row) -> rusqlite::Result<Provider> {
         enabled: r.get(5)?,
         models: serde_json::from_str(&models).unwrap_or(Value::Array(vec![])),
         headers: serde_json::from_str(&headers).unwrap_or(Value::Object(Default::default())),
+        flavor: r.get(8)?,
     })
 }
 
@@ -540,6 +574,7 @@ mod tests {
             system_prompt: None,
             pinned: false,
             archived: false,
+            params: None,
         }
     }
 
@@ -661,6 +696,93 @@ mod tests {
         assert!(db.search_conversations("what's \"this\" (rust)").is_ok());
     }
 
+    fn user_version(db: &Db) -> i64 {
+        db.0.lock().unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn fresh_database_is_at_latest_version() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(user_version(&db), 2);
+    }
+
+    #[test]
+    fn migrates_v1_database_keeping_data() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch("PRAGMA user_version = 1;").unwrap();
+        conn.execute(
+            "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived) \
+             VALUES ('old', 'Old chat', 1, 2, 'p1', 'm', 'be terse', 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, kind, name, base_url, has_api_key, enabled, models, headers) \
+             VALUES ('p1', 'openai', 'Local', 'http://localhost:8080/v1', 0, 1, '[{\"id\":\"m\"}]', '{}')",
+            [],
+        )
+        .unwrap();
+
+        let db = Db::init(conn).unwrap();
+        assert_eq!(user_version(&db), 2);
+        let old = db.get_conversation("old").unwrap();
+        assert_eq!(old.title, "Old chat");
+        assert_eq!(old.system_prompt.as_deref(), Some("be terse"));
+        assert!(old.pinned);
+        assert_eq!(old.params, None);
+        let p = &db.list_providers().unwrap()[0];
+        assert_eq!(p.models[0]["id"], "m");
+        assert_eq!(p.flavor, None);
+
+        // the new columns are usable straight away
+        let mut upd = old.clone();
+        upd.params = Some(serde_json::json!({ "temperature": 0.2, "numCtx": 16384 }));
+        db.update_conversation(upd).unwrap();
+        assert_eq!(db.get_conversation("old").unwrap().params.unwrap()["numCtx"], 16384);
+
+        // re-opening an up-to-date database is a no-op
+        let conn = db.0.into_inner().unwrap();
+        let db = Db::init(conn).unwrap();
+        assert_eq!(user_version(&db), 2);
+        assert_eq!(db.list_conversations(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn conversation_params_and_provider_flavor_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        let mut c = conv("c1");
+        c.params = Some(serde_json::json!({ "think": "high", "responseFormat": { "type": "json" } }));
+        db.create_conversation(c.clone()).unwrap();
+        assert_eq!(db.get_conversation("c1").unwrap(), c);
+        // clearing writes NULL
+        c.params = None;
+        db.update_conversation(c.clone()).unwrap();
+        assert_eq!(db.get_conversation("c1").unwrap().params, None);
+        // a missing field in IPC JSON deserializes as None and is omitted when serialized
+        let parsed: Conversation = serde_json::from_value(serde_json::json!({
+            "id": "x", "title": "t", "createdAt": 1, "updatedAt": 1, "providerId": "p", "modelId": "m",
+            "systemPrompt": null, "pinned": false, "archived": false
+        }))
+        .unwrap();
+        assert_eq!(parsed.params, None);
+        assert!(serde_json::to_value(&parsed).unwrap().get("params").is_none());
+
+        let p = Provider {
+            id: "p1".into(),
+            kind: "openai".into(),
+            name: "llama".into(),
+            base_url: "http://localhost:8080/v1".into(),
+            has_api_key: false,
+            enabled: true,
+            models: serde_json::json!([]),
+            headers: serde_json::json!({}),
+            flavor: Some("llamacpp".into()),
+        };
+        db.upsert_provider(p).unwrap();
+        assert_eq!(db.list_providers().unwrap()[0].flavor.as_deref(), Some("llamacpp"));
+    }
+
     #[test]
     fn settings_and_providers_roundtrip() {
         let db = Db::open_in_memory().unwrap();
@@ -676,6 +798,7 @@ mod tests {
             enabled: true,
             models: serde_json::json!([]),
             headers: serde_json::json!({}),
+            flavor: None,
         };
         db.upsert_provider(p.clone()).unwrap();
         let mut p2 = p.clone();

@@ -73,6 +73,9 @@ export function buildAnthropicBody(req: ChatRequest): Record<string, unknown> {
     body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
   }
   if (req.temperature !== undefined) body.temperature = req.temperature;
+  if (req.topP !== undefined) body.top_p = req.topP;
+  if (req.topK !== undefined) body.top_k = req.topK;
+  if (req.stop?.length) body.stop_sequences = req.stop;
   return body;
 }
 

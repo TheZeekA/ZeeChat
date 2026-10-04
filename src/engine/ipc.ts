@@ -35,6 +35,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 // Rust stores providers with `models`/`headers` as JSON values; shape matches ProviderConfig.
+// Optional fields added in schema v2 (`Conversation.params`, `ProviderConfig.flavor`) are omitted
+// by Rust when unset, so they arrive as absent rather than null.
 export const db = {
   listConversations: (includeArchived = false) =>
     call<Conversation[]>("list_conversations", { includeArchived }),

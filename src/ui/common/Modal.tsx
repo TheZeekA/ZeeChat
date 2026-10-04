@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "../../lib/cn";
@@ -14,18 +14,30 @@ export interface ModalProps {
   bare?: boolean;
 }
 
+/** Open modals, innermost last: Escape closes only the top one (dialogs can open over Settings). */
+const openStack: symbol[] = [];
+
 export function Modal({ open, onClose, title, children, className, bare }: ModalProps) {
+  // Latest onClose without re-registering (re-registering would reorder the stack).
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
+    const token = Symbol("modal");
+    openStack.push(token);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && openStack[openStack.length - 1] === token) {
         e.stopPropagation();
-        onClose();
+        closeRef.current();
       }
     };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      const i = openStack.indexOf(token);
+      if (i !== -1) openStack.splice(i, 1);
+    };
+  }, [open]);
 
   if (!open) return null;
   return createPortal(

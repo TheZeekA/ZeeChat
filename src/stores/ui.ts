@@ -7,11 +7,17 @@ interface UiState {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   searchOpen: boolean;
+  /** Model whose settings dialog is open (from the ModelPicker). */
+  modelSettings: { providerId: string; modelId: string } | null;
+  chatSettingsOpen: boolean;
   toggleSidebar(): void;
   setSidebar(open: boolean): void;
   openSettings(tab?: SettingsTab): void;
   closeSettings(): void;
   setSearchOpen(open: boolean): void;
+  openModelSettings(providerId: string, modelId: string): void;
+  closeModelSettings(): void;
+  setChatSettingsOpen(open: boolean): void;
 }
 
 function readSidebarPref(): boolean {
@@ -27,6 +33,8 @@ export const useUi = create<UiState>((set, get) => ({
   settingsOpen: false,
   settingsTab: "general",
   searchOpen: false,
+  modelSettings: null,
+  chatSettingsOpen: false,
 
   toggleSidebar() {
     get().setSidebar(!get().sidebarOpen);
@@ -47,5 +55,14 @@ export const useUi = create<UiState>((set, get) => ({
   },
   setSearchOpen(open) {
     set({ searchOpen: open });
+  },
+  openModelSettings(providerId, modelId) {
+    set({ modelSettings: { providerId, modelId } });
+  },
+  closeModelSettings() {
+    set({ modelSettings: null });
+  },
+  setChatSettingsOpen(open) {
+    set({ chatSettingsOpen: open });
   },
 }));

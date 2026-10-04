@@ -2,6 +2,49 @@
 
 export type ProviderKind = "openai" | "ollama" | "anthropic" | "gemini";
 
+/**
+ * Which server sits behind an OpenAI-compatible (`kind: "openai"`) provider. Non-standard sampler
+ * fields are only sent to `llamacpp` (and the subset LM Studio accepts to `lmstudio`); `generic`
+ * (hosted APIs, unknown servers) gets standard Chat Completions fields only.
+ */
+export type ProviderFlavor = "llamacpp" | "lmstudio" | "generic";
+
+/** Thinking control: off/on, or an effort level ("low" | "medium" | "high" | model-defined). */
+export type ThinkSetting = boolean | string;
+
+export type ResponseFormat = { type: "json" } | { type: "json_schema"; schema: Record<string, unknown> };
+
+/**
+ * Generation parameters. The same shape is used at every level (model-card preset, global settings,
+ * per model, per chat); `resolveParams()` merges them, later levels winning. Absent = inherit.
+ */
+export interface GenParams {
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
+  repeatPenalty?: number;
+  repeatLastN?: number;
+  presencePenalty?: number;
+  frequencyPenalty?: number;
+  seed?: number;
+  stop?: string[];
+  maxTokens?: number;
+  /** Context window to request (Ollama `num_ctx`); for other providers informational only. */
+  numCtx?: number;
+  /** Ollama `keep_alive` ("5m", "1h", "-1" = forever, "0" = unload right away). */
+  keepAlive?: string;
+  think?: ThinkSetting;
+  // llama.cpp only
+  dryMultiplier?: number;
+  dryBase?: number;
+  dryAllowedLength?: number;
+  xtcProbability?: number;
+  xtcThreshold?: number;
+  topNSigma?: number;
+  responseFormat?: ResponseFormat;
+}
+
 export interface ModelInfo {
   id: string;
   label?: string;
@@ -10,6 +53,12 @@ export interface ModelInfo {
   /** Supports a native "thinking" mode (Ollama `think`). Undefined = unknown, treated as unsupported. */
   reasoning?: boolean;
   contextLength?: number;
+  /** Effort levels the model accepts for `think` (Ollama `/api/show` → `thinking.values`). */
+  thinkLevels?: string[];
+  /** Size of the weights on disk, when the server reports it. */
+  sizeBytes?: number;
+  /** User's per-model generation overrides (Model settings dialog). */
+  params?: GenParams;
 }
 
 export interface ProviderConfig {
@@ -21,7 +70,15 @@ export interface ProviderConfig {
   enabled: boolean;
   models: ModelInfo[];
   headers?: Record<string, string>;
+  /** Only meaningful for `kind: "openai"`; undefined = not detected yet (treated as generic). */
+  flavor?: ProviderFlavor;
 }
+
+/**
+ * Per-chat settings stored in `conversations.params` (JSON). Generation overrides today; later phases
+ * add chat-level options (overflow policy, tool selection…) to this same object.
+ */
+export interface ConversationParams extends GenParams {}
 
 export interface Conversation {
   id: string;
@@ -33,6 +90,8 @@ export interface Conversation {
   systemPrompt?: string;
   pinned: boolean;
   archived: boolean;
+  /** Per-chat overrides (Chat settings panel). */
+  params?: ConversationParams;
 }
 
 export type Role = "system" | "user" | "assistant" | "tool";
@@ -112,10 +171,14 @@ export interface Settings {
     datetime: { enabled: boolean };
     calculator: { enabled: boolean };
   };
-  generation: {
-    temperature?: number;
-    maxTokens?: number;
+  /** Global generation defaults (between the model-card preset and per-model overrides). */
+  generation: GenParams & {
+    /** Show reasoning; also the default think on/off for models that support thinking. */
     streamReasoning: boolean;
+    /** num_ctx requested when neither the model nor the chat sets one (capped at the model's maximum). */
+    defaultNumCtx: number;
+    /** Apply recommended model-card sampler presets (presets.ts). */
+    usePresets: boolean;
   };
   mcpServers: McpServerConfig[];
   /** Windows app icon picked in Settings → General (applied by the `apply_app_icon` command). */
@@ -130,14 +193,17 @@ export interface ToolDefinition {
   parameters: Record<string, unknown>; // JSON Schema
 }
 
-export interface ChatRequest {
+/**
+ * One provider call. Carries the fully resolved generation params flat on the request; `reasoning`
+ * is the resolved think setting (undefined = don't mention thinking at all). Each adapter maps only
+ * what its API understands.
+ */
+export interface ChatRequest extends Omit<GenParams, "think"> {
   model: string;
   messages: Message[];
   system?: string;
   tools?: ToolDefinition[];
-  temperature?: number;
-  maxTokens?: number;
-  reasoning?: boolean;
+  reasoning?: ThinkSetting;
   stream: true;
 }
 
@@ -152,6 +218,8 @@ export type StreamEvent =
 export interface ProviderAdapter {
   kind: ProviderKind;
   listModels(cfg: ProviderConfig, apiKey?: string): Promise<ModelInfo[]>;
+  /** Identifies the server behind an OpenAI-compatible endpoint. Never throws. */
+  detectFlavor?(cfg: ProviderConfig, apiKey?: string): Promise<ProviderFlavor>;
   chat(
     cfg: ProviderConfig,
     apiKey: string | undefined,

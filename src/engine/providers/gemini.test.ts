@@ -135,3 +135,29 @@ test("listModels keeps generateContent models and strips the models/ prefix", as
     { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", vision: true, tools: true, contextLength: 1048576 },
   ]);
 });
+
+test("maps samplers, stop, seed and JSON output into generationConfig", () => {
+  const body = buildGeminiBody({
+    model: "gemini-2.5-flash",
+    stream: true,
+    messages: [{ id: "u", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] }],
+    topP: 0.9,
+    topK: 32,
+    presencePenalty: 0.1,
+    frequencyPenalty: 0.2,
+    seed: 5,
+    stop: ["END"],
+    minP: 0.05,
+    responseFormat: { type: "json_schema", schema: { type: "object", additionalProperties: false, properties: {} } },
+  });
+  expect(body.generationConfig).toEqual({
+    topP: 0.9,
+    topK: 32,
+    presencePenalty: 0.1,
+    frequencyPenalty: 0.2,
+    seed: 5,
+    stopSequences: ["END"],
+    responseMimeType: "application/json",
+    responseSchema: { type: "object", properties: {} },
+  });
+});

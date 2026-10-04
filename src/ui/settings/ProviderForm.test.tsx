@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 vi.mock("../../engine/ipc", async (orig) => ({
   ...(await orig<typeof import("../../engine/ipc")>()),
@@ -74,4 +74,29 @@ test("a model id can be added by hand for servers that don't list models", async
   fireEvent.change(screen.getByLabelText(/add model id/i), { target: { value: "qwen2.5-7b" } });
   fireEvent.click(screen.getByRole("button", { name: /^add$/i }));
   expect(screen.getByText("qwen2.5-7b")).toBeInTheDocument();
+});
+
+test("llama.cpp preset sets the server type; a model row opens its settings dialog", async () => {
+  render(<ProviderForm onDone={() => {}} />);
+  fireEvent.change(screen.getByLabelText(/preset/i), { target: { value: "llamacpp" } });
+  expect(screen.getByLabelText(/server type/i)).toHaveValue("llamacpp");
+  fireEvent.change(screen.getByLabelText(/add model id/i), { target: { value: "qwen3-8b" } });
+  fireEvent.click(screen.getByRole("button", { name: /^add$/i }));
+  fireEvent.click(screen.getByRole("button", { name: /settings for qwen3-8b/i }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("Model settings")).toBeInTheDocument();
+  // llama.cpp-only samplers are offered for this flavor
+  expect(screen.getByText(/advanced \(llama\.cpp\)/i)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(/^top k$/i), { target: { value: "40" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: /^save$/i }));
+  await waitFor(() => expect(screen.queryByText(/advanced \(llama\.cpp\)/i)).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: /settings for qwen3-8b/i })).toHaveAttribute("title", "Model settings (customised)");
+});
+
+test("changing the base URL resets the server type to auto-detect", () => {
+  render(<ProviderForm onDone={() => {}} />);
+  fireEvent.change(screen.getByLabelText(/preset/i), { target: { value: "lmstudio" } });
+  expect(screen.getByLabelText(/server type/i)).toHaveValue("lmstudio");
+  fireEvent.change(screen.getByLabelText(/base url/i), { target: { value: "http://10.0.0.5:1234/v1" } });
+  expect(screen.getByLabelText(/server type/i)).toHaveValue("");
 });
