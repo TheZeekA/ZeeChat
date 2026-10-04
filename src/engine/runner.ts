@@ -22,6 +22,7 @@ import { appendTokens, countTokens, finalizeTokens, supportsLogprobs } from "./l
 import { contextLimitFor, requestParams } from "./params";
 import { findPreset } from "./presets";
 import { buildSystemPrompt, stableToolDefinitions } from "./prompt";
+import { retrievalCap, userQueryText, withRetrievedContext, type Retrieval } from "./rag";
 import { createToolCallAccumulator } from "./toolArgs";
 import { executeTool, type Tool } from "./tools/registry";
 import type {
@@ -83,6 +84,11 @@ export interface RunnerDeps {
   onSummary?(summary: ContextSummary): Promise<void> | void;
   /** Transient stream state (prompt progress, completion id) whenever it changes. */
   onLive?(live: LiveState): void;
+  /**
+   * Knowledge-base retrieval (chats with attached KBs): excerpts for `query` within `maxTokens`. They are
+   * put in front of the latest user message of the request (never persisted) and counted as fixed tokens.
+   */
+  retrieve?(query: string, maxTokens: number, signal: AbortSignal): Promise<Retrieval | undefined>;
   signal: AbortSignal;
   now?: () => number;
   newId?: () => string;
@@ -258,6 +264,33 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   /** Set when summarising failed: later tool rounds of this turn truncate instead of retrying. */
   let summaryError: string | undefined;
 
+  // Knowledge bases: retrieve once per turn for the latest user message (capped to a share of the budget).
+  let retrieval: Retrieval | undefined;
+  if (deps.retrieve) {
+    const lastUser = [...history].reverse().find((m) => m.role === "user");
+    const query = lastUser ? userQueryText(lastUser) : "";
+    if (query) {
+      const extra: string[] = [];
+      try {
+        retrieval = await deps.retrieve(query, retrievalCap(limit !== undefined ? contextBudget(limit, params.maxTokens) : undefined), deps.signal);
+      } catch (e) {
+        if (!deps.signal.aborted) extra.push(`Knowledge search failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (retrieval) {
+        extra.push(...retrieval.notices);
+        if (retrieval.sources.length) setMeta({ sources: retrieval.sources, retrievedTokens: retrieval.tokens });
+      }
+      if (extra.length) {
+        baseNotices.push(...extra);
+        setMeta({ notices: [...(assistant.meta?.notices ?? []), ...extra] });
+        deps.onAssistant(assistant);
+      }
+    }
+  }
+  if (deps.signal.aborted) return finish({ finishReason: "aborted" });
+  /** Tokens of the retrieved excerpts (always sent with the latest user message). */
+  const retrievedTokens = retrieval?.block ? retrieval.tokens : 0;
+
   /** Fits the history into the context window per the overflow policy; a string = refuse to send. */
   const prepare = async (firstRound: boolean): Promise<{ system?: string; messages: Message[] } | string> => {
     let system = baseSystem;
@@ -265,7 +298,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     const toolTokens = estimateToolTokens(toolDefs);
     if (limit !== undefined) {
       const budget = contextBudget(limit, params.maxTokens);
-      const fixed = estimateSystemTokens(system) + toolTokens + (prefill && firstRound ? estimateSystemTokens(prefill) : 0);
+      const fixed =
+        estimateSystemTokens(system) + toolTokens + retrievedTokens + (prefill && firstRound ? estimateSystemTokens(prefill) : 0);
       let count: TokenCounter | undefined;
       try {
         count = await deps.countTokens?.(history);
@@ -315,6 +349,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       setMeta({ contextDropped: dropped || undefined });
       setContextNotices(extra);
     }
+    if (retrieval?.block) messages = withRetrievedContext(messages, retrieval.block);
     // What the server will count as tokensIn for this request, in our estimate (calibrates later turns).
     setMeta({ promptEstimate: estimateSystemTokens(system) + toolTokens + messages.reduce((n, m) => n + estimateMessageTokens(m), 0) });
     if (system && foldSystem) {

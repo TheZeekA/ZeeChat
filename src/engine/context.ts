@@ -254,7 +254,9 @@ export interface ContextUsage {
   attachments: number;
   /** The composer's text. */
   draft: number;
-  /** system + tools + history + attachments + draft. */
+  /** Knowledge-base excerpts expected with the next message (chats with attached KBs). */
+  knowledge?: number;
+  /** system + tools + history + attachments + draft + knowledge. */
   used: number;
   /** used / budget (may exceed 1). */
   fraction: number;
@@ -272,6 +274,21 @@ export interface MeasureInput {
   draftParts?: Part[];
   /** Exact per-message counts (llama.cpp); otherwise estimates, calibrated from usage when possible. */
   exact?: TokenCounter;
+  /** Tokens expected for retrieved knowledge-base excerpts (see expectedKnowledgeTokens). */
+  knowledge?: number;
+}
+
+/**
+ * What retrieved excerpts will likely cost next turn: the last reply's amount, else the cap
+ * (`share` of the budget), never more than the cap.
+ */
+export function expectedKnowledgeTokens(history: Message[], budget: number, share: number): number {
+  const cap = Math.floor(budget * share);
+  for (let i = history.length - 1; i >= 0; i--) {
+    const t = history[i].meta?.retrievedTokens;
+    if (history[i].role === "assistant" && t) return Math.min(t, cap);
+  }
+  return cap;
 }
 
 export function measureContext(input: MeasureInput): ContextUsage {
@@ -296,6 +313,20 @@ export function measureContext(input: MeasureInput): ContextUsage {
   const text = input.draftText?.trim() ?? "";
   const draft = text ? MESSAGE_OVERHEAD + estimateTokens(text) : 0;
   attachments += attachmentTokens(input.draftParts ?? []);
-  const used = system + tools + history + attachments + draft;
-  return { numCtx: input.numCtx, reserved, budget, system, tools, history, attachments, draft, used, fraction: budget > 0 ? used / budget : 1, accuracy };
+  const knowledge = input.knowledge ?? 0;
+  const used = system + tools + history + attachments + draft + knowledge;
+  return {
+    numCtx: input.numCtx,
+    reserved,
+    budget,
+    system,
+    tools,
+    history,
+    attachments,
+    draft,
+    ...(knowledge ? { knowledge } : {}),
+    used,
+    fraction: budget > 0 ? used / budget : 1,
+    accuracy,
+  };
 }

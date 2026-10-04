@@ -3,11 +3,12 @@
 
 import { create } from "zustand";
 import { nanoid } from "nanoid";
-import { db, secrets, toAppError } from "../engine/ipc";
+import { db, kb, secrets, toAppError } from "../engine/ipc";
+import { retrieve } from "../engine/rag";
 import { canContinue, getAdapter, isLocalUrl } from "../engine/providers";
 import { endReasoning, reasoningControlSupported } from "../engine/providers/openai";
 import { requestParams } from "../engine/params";
-import { runTurn, type LiveState } from "../engine/runner";
+import { runTurn, type LiveState, type RunnerDeps } from "../engine/runner";
 import { summarizeMessages, type SummaryTarget } from "../engine/summarize";
 import { utilityTarget } from "../engine/utility";
 import { generateTitle } from "../engine/title";
@@ -27,6 +28,7 @@ import {
 } from "../engine/tree";
 import type { Conversation, Message, Part, ProviderConfig } from "../engine/types";
 import { useConversations } from "./conversations";
+import { useKnowledge } from "./knowledge";
 import { secretKeyFor, useProviders } from "./providers";
 import { useSettings } from "./settings";
 
@@ -131,6 +133,27 @@ async function backgroundTarget(cfg: ProviderConfig, modelId: string, conv: Conv
   const t = utilityTarget(settings, useProviders.getState().providers, { cfg, modelId });
   const { numCtx, keepAlive, reasoning } = requestParams(t.cfg, t.modelId, settings, t.same ? conv : undefined);
   return { adapter: getAdapter(t.cfg.kind), cfg: t.cfg, apiKey: await apiKeyFor(t.cfg), modelId: t.modelId, params: { numCtx, keepAlive, reasoning } };
+}
+
+/** Retrieval over the chat's knowledge bases (undefined when none are attached). */
+async function knowledgeRetriever(conversationId: string): Promise<RunnerDeps["retrieve"]> {
+  const ids = await kb.conversationList(conversationId).catch(() => [] as string[]);
+  if (!ids.length) return undefined;
+  const kbs = (await kb.list(true).catch(() => [])).filter((k) => ids.includes(k.id));
+  if (!kbs.length) return undefined;
+  return (query, maxTokens, signal) =>
+    retrieve(
+      query,
+      maxTokens,
+      {
+        kbs,
+        providers: useProviders.getState().providers,
+        settings: useSettings.getState().settings.knowledge,
+        apiKeyFor,
+        search: kb.search,
+      },
+      signal,
+    );
 }
 
 export const isLocalProvider = (cfg: ProviderConfig) =>
@@ -264,6 +287,7 @@ export const useChat = create<ChatState>((set, get) => {
         summarize: async (msgs, previous, sig, maxTokens) =>
           summarizeMessages(await backgroundTarget(cfg, modelId, conv), msgs, previous, sig, maxTokens),
         onSummary: (summary) => useConversations.getState().setContextSummary(conv.id, summary),
+        retrieve: await knowledgeRetriever(conv.id),
         onLive: (l) => {
           if (controller?.signal !== signal) return;
           set((s) => {
@@ -380,6 +404,8 @@ export const useChat = create<ChatState>((set, get) => {
           return;
         }
         conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
+        // Knowledge bases picked for the new chat (and attachments indexed into it) are attached now.
+        await useKnowledge.getState().adoptDraft(conv.id);
         set({ activeId: conv.id, ...view([], undefined), draft: {} });
       }
 
