@@ -3,6 +3,7 @@ import { openaiAdapter } from "./openai";
 import { ollamaAdapter } from "./ollama";
 import { anthropicAdapter, anthropicPrefillSupported } from "./anthropic";
 import { geminiAdapter } from "./gemini";
+import { isLlamaServer } from "../flavor";
 
 const registry: Partial<Record<ProviderKind, ProviderAdapter>> = {
   openai: openaiAdapter,
@@ -12,13 +13,13 @@ const registry: Partial<Record<ProviderKind, ProviderAdapter>> = {
 };
 
 /**
- * Whether the provider can continue a partial reply (assistant prefill): Ollama, llama.cpp and LM Studio
+ * Whether the provider can continue a partial reply (assistant prefill): Ollama, llama.cpp (also behind llama-swap) and LM Studio
  * continue a trailing assistant message, Anthropic natively (Claude models before 4.6 only; newer ones
  * reject it), Gemini a trailing model turn. Hosted OpenAI-compatible APIs answer it instead, so Continue /
  * "Start reply with…" are hidden for them.
  */
 export function canContinue(cfg: Pick<ProviderConfig, "kind" | "flavor">, modelId: string): boolean {
-  if (cfg.kind === "openai") return cfg.flavor === "llamacpp" || cfg.flavor === "lmstudio";
+  if (cfg.kind === "openai") return isLlamaServer(cfg.flavor) || cfg.flavor === "lmstudio";
   if (cfg.kind === "anthropic") return anthropicPrefillSupported(modelId);
   return cfg.kind === "ollama" || cfg.kind === "gemini";
 }
@@ -58,6 +59,7 @@ export interface ProviderPreset {
 export const PRESETS: ProviderPreset[] = [
   { id: "ollama", name: "Ollama", kind: "ollama", baseUrl: "http://localhost:11434", needsKey: false },
   { id: "llamacpp", name: "llama.cpp server", kind: "openai", baseUrl: "http://localhost:8080/v1", needsKey: false, flavor: "llamacpp" },
+  { id: "llamaswap", name: "llama-swap", kind: "openai", baseUrl: "http://localhost:8080/v1", needsKey: false, flavor: "llamaswap" },
   { id: "lmstudio", name: "LM Studio", kind: "openai", baseUrl: "http://localhost:1234/v1", needsKey: false, flavor: "lmstudio" },
   { id: "openai", name: "OpenAI", kind: "openai", baseUrl: "https://api.openai.com/v1", needsKey: true, flavor: "generic", keyUrl: "https://platform.openai.com/api-keys" },
   { id: "anthropic", name: "Anthropic (Claude)", kind: "anthropic", baseUrl: "https://api.anthropic.com", needsKey: true, keyUrl: "https://console.anthropic.com/settings/keys" },
@@ -94,12 +96,17 @@ export function isLocalUrl(baseUrl: string): boolean {
 }
 
 /**
- * Providers saved before v2 have no flavor. An OpenAI-compatible one on a local/LAN address may be
- * llama.cpp or LM Studio, so it is worth one detection pass (hosted URLs never are probed).
+ * Providers saved before v2 have no flavor, and ones detected before llama-swap support was added were
+ * stored as "generic". An OpenAI-compatible one on a local/LAN address may be llama.cpp, llama-swap or
+ * LM Studio, so it is worth one detection pass per session (hosted URLs never are probed).
  */
 export const needsFlavorDetection = (p: Pick<ProviderConfig, "kind" | "flavor" | "baseUrl">) =>
-  p.kind === "openai" && p.flavor === undefined && isLocalUrl(p.baseUrl);
+  p.kind === "openai" && (p.flavor === undefined || p.flavor === "generic") && isLocalUrl(p.baseUrl);
 
-/** A server on this machine or the LAN: Ollama, llama.cpp / LM Studio, or any provider on a local URL. */
+/** Whether Refresh models / Test connection should (re-)identify the server: unknown, or any local URL. */
+export const shouldDetectFlavor = (p: Pick<ProviderConfig, "kind" | "flavor" | "baseUrl">) =>
+  p.kind === "openai" && (p.flavor === undefined || isLocalUrl(p.baseUrl));
+
+/** A server on this machine or the LAN: Ollama, llama.cpp / llama-swap / LM Studio, or any provider on a local URL. */
 export const isLocalProvider = (cfg: Pick<ProviderConfig, "kind" | "flavor" | "baseUrl">) =>
-  cfg.kind === "ollama" || (cfg.kind === "openai" && (cfg.flavor === "llamacpp" || cfg.flavor === "lmstudio")) || isLocalUrl(cfg.baseUrl);
+  cfg.kind === "ollama" || (cfg.kind === "openai" && (isLlamaServer(cfg.flavor) || cfg.flavor === "lmstudio")) || isLocalUrl(cfg.baseUrl);

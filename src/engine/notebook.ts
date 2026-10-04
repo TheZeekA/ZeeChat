@@ -8,6 +8,7 @@ import { requestParams } from "./params";
 import { joinUrl, openStream } from "./providers/common";
 import { keepAliveValue, ollamaUsage } from "./providers/ollama";
 import { headersFor, serverRoot } from "./providers/openai";
+import { isLlamaServer } from "./flavor";
 import { markSlotsUnknown } from "./slots";
 import { createSseParser } from "./sse";
 import type { ChatRequest, GenParams, ProviderConfig, Settings, StreamEvent, UsageEvent } from "./types";
@@ -20,7 +21,8 @@ export const DEFAULT_NOTEBOOK_MAX_TOKENS = 512;
 /** How a provider does raw completion; undefined = it can't (Anthropic, Gemini). */
 export function completionBackend(cfg: Pick<ProviderConfig, "kind" | "flavor">): CompletionBackend | undefined {
   if (cfg.kind === "ollama") return "ollama";
-  if (cfg.kind === "openai") return cfg.flavor === "llamacpp" ? "llamacpp" : "openai";
+  // llama-swap routes `/completion` by the body's `model` to that model's llama-server.
+  if (cfg.kind === "openai") return isLlamaServer(cfg.flavor) ? "llamacpp" : "openai";
   return undefined;
 }
 
@@ -232,7 +234,10 @@ export function completionRequest(cfg: ProviderConfig, req: CompletionRequest): 
     case "ollama":
       return { url: joinUrl(cfg.baseUrl, "/api/generate"), body: buildOllamaGenerateBody(req.model, req.prompt, req.params) };
     case "llamacpp":
-      return { url: joinUrl(serverRoot(cfg.baseUrl), "/completion"), body: buildLlamacppCompletionBody(req.prompt, req.params) };
+      return {
+        url: joinUrl(serverRoot(cfg.baseUrl), "/completion"),
+        body: { ...(cfg.flavor === "llamaswap" ? { model: req.model } : {}), ...buildLlamacppCompletionBody(req.prompt, req.params) },
+      };
     case "openai":
       return { url: joinUrl(cfg.baseUrl, "/completions"), body: buildOpenAICompletionBody(req.model, req.prompt, req.params, cfg.flavor) };
     default:
@@ -248,7 +253,7 @@ export async function* streamCompletion(cfg: ProviderConfig, apiKey: string | un
     return;
   }
   // llama.cpp: the completion takes any free slot (possibly a chat's persisted one).
-  if (completionBackend(cfg) === "llamacpp") markSlotsUnknown(cfg);
+  if (completionBackend(cfg) === "llamacpp") markSlotsUnknown(cfg, req.model);
   const opened = await openStream(
     { url: r.url, method: "POST", headers: headersFor(cfg, apiKey), body: JSON.stringify(r.body), signal },
     { name: cfg.name, baseUrl: cfg.baseUrl },

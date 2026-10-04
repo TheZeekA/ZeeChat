@@ -140,7 +140,8 @@ test("pulls with a progress bar", async () => {
 test("empty state without local providers", () => {
   useProviders.setState({ providers: [hosted], loaded: true });
   render(<ModelsTab />);
-  expect(screen.getByText(/Add an Ollama, llama\.cpp or LM Studio provider/)).toBeInTheDocument();
+  expect(screen.getByText(/Add an Ollama, llama\.cpp, llama-swap or LM Studio provider/)).toBeInTheDocument();
+  expect(screen.queryByRole("list", { name: "Unrecognised local providers" })).toBeNull();
   expect(screen.getByRole("button", { name: /server tips/i })).toBeInTheDocument();
 });
 

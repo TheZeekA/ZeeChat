@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { db, secrets, toAppError } from "../engine/ipc";
 import { cleanParams } from "../engine/params";
-import { getAdapter, needsFlavorDetection, presetFlavor } from "../engine/providers";
+import { getAdapter, needsFlavorDetection, presetFlavor, shouldDetectFlavor } from "../engine/providers";
 import type { GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind } from "../engine/types";
 
 export const secretKeyFor = (providerId: string) => `provider:${providerId}`;
@@ -26,8 +26,9 @@ interface ProvidersState {
   /** Stores per-model generation overrides (undefined/empty clears them). */
   setModelParams(providerId: string, modelId: string, params: GenParams | undefined): Promise<void>;
   /**
-   * Fire-and-forget, once per provider per session: detects the flavor of a pre-v2 local
-   * OpenAI-compatible provider (refreshModels stores it) so later turns get llama.cpp/LM Studio features.
+   * Fire-and-forget, once per provider per session: detects the flavor of a local OpenAI-compatible
+   * provider stored without one or as "generic" (refreshModels stores it) so later turns get
+   * llama.cpp / llama-swap / LM Studio features. Also run for every such provider on load().
    */
   ensureFlavor(id: string): void;
   modelOptions(): ModelOption[];
@@ -39,7 +40,13 @@ const flavorChecked = new Set<string>();
 /** Fields the user edits; everything else (context length, think levels, size…) comes from the server. */
 const USER_MODEL_KEYS = ["label", "vision", "tools", "params"] as const;
 
-/** Fresh listing merged with user overrides (vision/tools/label/params) kept from the stored list. */
+/** Server facts kept from the stored list when the fresh one lacks them (llama-swap only reports n_ctx while loaded). */
+const STICKY_MODEL_KEYS = ["contextLength"] as const;
+
+/**
+ * Fresh listing merged with user overrides (vision/tools/label/params) kept from the stored list, and the
+ * last known context length kept when the server doesn't report one this time.
+ */
 export function mergeModelLists(stored: ModelInfo[], fresh: ModelInfo[]): ModelInfo[] {
   const overrides = new Map(stored.map((m) => [m.id, m]));
   return fresh.map((m) => {
@@ -49,22 +56,34 @@ export function mergeModelLists(stored: ModelInfo[], fresh: ModelInfo[]): ModelI
     for (const k of USER_MODEL_KEYS) {
       if (o[k] !== undefined) out[k] = o[k];
     }
+    for (const k of STICKY_MODEL_KEYS) {
+      if (out[k] === undefined && o[k] !== undefined) out[k] = o[k];
+    }
     return out as unknown as ModelInfo;
   });
 }
 
 /**
- * Lists models, identifying the server behind an OpenAI-compatible URL the first time round (hosted
- * preset URLs are known to be generic and never probed). Returns the config with its flavor filled in.
+ * Lists models, identifying the server behind an OpenAI-compatible URL: the first time round, and every
+ * time for a local/LAN URL (the server behind a port can change; the probes are read-only GETs that never
+ * load a model). Hosted preset URLs are known to be generic and never probed. A detection that only finds
+ * "generic" never replaces a specific server type set earlier (by hand or detected; a probe may just have
+ * failed). Returns the config with its flavor filled in.
  */
 async function listWithFlavor(p: ProviderConfig, apiKey: string | undefined): Promise<{ cfg: ProviderConfig; models: ModelInfo[] }> {
   const adapter = getAdapter(p.kind);
+  if (p.kind !== "openai" || !adapter.detectFlavor || !shouldDetectFlavor(p)) return { cfg: p, models: await adapter.listModels(p, apiKey) };
+  if (presetFlavor(p) === "generic") {
+    const cfg: ProviderConfig = { ...p, flavor: p.flavor ?? "generic" };
+    return { cfg, models: await adapter.listModels(cfg, apiKey) };
+  }
+  // The plain listing first: an unreachable server fails here, before any probing.
   let models = await adapter.listModels(p, apiKey);
-  if (p.kind !== "openai" || p.flavor || !adapter.detectFlavor) return { cfg: p, models };
-  const flavor = presetFlavor(p) === "generic" ? "generic" : await adapter.detectFlavor(p, apiKey);
+  const detected = await adapter.detectFlavor(p, apiKey);
+  const flavor = detected === "generic" && p.flavor ? p.flavor : detected;
   const cfg = { ...p, flavor };
   // Local servers know more than /models says (context length, vision): list again with the flavor set.
-  if (flavor !== "generic") models = await adapter.listModels(cfg, apiKey);
+  if (flavor !== "generic" && flavor !== p.flavor) models = await adapter.listModels(cfg, apiKey);
   return { cfg, models };
 }
 
@@ -76,6 +95,9 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     try {
       const providers = await db.listProviders();
       set({ providers, loaded: true });
+      // Local servers stored without a recognised type (pre-v2, or llama-swap before it was supported):
+      // one cheap detection pass per session, in the background.
+      for (const p of providers) if (p.enabled) get().ensureFlavor(p.id);
     } catch (e) {
       console.error("Failed to load providers", e);
       set({ loaded: true });

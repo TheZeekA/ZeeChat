@@ -52,7 +52,7 @@ pub struct Provider {
     pub enabled: bool,
     pub models: Value,
     pub headers: Value,
-    /// Server behind an OpenAI-compatible URL ("llamacpp" | "lmstudio" | "generic"). Added in schema v2.
+    /// Server behind an OpenAI-compatible URL ("llamacpp" | "llamaswap" | "lmstudio" | "generic"). Added in schema v2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flavor: Option<String>,
 }

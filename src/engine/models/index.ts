@@ -4,6 +4,7 @@ import { serverRoot } from "../providers/openai";
 import type { ProviderConfig } from "../types";
 import { headersFor, tryGetJson, type Endpoint } from "./common";
 import { isRouterListing, llamaRouterManager, llamaSingleManager } from "./llamacpp";
+import { llamaSwapManager } from "./llamaswap";
 import { lmStudioManager, lmStudioV0Manager } from "./lmstudio";
 import { ollamaManager } from "./ollama";
 import type { ModelManager } from "./types";
@@ -11,9 +12,9 @@ import type { ModelManager } from "./types";
 export * from "./types";
 export { ollamaManager, DEFAULT_KEEP_ALIVE } from "./ollama";
 
-/** Providers the Models tab manages: Ollama, llama.cpp and LM Studio. */
+/** Providers the Models tab manages: Ollama, llama.cpp, llama-swap and LM Studio. */
 export const isManagedProvider = (p: Pick<ProviderConfig, "kind" | "flavor">) =>
-  p.kind === "ollama" || (p.kind === "openai" && (p.flavor === "llamacpp" || p.flavor === "lmstudio"));
+  p.kind === "ollama" || (p.kind === "openai" && (p.flavor === "llamacpp" || p.flavor === "llamaswap" || p.flavor === "lmstudio"));
 
 export const BACKEND_LABEL: Record<ModelManager["backend"], string> = {
   ollama: "Ollama",
@@ -21,6 +22,7 @@ export const BACKEND_LABEL: Record<ModelManager["backend"], string> = {
   "llamacpp-single": "llama.cpp (single model)",
   lmstudio: "LM Studio",
   "lmstudio-v0": "LM Studio (legacy API)",
+  llamaswap: "llama-swap",
 };
 
 /**
@@ -35,6 +37,7 @@ export async function createManager(cfg: ProviderConfig, apiKey?: string): Promi
   if (cfg.flavor === "llamacpp") {
     return isRouterListing(await tryGetJson(ep, "/models")) ? llamaRouterManager(ep) : llamaSingleManager(ep);
   }
+  if (cfg.flavor === "llamaswap") return llamaSwapManager(cfg, apiKey, ep);
   if (cfg.flavor === "lmstudio") {
     const v1 = await tryGetJson<{ models?: unknown }>(ep, "/api/v1/models");
     return Array.isArray(v1?.models) ? lmStudioManager(ep) : lmStudioV0Manager(ep);
