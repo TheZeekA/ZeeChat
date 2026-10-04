@@ -145,6 +145,12 @@ test("empty state without local providers", () => {
   expect(screen.getByRole("button", { name: /server tips/i })).toBeInTheDocument();
 });
 
+test("the KV cache type picker is shown for Ollama", async () => {
+  serveOllama();
+  render(<ModelsTab />);
+  expect(await screen.findByRole("combobox", { name: "KV cache type" })).toHaveValue("f16");
+});
+
 test("server tips expand with copy buttons", async () => {
   serveOllama();
   render(<ModelsTab />);

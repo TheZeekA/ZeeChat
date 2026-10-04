@@ -9,7 +9,7 @@ vi.mock("../../engine/ipc", async (orig) => ({
   system: { gpuInfo: vi.fn().mockResolvedValue({ adapters: [], totalRam: 32e9, availableRam: 20e9 }) },
 }));
 
-import { ModelsTab, launchSummary, unrecognisedLocal } from "./ModelsTab";
+import { ModelsTab, kvCacheLabel, launchSummary, unrecognisedLocal } from "./ModelsTab";
 import { useProviders } from "../../stores/providers";
 import { useSettings } from "../../stores/settings";
 import { DEFAULT_SETTINGS } from "../../engine/settingsDefaults";
@@ -62,6 +62,8 @@ beforeEach(() => {
 test("helpers", () => {
   expect(launchSummary({ cmd: "", flags: [], ctxSize: 65536, cacheTypeK: "q8_0", cacheTypeV: "q8_0", gpuLayers: "999", port: 6103 })).toBe("ctx 65,536 · KV q8_0 · ngl 999 · port 6103");
   expect(launchSummary({ cmd: "", flags: [], cacheTypeV: "q4_0" })).toBe("KV f16/q4_0");
+  expect(kvCacheLabel({ cmd: "", flags: [] })).toBeUndefined();
+  expect(kvCacheLabel({ cmd: "", flags: [], cacheTypeK: "q8_0", cacheTypeV: "q8_0" })).toBe("q8_0");
   expect(unrecognisedLocal([swap, hosted, { ...swap, id: "g", flavor: "generic" }, { ...swap, id: "u", flavor: undefined }, { ...swap, id: "off", flavor: "generic", enabled: false }]).map((p) => p.id)).toEqual(["g", "u"]);
 });
 
@@ -78,8 +80,9 @@ test("lists llama-swap models with status, names and launch flags; the info draw
   expect(qwen).toHaveTextContent("Loaded");
   expect(qwen).toHaveTextContent("ctx 65,536 · KV q8_0 · ngl 999 · port 6103");
   expect(qwen).toHaveTextContent("Q4_K_M");
-  // KV-cache type the server runs with, next to the fit estimate's KV setting
-  expect(screen.getByText("server: q8_0")).toBeInTheDocument();
+  // KV-cache type comes read-only from the running model's launch flags; the Ollama-only picker is hidden
+  expect(screen.queryByRole("combobox", { name: "KV cache type" })).toBeNull();
+  expect(screen.getByText("from launch flags").parentElement).toHaveTextContent("KV cacheq8_0from launch flags");
 
   fireEvent.click(within(qwen).getByRole("button", { name: "Info for qwen38" }));
   expect(await within(qwen).findByText("--cache-type-k")).toBeInTheDocument();
