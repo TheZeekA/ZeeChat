@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { db, kb, secrets, toAppError } from "../engine/ipc";
 import { retrieve } from "../engine/rag";
-import { canContinue, getAdapter, isLocalUrl } from "../engine/providers";
+import { canContinue, getAdapter, isLocalProvider } from "../engine/providers";
 import { endReasoning, reasoningControlSupported } from "../engine/providers/openai";
 import { requestParams } from "../engine/params";
 import { runTurn, type LiveState, type RunnerDeps } from "../engine/runner";
@@ -14,6 +14,7 @@ import { utilityTarget } from "../engine/utility";
 import { generateTitle } from "../engine/title";
 import { canTokenize, exactCounter, primeTokenCounts } from "../engine/tokenize";
 import { enabledTools } from "../engine/tools/registry";
+import { prepareSlot, saveSlot, slotCacheEnabled } from "../engine/slots";
 import {
   branchInfo,
   buildTree,
@@ -107,6 +108,17 @@ let controller: AbortController | null = null;
 let liveTarget: { cfg: ProviderConfig; apiKey?: string; modelId: string } | null = null;
 /** Set by the Answer-now fallback: once this run has stopped, continue the reply without thinking. */
 let answerNowAfter: AbortSignal | null = null;
+/** Last chat that ran on a llama.cpp server with slot persistence: its cache is saved when the user leaves it. */
+let slotRun: { cfg: ProviderConfig; apiKey?: string; convId: string } | null = null;
+
+/** Leaving a chat (opening another / a new one): save its llama.cpp slot cache in the background. */
+function leaveSlot(nextId: string | null) {
+  const run = slotRun;
+  if (!run || run.convId === nextId) return;
+  slotRun = null;
+  void saveSlot(run.cfg, run.apiKey, run.convId).catch(() => {});
+}
+
 /** provider::model → when a reply from it last finished (this session). */
 const lastUsed = new Map<string, number>();
 
@@ -156,8 +168,7 @@ async function knowledgeRetriever(conversationId: string): Promise<RunnerDeps["r
     );
 }
 
-export const isLocalProvider = (cfg: ProviderConfig) =>
-  cfg.kind === "ollama" || (cfg.kind === "openai" && (cfg.flavor === "llamacpp" || cfg.flavor === "lmstudio")) || isLocalUrl(cfg.baseUrl);
+export { isLocalProvider };
 
 /** Resolves the provider + model for a conversation (falls back to the first enabled provider/model). */
 function resolveTarget(conv: Conversation | undefined): { cfg: ProviderConfig; modelId: string } | undefined {
@@ -263,6 +274,13 @@ export const useChat = create<ChatState>((set, get) => {
       }
     };
 
+    // llama.cpp slot persistence: the chat's own slot, its saved cache restored first (never blocks the reply).
+    let idSlot: number | undefined;
+    if (slotCacheEnabled(cfg, settings)) {
+      idSlot = await prepareSlot(cfg, apiKey, conv.id).catch(() => undefined);
+      if (idSlot !== undefined) slotRun = { cfg, apiKey, convId: conv.id };
+    }
+
     let final: Message | undefined;
     try {
       final = await runTurn({
@@ -275,7 +293,8 @@ export const useChat = create<ChatState>((set, get) => {
         prefill: canContinue(cfg) ? opts.prefill : undefined,
         continueFrom: opts.continueFrom,
         noThink: opts.noThink,
-        tools: enabledTools(settings),
+        tools: enabledTools(settings, conv.params?.tools),
+        idSlot,
         signal,
         countTokens: canTokenize(cfg)
           ? async (msgs) => {
@@ -376,6 +395,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     async open(id) {
       if (get().streaming) get().stop();
+      leaveSlot(id);
       set({ activeId: id, ...view([], undefined), error: undefined });
       try {
         const [nodes, stored] = await Promise.all([db.listMessages(id), db.getConversation(id).catch(() => undefined)]);
@@ -388,6 +408,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     newChat() {
       if (get().streaming) get().stop();
+      leaveSlot(null);
       set({ activeId: null, ...view([], undefined), error: undefined, draft: {} });
     },
 

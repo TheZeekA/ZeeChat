@@ -195,3 +195,25 @@ export function requestParams(
   if (reasoning !== undefined) out.reasoning = reasoning;
   return out;
 }
+
+/** Tool-call temperature used when `settings.generation.toolTemperature` is unset. */
+export const DEFAULT_TOOL_TEMPERATURE = 0.3;
+
+/**
+ * Temperature for the rounds that follow a tool result: local providers only (small models call tools
+ * more reliably when cooler), never when the chat pins its own temperature, and never above the
+ * temperature the request would use anyway. Undefined = leave the request alone.
+ */
+export function toolRoundTemperature(
+  local: boolean,
+  settings: Settings,
+  conv: Pick<Conversation, "params"> | undefined,
+  resolved: number | undefined,
+): number | undefined {
+  if (!local || conv?.params?.temperature !== undefined) return undefined;
+  const setting = settings.generation.toolTemperature;
+  if (setting === null) return undefined;
+  const target = setting ?? DEFAULT_TOOL_TEMPERATURE;
+  if (typeof target !== "number" || !Number.isFinite(target) || target < 0) return undefined;
+  return resolved !== undefined && resolved < target ? resolved : target;
+}

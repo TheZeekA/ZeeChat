@@ -112,7 +112,7 @@ export function ToolsTab() {
           <Switch id="tool-calc" label="Calculator" checked={tools.calculator.enabled} onChange={(v) => void update({ tools: { calculator: { enabled: v } } })} />
         </Row>
       </Section>
-      <p className="text-xs text-tertiary">Tools are only sent to models that support function calling. You can toggle them per model from the Tools button in the composer.</p>
+      <p className="text-xs text-tertiary">These are the defaults for new chats. Tools are only sent to models that support function calling. The Tools button in the composer switches them for one chat (and can save that choice as the default).</p>
     </div>
   );
 }

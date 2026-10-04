@@ -100,6 +100,20 @@ export interface ConversationParams extends GenParams {
   contextSummary?: ContextSummary;
   /** "Show token confidence": request logprobs (Ollama / OpenAI-compatible providers only). */
   logprobs?: boolean;
+  /** Per-chat tool selection (Tools popover); absent keys follow the global defaults. */
+  tools?: ToolSelection;
+}
+
+/**
+ * Which tools are on: built-ins by key, MCP servers by server id (all of a server's tools at once).
+ * Used as a per-chat override over `Settings.tools` (absent = inherit).
+ */
+export interface ToolSelection {
+  webSearch?: boolean;
+  fetchUrl?: boolean;
+  datetime?: boolean;
+  calculator?: boolean;
+  mcp?: Record<string, boolean>;
 }
 
 export interface Conversation {
@@ -238,6 +252,8 @@ export interface Settings {
     fetchUrl: { enabled: boolean };
     datetime: { enabled: boolean };
     calculator: { enabled: boolean };
+    /** Default on/off per MCP server id for new chats (absent = on while the server runs). */
+    mcp?: Record<string, boolean>;
   };
   /** Global generation defaults (between the model-card preset and per-model overrides). */
   generation: GenParams & {
@@ -249,6 +265,11 @@ export interface Settings {
     usePresets: boolean;
     /** Default overflow policy (chats may override it). */
     overflow: OverflowPolicy;
+    /**
+     * Temperature for the rounds that follow a tool result, local providers only, unless the chat pins
+     * its own temperature (never raises the resolved one). Unset = 0.3; null = off.
+     */
+    toolTemperature?: number | null;
   };
   mcpServers: McpServerConfig[];
   /**
@@ -264,6 +285,11 @@ export interface Settings {
   kvCacheType?: "f16" | "q8_0" | "q4_0";
   /** Knowledge bases (Settings → Knowledge). */
   knowledge: KnowledgeSettings;
+  /**
+   * llama.cpp: give each chat a stable server slot and save/restore its KV cache to disk on chat switch
+   * (`/slots` save/restore; needs `--slot-save-path`). Opt-in.
+   */
+  llamacppSlotCache?: boolean;
 }
 
 export interface KnowledgeSettings {
@@ -302,6 +328,8 @@ export interface ChatRequest extends Omit<GenParams, "think"> {
   prefill?: string;
   /** Ask for token log-probabilities (top 5 alternatives); only set for providers that support them. */
   logprobs?: boolean;
+  /** llama.cpp: run on this server slot (`id_slot`; slot persistence). */
+  idSlot?: number;
   stream: true;
 }
 

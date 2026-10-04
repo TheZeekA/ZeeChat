@@ -529,3 +529,9 @@ describe("endReasoning (Answer now)", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+test("id_slot is sent to llama.cpp only", () => {
+  expect(buildOpenAIBody({ ...plain, idSlot: 3 }, "llamacpp").id_slot).toBe(3);
+  expect(buildOpenAIBody(plain, "llamacpp").id_slot).toBeUndefined();
+  for (const flavor of ["generic", "lmstudio"] as const) expect(buildOpenAIBody({ ...plain, idSlot: 3 }, flavor).id_slot).toBeUndefined();
+});

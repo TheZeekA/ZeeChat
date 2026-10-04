@@ -35,3 +35,39 @@ test("calls without index are keyed by id", () => {
   a.push({ id: "x", argsDelta: "1}" });
   expect(a.finish()).toEqual([{ id: "x", name: "a", args: { k: 1 } }]);
 });
+
+describe("lenient JSON repair", () => {
+  const parse = (raw: string) => {
+    const a = createToolCallAccumulator();
+    a.push({ index: 0, id: "c", name: "t", argsDelta: raw });
+    return a.finish()[0];
+  };
+
+  test("strict JSON is not marked repaired", () => {
+    expect(parse('{"a":1}')).toEqual({ id: "c", name: "t", args: { a: 1 } });
+  });
+
+  test.each([
+    ['```json\n{"q": "rust"}\n```', { q: "rust" }],
+    ['```\n{"q": "rust"}\n```', { q: "rust" }],
+    ['{"q": "rust", "n": [1, 2,],}', { q: "rust", n: [1, 2] }],
+    ["{'q': 'rust lang', 'n': 2}", { q: "rust lang", n: 2 }],
+    ["{'q': 'say \"hi\"'}", { q: 'say "hi"' }],
+    ["{'q': 'it\\'s'}", { q: "it's" }],
+    ["{q: 'x', limit: 3}", { q: "x", limit: 3 }],
+    ['{"a": True, "b": False, "c": None}', { a: true, b: false, c: null }],
+    ['{"text": "line1\nline2"}', { text: "line1\nline2" }],
+    ['"{\\"q\\": \\"x\\"}"', { q: "x" }],
+  ])("repairs %s", (raw, expected) => {
+    expect(parse(raw)).toEqual({ id: "c", name: "t", args: expected, repaired: true });
+  });
+
+  test("strings are left alone (no Python literal / key rewriting inside them)", () => {
+    expect(parse("{'q': 'True: None, x,]'}").args).toEqual({ q: "True: None, x,]" });
+  });
+
+  test("hopeless input still reports a parse error", () => {
+    expect(parse("{'q': ").parseError).toMatch(/not valid JSON/);
+    expect(parse("[1, 2]").parseError).toBe("the arguments are not a JSON object");
+  });
+});

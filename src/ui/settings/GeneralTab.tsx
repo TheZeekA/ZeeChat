@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { OverflowPolicy } from "../../engine/types";
 import { useProviders } from "../../stores/providers";
 import { OVERFLOW_HINT, OVERFLOW_LABELS, OVERFLOW_POLICIES } from "../params/overflow";
+import { DEFAULT_TOOL_TEMPERATURE } from "../../engine/params";
 import { useSettings } from "../../stores/settings";
 import { Switch } from "../common/Switch";
 import { AppIconSection } from "./AppIconSection";
@@ -197,6 +198,36 @@ export function GeneralTab() {
             checked={settings.generation.streamReasoning}
             onChange={(v) => void update({ generation: { streamReasoning: v } })}
           />
+        </Row>
+        <Row
+          label="Tool-call temperature"
+          hint="Advanced. Local models only: the temperature used for the replies that follow a tool result (never higher than the usual one, and not in chats that set their own temperature). Steadier tool calls on small models."
+          htmlFor="tool-temp"
+        >
+          <div className="flex items-center gap-2">
+            {settings.generation.toolTemperature !== null && (
+              <Input
+                id="tool-temp"
+                type="number"
+                min={0}
+                max={2}
+                step={0.05}
+                className="w-20"
+                aria-label="Tool-call temperature value"
+                value={settings.generation.toolTemperature ?? DEFAULT_TOOL_TEMPERATURE}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (e.target.value !== "" && Number.isFinite(v) && v >= 0) void update({ generation: { toolTemperature: v } });
+                }}
+              />
+            )}
+            <Switch
+              id={settings.generation.toolTemperature === null ? "tool-temp" : undefined}
+              label="Lower temperature for tool rounds"
+              checked={settings.generation.toolTemperature !== null}
+              onChange={(v) => void update({ generation: { toolTemperature: v ? undefined : null } })}
+            />
+          </div>
         </Row>
       </Section>
     </div>
