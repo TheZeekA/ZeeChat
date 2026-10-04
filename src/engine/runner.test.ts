@@ -836,3 +836,83 @@ describe("token confidence", () => {
     expect(final.meta?.notices).toEqual(["no logprobs here"]);
   });
 });
+
+describe("knowledge retrieval", () => {
+  const ok: StreamEvent[] = [
+    { type: "text", delta: "See [1]." },
+    { type: "done", finishReason: "stop" },
+  ];
+  const retrieval = (tokens = 50) => ({
+    block: "CONTEXT BLOCK",
+    sources: [{ n: 1, doc: "guide.md", heading: "Setup", kbId: "kb", chunkId: 7, score: 0.03 }],
+    tokens,
+    notices: [],
+  });
+
+  test("excerpts go in front of the latest user message of the request only; sources land on the reply", async () => {
+    const adapter = fakeAdapter([ok]);
+    const retrieve = vi.fn(async () => retrieval());
+    const history: Message[] = [
+      { ...userMsg("first"), id: "u0" },
+      { id: "a0", conversationId: "c", role: "assistant", createdAt: 11, parts: [{ type: "text", text: "r" }] },
+      { ...userMsg("how do I install?"), id: "u1" },
+    ];
+    const { deps, persisted } = makeDeps(adapter, { tools: [], messages: history, retrieve });
+    const final = await runTurn(deps);
+    // query = the latest user text; hosted model without a window → default cap
+    expect(retrieve).toHaveBeenCalledWith("how do I install?", 4000, deps.signal);
+    const sent = adapter.requests[0].messages;
+    expect(sent[2].parts).toEqual([{ type: "text", text: "CONTEXT BLOCK" }, { type: "text", text: "how do I install?" }]);
+    expect(sent[0].parts).toEqual(history[0].parts);
+    // the stored history is untouched
+    expect(history[2].parts).toHaveLength(1);
+    expect(final.meta?.sources).toEqual(retrieval().sources);
+    expect(final.meta?.retrievedTokens).toBe(50);
+    expect(persisted.at(-1)?.meta?.sources).toHaveLength(1);
+  });
+
+  test("the cap is 30% of the budget and excerpts count as fixed tokens for overflow", async () => {
+    const adapter = fakeAdapter([ok]);
+    // window 2000 → budget 1500 → cap 450
+    const retrieve = vi.fn(async () => retrieval(450));
+    const long = (c: string) => c.repeat(2000);
+    const history: Message[] = [
+      { id: "u0", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: long("0") }] },
+      { id: "a0", conversationId: "c", role: "assistant", createdAt: 2, parts: [{ type: "text", text: long("r") }] },
+      { id: "now", conversationId: "c", role: "user", createdAt: 3, parts: [{ type: "text", text: "and now?" }] },
+    ];
+    const { deps } = makeDeps(adapter, { cfg: cfg([{ id: "m", contextLength: 2000 }]), tools: [], messages: history, retrieve });
+    const final = await runTurn(deps);
+    expect(retrieve).toHaveBeenCalledWith("and now?", 450, deps.signal);
+    // ~1160 tokens of history + 450 of excerpts exceed 1500 → the oldest turn is dropped
+    expect(adapter.requests[0].messages.map((m) => m.id)).toEqual(["now"]);
+    expect(final.meta?.contextDropped).toBe(2);
+    // without excerpts everything fits
+    const plain = fakeAdapter([ok]);
+    await runTurn(makeDeps(plain, { cfg: cfg([{ id: "m", contextLength: 2000 }]), tools: [], messages: history }).deps);
+    expect(plain.requests[0].messages).toHaveLength(3);
+  });
+
+  test("retrieval notices and failures are shown; the reply still runs", async () => {
+    const adapter = fakeAdapter([ok]);
+    const { deps } = makeDeps(adapter, { tools: [], retrieve: async () => ({ ...retrieval(), notices: ["used keyword search only"] }) });
+    expect((await runTurn(deps)).meta?.notices).toEqual(["used keyword search only"]);
+    const failing = fakeAdapter([ok]);
+    const r = await runTurn(makeDeps(failing, { tools: [], retrieve: async () => Promise.reject(new Error("db locked")) }).deps);
+    expect(r.meta?.notices).toEqual(["Knowledge search failed: db locked"]);
+    expect(r.meta?.sources).toBeUndefined();
+    expect(failing.requests[0].messages[0].parts).toEqual([{ type: "text", text: "hi" }]);
+  });
+
+  test("nothing found or no text query: no retrieval in the request", async () => {
+    const adapter = fakeAdapter([ok]);
+    const { deps } = makeDeps(adapter, { tools: [], retrieve: async () => ({ block: "", sources: [], tokens: 0, notices: [] }) });
+    const final = await runTurn(deps);
+    expect(adapter.requests[0].messages[0].parts).toEqual([{ type: "text", text: "hi" }]);
+    expect(final.meta?.sources).toBeUndefined();
+    const retrieve = vi.fn();
+    const onlyFile: Message = { ...userMsg(""), parts: [{ type: "file", name: "a.txt", mime: "text/plain", text: "x", size: 1 }] };
+    await runTurn(makeDeps(fakeAdapter([ok]), { tools: [], messages: [onlyFile], retrieve }).deps);
+    expect(retrieve).not.toHaveBeenCalled();
+  });
+});

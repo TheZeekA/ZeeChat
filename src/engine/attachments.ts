@@ -32,8 +32,24 @@ async function collect(tasks: Array<Promise<Extracted>>): Promise<AttachmentResu
   return { parts, errors };
 }
 
-export function partsFromPaths(paths: string[]): Promise<AttachmentResult> {
-  return collect(paths.map((p) => files.extractFile(p)));
+/** Where a picked/dropped file part came from (kept outside the part so it is never persisted). */
+const sourcePaths = new WeakMap<Part, string>();
+
+/** The file a part was read from, when it came from disk ("Index instead of pasting" re-reads it in full). */
+export const sourcePathOf = (p: Part) => sourcePaths.get(p);
+
+export async function partsFromPaths(paths: string[]): Promise<AttachmentResult> {
+  const settled = await Promise.allSettled(paths.map((p) => files.extractFile(p)));
+  const parts: Part[] = [];
+  const errors: string[] = [];
+  settled.forEach((s, i) => {
+    if (s.status === "fulfilled") {
+      const part = partFromExtracted(s.value);
+      sourcePaths.set(part, paths[i]);
+      parts.push(part);
+    } else errors.push(toAppError(s.reason).message);
+  });
+  return { parts, errors };
 }
 
 export async function pickFiles(): Promise<AttachmentResult> {

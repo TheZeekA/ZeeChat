@@ -126,6 +126,54 @@ UPDATE conversations SET active_leaf_id = (
 CREATE INDEX idx_messages_parent ON messages(parent_id);
 "#;
 
+/// v4: local knowledge bases (RAG). Chunk ids are integers so they double as the FTS rowid.
+/// `kb_chunks_fts` rows are inserted by hand (like `messages_fts`); a trigger removes them so
+/// cascading deletes (KB → documents → chunks) never leave stale index rows behind.
+/// `ephemeral` KBs hold large chat attachments ("Index instead of pasting") and die with their chat.
+const SCHEMA_V4: &str = r#"
+CREATE TABLE knowledge_bases (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  embed_provider_id TEXT NOT NULL,
+  embed_model TEXT NOT NULL,
+  dims INTEGER,
+  ephemeral INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE kb_documents (
+  id TEXT PRIMARY KEY,
+  kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  added_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'indexing',
+  error TEXT
+);
+CREATE INDEX idx_kb_documents_kb ON kb_documents(kb_id);
+CREATE TABLE kb_chunks (
+  id INTEGER PRIMARY KEY,
+  kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+  doc_id TEXT NOT NULL REFERENCES kb_documents(id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  heading TEXT,
+  embedding BLOB
+);
+CREATE INDEX idx_kb_chunks_kb ON kb_chunks(kb_id);
+CREATE INDEX idx_kb_chunks_doc ON kb_chunks(doc_id, ord);
+CREATE VIRTUAL TABLE kb_chunks_fts USING fts5(text, kb_id UNINDEXED);
+CREATE TRIGGER kb_chunks_fts_delete AFTER DELETE ON kb_chunks BEGIN
+  DELETE FROM kb_chunks_fts WHERE rowid = old.id;
+END;
+CREATE TABLE conversation_kbs (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+  PRIMARY KEY (conversation_id, kb_id)
+);
+"#;
+
 impl Db {
     pub fn open(path: &Path) -> AppResult<Db> {
         if let Some(parent) = path.parent() {
@@ -146,7 +194,7 @@ impl Db {
         Ok(Db(Mutex::new(conn)))
     }
 
-    fn with<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
         let conn = self
             .0
             .lock()
@@ -218,6 +266,7 @@ impl Db {
         self.with(|c| {
             c.execute("DELETE FROM messages_fts WHERE conversation_id = ?1", [id])?;
             c.execute("DELETE FROM conversations_fts WHERE conversation_id = ?1", [id])?;
+            crate::kb::drop_chat_ephemeral(c, Some(id))?;
             c.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
             Ok(())
         })
@@ -226,6 +275,7 @@ impl Db {
     /// Removes every conversation, message and search index row. Providers and settings stay.
     pub fn delete_all_conversations(&self) -> AppResult<()> {
         self.with(|c| {
+            crate::kb::drop_chat_ephemeral(c, None)?;
             c.execute_batch(
                 "DELETE FROM messages_fts; DELETE FROM conversations_fts; DELETE FROM messages; DELETE FROM conversations;",
             )?;
@@ -445,7 +495,7 @@ impl Db {
 /// Brings the schema up to date, one `PRAGMA user_version` step at a time. Each step runs in a
 /// transaction together with its version bump, so a failed step leaves the database untouched.
 fn migrate(conn: &Connection) -> AppResult<()> {
-    let steps: [&str; 3] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+    let steps: [&str; 4] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in steps.iter().enumerate() {
         let target = i as i64 + 1;
@@ -773,7 +823,7 @@ mod tests {
     #[test]
     fn fresh_database_is_at_latest_version() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(user_version(&db), 3);
+        assert_eq!(user_version(&db), 4);
     }
 
     #[test]
@@ -795,7 +845,7 @@ mod tests {
         .unwrap();
 
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 3);
+        assert_eq!(user_version(&db), 4);
         let old = db.get_conversation("old").unwrap();
         assert_eq!(old.title, "Old chat");
         assert_eq!(old.system_prompt.as_deref(), Some("be terse"));
@@ -814,8 +864,29 @@ mod tests {
         // re-opening an up-to-date database is a no-op
         let conn = db.0.into_inner().unwrap();
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 3);
+        assert_eq!(user_version(&db), 4);
         assert_eq!(db.list_conversations(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migrates_v3_database_to_knowledge_base_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!("{SCHEMA_V1}{SCHEMA_V2}{SCHEMA_V3}PRAGMA user_version = 3;")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, pinned, archived) VALUES ('a', 'A', 1, 1, 'p', 'm', 0, 0);",
+        )
+        .unwrap();
+        let db = Db::init(conn).unwrap();
+        assert_eq!(user_version(&db), 4);
+        assert_eq!(db.get_conversation("a").unwrap().title, "A");
+        let kb = db.kb_create("Docs", "p", "e", false).unwrap();
+        db.kb_conversation_set("a", &[kb.id.clone()]).unwrap();
+        assert_eq!(db.kb_conversation_list("a").unwrap(), vec![kb.id]);
+        // the link goes with the chat
+        db.delete_conversation("a").unwrap();
+        let links: i64 = db.0.lock().unwrap().query_row("SELECT COUNT(*) FROM conversation_kbs", [], |r| r.get(0)).unwrap();
+        assert_eq!(links, 0);
+        assert_eq!(db.kb_list(false).unwrap().len(), 1);
     }
 
     fn child(id: &str, conv: &str, parent: Option<&str>, at: i64) -> Message {
@@ -840,7 +911,7 @@ mod tests {
         .unwrap();
 
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 3);
+        assert_eq!(user_version(&db), 4);
         let parents: Vec<(String, Option<String>)> =
             db.list_messages("a").unwrap().into_iter().map(|m| (m.id, m.parent_id)).collect();
         assert_eq!(

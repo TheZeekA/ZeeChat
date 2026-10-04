@@ -154,3 +154,45 @@ test("Start reply with is not offered for hosted OpenAI-compatible providers", (
   render(<Composer />);
   expect(screen.queryByRole("button", { name: /start reply with/i })).toBeNull();
 });
+
+describe("knowledge", () => {
+  test("the Knowledge menu attaches knowledge bases to the chat", async () => {
+    const { useKnowledge } = await import("../../stores/knowledge");
+    const toggleChatKb = vi.fn().mockResolvedValue(undefined);
+    useKnowledge.setState({
+      loaded: true,
+      chatKbIds: [],
+      kbs: [
+        { id: "kb1", name: "Handbook", embedProviderId: "p1", embedModel: "nomic-embed-text", dims: 768, ephemeral: false, createdAt: 1, updatedAt: 1, docCount: 3, chunkCount: 9, embeddedCount: 9 },
+        { id: "tmp", name: "temp.pdf", embedProviderId: "p1", embedModel: "nomic-embed-text", dims: 768, ephemeral: true, createdAt: 1, updatedAt: 1, docCount: 1, chunkCount: 1, embeddedCount: 1 },
+      ],
+      toggleChatKb,
+      syncChat: vi.fn().mockResolvedValue(undefined),
+    });
+    render(<Composer />);
+    fireEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+    const item = await screen.findByRole("menuitemcheckbox", { name: /handbook/i });
+    expect(screen.queryByRole("menuitemcheckbox", { name: /temp\.pdf/i })).toBeNull();
+    fireEvent.click(item);
+    expect(toggleChatKb).toHaveBeenCalledWith("kb1");
+
+    useKnowledge.setState({ chatKbIds: ["kb1"] });
+    expect(await screen.findByRole("button", { name: "Detach Handbook" })).toBeInTheDocument();
+  });
+
+  test("a file larger than half the context offers to index it instead of pasting", async () => {
+    const { files } = await import("../../engine/ipc");
+    const { useKnowledge } = await import("../../stores/knowledge");
+    const indexAttachment = vi.fn().mockResolvedValue(undefined);
+    useKnowledge.setState({ loaded: true, chatKbIds: [], kbs: [], indexAttachment, syncChat: vi.fn().mockResolvedValue(undefined) });
+    vi.mocked(files.extractBytes).mockResolvedValueOnce({ type: "file", name: "huge.txt", mime: "text/plain", text: "word ".repeat(8000), size: 40000 });
+    render(<Composer />);
+    const box = screen.getByRole("textbox", { name: /message/i });
+    const file = new File(["x"], "huge.txt", { type: "text/plain" });
+    fireEvent.paste(box, { clipboardData: { items: [{ kind: "file", getAsFile: () => file }], files: [file] } });
+    const offer = await screen.findByRole("button", { name: /index instead of pasting/i });
+    fireEvent.click(offer);
+    await waitFor(() => expect(indexAttachment).toHaveBeenCalledWith(expect.objectContaining({ name: "huge.txt" }), undefined));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /remove huge\.txt/i })).toBeNull());
+  });
+});

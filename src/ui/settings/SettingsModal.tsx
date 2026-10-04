@@ -1,4 +1,4 @@
-import { Database, Info, Plug, Settings as SettingsIcon, Server, Wrench, X } from "lucide-react";
+import { BookOpen, Database, Info, Plug, Settings as SettingsIcon, Server, Wrench, X } from "lucide-react";
 import { useUi, type SettingsTab } from "../../stores/ui";
 import { cn } from "../../lib/cn";
 import { BrandMark } from "../common/Brand";
@@ -7,6 +7,7 @@ import { Modal } from "../common/Modal";
 import { AboutTab } from "./AboutTab";
 import { DataTab } from "./DataTab";
 import { GeneralTab } from "./GeneralTab";
+import { KnowledgeTab } from "./KnowledgeTab";
 import { McpTab } from "./McpTab";
 import { ProvidersTab } from "./ProvidersTab";
 import { ToolsTab } from "./ToolsTab";
@@ -16,6 +17,7 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: "providers", label: "Providers", icon: <Server /> },
   { id: "tools", label: "Tools", icon: <Wrench /> },
   { id: "mcp", label: "MCP servers", icon: <Plug /> },
+  { id: "knowledge", label: "Knowledge", icon: <BookOpen /> },
   { id: "data", label: "Data", icon: <Database /> },
   { id: "about", label: "About", icon: <Info /> },
 ];
@@ -61,6 +63,7 @@ export function SettingsModal() {
           {tab === "providers" && <ProvidersTab />}
           {tab === "tools" && <ToolsTab />}
           {tab === "mcp" && <McpTab />}
+          {tab === "knowledge" && <KnowledgeTab />}
           {tab === "data" && <DataTab />}
           {tab === "about" && <AboutTab />}
           </div>

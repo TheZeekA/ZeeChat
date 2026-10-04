@@ -25,7 +25,13 @@ pub fn extract(path: &str) -> AppResult<Extracted> {
 /// Extracts an attachment from in-memory bytes (pasted images, drag-drop payloads).
 /// `mime_hint` is only used when sniffing fails.
 pub fn extract_from_bytes(name: &str, bytes: &[u8], mime_hint: Option<&str>) -> AppResult<Extracted> {
+    extract_from_bytes_limited(name, bytes, mime_hint, MAX_TEXT_CHARS)
+}
+
+/// Like `extract_from_bytes` with a custom text limit (knowledge bases index far more than a chat inlines).
+pub fn extract_from_bytes_limited(name: &str, bytes: &[u8], mime_hint: Option<&str>, limit: usize) -> AppResult<Extracted> {
     use base64::Engine;
+    let truncate = |text: String| truncate_to(text, limit);
     let size = bytes.len() as u64;
     let sniffed = infer::get(bytes).map(|t| t.mime_type().to_string());
     let kind = sniffed.or_else(|| mime_hint.map(|m| m.to_string())).unwrap_or_default();
@@ -95,16 +101,16 @@ fn looks_like_text(text: &str) -> bool {
     control * 100 < text.chars().count().max(1)
 }
 
-fn truncate(text: String) -> String {
-    if text.chars().count() <= MAX_TEXT_CHARS {
+fn truncate_to(text: String, limit: usize) -> String {
+    if text.chars().count() <= limit {
         return text;
     }
-    let mut out: String = text.chars().take(MAX_TEXT_CHARS).collect();
+    let mut out: String = text.chars().take(limit).collect();
     out.push_str("\n[truncated]");
     out
 }
 
-fn clean_text(text: &str) -> String {
+pub(crate) fn clean_text(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(|l| l.trim_end()).collect();
     let mut out = lines.join("\n");
     while out.contains("\n\n\n") {

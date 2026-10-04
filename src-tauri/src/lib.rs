@@ -4,6 +4,7 @@ pub mod error;
 pub mod fetch;
 pub mod files;
 pub mod http;
+pub mod kb;
 pub mod logs;
 pub mod mcp;
 pub mod search;
@@ -38,6 +39,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             logs::install_panic_hook(dir.join("logs"));
             let db = db::Db::open(&dir.join("zeechat.db"))?;
+            let _ = db.kb_cleanup_ephemeral();
             app.manage(db);
             app.manage(http::HttpState::new());
             app.manage(mcp::McpState::default());
@@ -80,6 +82,22 @@ pub fn run() {
             write_text_file,
             app_data_dir,
             appicon::apply_app_icon,
+            kb::kb_list,
+            kb::kb_create,
+            kb::kb_update,
+            kb::kb_reset_embeddings,
+            kb::kb_delete,
+            kb::kb_list_documents,
+            kb::kb_delete_document,
+            kb::kb_set_document_status,
+            kb::kb_prepare_document,
+            kb::kb_prepare_text,
+            kb::kb_pending_chunks,
+            kb::kb_store_embeddings,
+            kb::kb_search,
+            kb::kb_get_chunks,
+            kb::kb_conversation_list,
+            kb::kb_conversation_set,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

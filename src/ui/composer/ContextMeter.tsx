@@ -34,6 +34,7 @@ function Breakdown({ usage, policy }: { usage: ContextUsage; policy: OverflowPol
     ["History", usage.history],
     ["Attachments", usage.attachments],
     ["Draft", usage.draft],
+    ...(usage.knowledge ? [["Knowledge (expected)", usage.knowledge] as [string, number]] : []),
     ["Reserved for the reply", usage.reserved],
   ];
   return (
