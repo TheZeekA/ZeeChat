@@ -197,7 +197,7 @@ export function ParamsEditor({ value, inherited, onChange, fields, idPrefix, max
                 id={`${idPrefix}-keepAlive`}
                 list={`${idPrefix}-keepAlive-options`}
                 className="w-28"
-                placeholder={inherited.keepAlive ?? "server default"}
+                placeholder={inherited.keepAlive ?? "default"}
                 value={value.keepAlive ?? ""}
                 onChange={(e) => set("keepAlive", e.target.value.trim() || undefined)}
               />

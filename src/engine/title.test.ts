@@ -54,3 +54,12 @@ test("generateTitle falls back on error or empty output", async () => {
   const empty = adapterYielding([{ type: "done", finishReason: "stop" }]);
   expect(await generateTitle(empty, cfg, undefined, "m", "explain monads", new AbortController().signal)).toBe("explain monads");
 });
+
+test("generateTitle turns reasoning off for thinking models (and leaves it unset otherwise)", async () => {
+  const a = adapterYielding([{ type: "text", delta: "Sky colour" }, { type: "done", finishReason: "stop" }]);
+  await generateTitle(a, cfg, undefined, "m", "why is the sky blue?", new AbortController().signal, { numCtx: 8192, reasoning: true });
+  await generateTitle(a, cfg, undefined, "m", "why is the sky blue?", new AbortController().signal, { numCtx: 8192 });
+  expect((a.requests[0] as { reasoning?: unknown; numCtx?: number }).reasoning).toBe(false);
+  expect((a.requests[0] as { numCtx?: number }).numCtx).toBe(8192);
+  expect("reasoning" in (a.requests[1] as object)).toBe(false);
+});
