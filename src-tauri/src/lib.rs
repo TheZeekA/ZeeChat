@@ -22,13 +22,20 @@ fn write_text_file(path: String, contents: String) -> AppResult<()> {
     Ok(())
 }
 
+/// The app's data folder (database, logs, app icon). Debug builds honour `ZEECHAT_DATA_DIR` so smoke
+/// tests can run against a throwaway folder instead of the user's data.
+pub fn data_dir(app: &tauri::AppHandle) -> tauri::Result<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("ZEECHAT_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Ok(std::path::PathBuf::from(dir));
+    }
+    app.path().app_data_dir()
+}
+
 /// The folder holding the database (for "Open data folder").
 #[tauri::command]
 fn app_data_dir(app: tauri::AppHandle) -> AppResult<String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| error::AppError::io(e.to_string()))?;
+    let dir = data_dir(&app).map_err(|e| error::AppError::io(e.to_string()))?;
     Ok(dir.to_string_lossy().to_string())
 }
 
@@ -45,7 +52,7 @@ pub fn run() {
             _ => tauri::webview::PermissionResponse::Default,
         })
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = data_dir(app.handle())?;
             logs::install_panic_hook(dir.join("logs"));
             let db = db::Db::open(&dir.join("zeechat.db"))?;
             let _ = db.kb_cleanup_ephemeral();
