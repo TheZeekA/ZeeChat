@@ -19,6 +19,11 @@ export const DEFAULT_SETTINGS: Settings = {
   mcpServers: [],
   appIcon: { variant: "classic", color: "#FF1744" },
   knowledge: { topK: 6 },
+  voice: {
+    stt: { baseUrl: "", model: "whisper-1", style: "openai", hasApiKey: false, language: "" },
+    tts: { engine: "system", rate: 1, baseUrl: "", model: "kokoro", voice: "af_heart", format: "mp3", hasApiKey: false },
+    autoRead: false,
+  },
 };
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };

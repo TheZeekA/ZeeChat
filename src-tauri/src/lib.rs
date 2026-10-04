@@ -8,6 +8,7 @@ pub mod http;
 pub mod kb;
 pub mod logs;
 pub mod mcp;
+pub mod notebooks;
 pub mod search;
 pub mod secrets;
 
@@ -36,6 +37,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // Voice input: WebView2 would otherwise show its own permission prompt for getUserMedia. The
+        // webview only ever hosts our own UI, so the microphone is granted (Windows' privacy setting
+        // "Let desktop apps access your microphone" still applies); everything else keeps the default.
+        .on_permission_request(|_, kind| match kind {
+            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+            _ => tauri::webview::PermissionResponse::Default,
+        })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             logs::install_panic_hook(dir.join("logs"));
@@ -100,6 +108,11 @@ pub fn run() {
             kb::kb_conversation_list,
             kb::kb_conversation_set,
             gpu::gpu_info,
+            notebooks::notebook_list,
+            notebooks::notebook_get,
+            notebooks::notebook_create,
+            notebooks::notebook_update,
+            notebooks::notebook_delete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

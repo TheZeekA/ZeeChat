@@ -174,6 +174,21 @@ CREATE TABLE conversation_kbs (
 );
 "#;
 
+/// v5: notebooks (raw-completion documents; see notebooks.rs). `params` is GenParams JSON.
+const SCHEMA_V5: &str = r#"
+CREATE TABLE notebooks (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  provider_id TEXT,
+  model_id TEXT,
+  params TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_notebooks_updated ON notebooks(updated_at);
+"#;
+
 impl Db {
     pub fn open(path: &Path) -> AppResult<Db> {
         if let Some(parent) = path.parent() {
@@ -495,7 +510,7 @@ impl Db {
 /// Brings the schema up to date, one `PRAGMA user_version` step at a time. Each step runs in a
 /// transaction together with its version bump, so a failed step leaves the database untouched.
 fn migrate(conn: &Connection) -> AppResult<()> {
-    let steps: [&str; 4] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
+    let steps: [&str; 5] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in steps.iter().enumerate() {
         let target = i as i64 + 1;
@@ -823,7 +838,7 @@ mod tests {
     #[test]
     fn fresh_database_is_at_latest_version() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
     }
 
     #[test]
@@ -845,7 +860,7 @@ mod tests {
         .unwrap();
 
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         let old = db.get_conversation("old").unwrap();
         assert_eq!(old.title, "Old chat");
         assert_eq!(old.system_prompt.as_deref(), Some("be terse"));
@@ -864,7 +879,7 @@ mod tests {
         // re-opening an up-to-date database is a no-op
         let conn = db.0.into_inner().unwrap();
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         assert_eq!(db.list_conversations(true).unwrap().len(), 1);
     }
 
@@ -877,7 +892,7 @@ mod tests {
         )
         .unwrap();
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         assert_eq!(db.get_conversation("a").unwrap().title, "A");
         let kb = db.kb_create("Docs", "p", "e", false).unwrap();
         db.kb_conversation_set("a", &[kb.id.clone()]).unwrap();
@@ -887,6 +902,20 @@ mod tests {
         let links: i64 = db.0.lock().unwrap().query_row("SELECT COUNT(*) FROM conversation_kbs", [], |r| r.get(0)).unwrap();
         assert_eq!(links, 0);
         assert_eq!(db.kb_list(false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migrates_v4_database_to_notebooks_keeping_data() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!("{SCHEMA_V1}{SCHEMA_V2}{SCHEMA_V3}{SCHEMA_V4}PRAGMA user_version = 4;")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, pinned, archived) VALUES ('a', 'A', 1, 1, 'p', 'm', 0, 0);",
+        )
+        .unwrap();
+        let db = Db::init(conn).unwrap();
+        assert_eq!(user_version(&db), 5);
+        assert_eq!(db.get_conversation("a").unwrap().title, "A");
+        assert!(db.list_notebooks().unwrap().is_empty());
     }
 
     fn child(id: &str, conv: &str, parent: Option<&str>, at: i64) -> Message {
@@ -911,7 +940,7 @@ mod tests {
         .unwrap();
 
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         let parents: Vec<(String, Option<String>)> =
             db.list_messages("a").unwrap().into_iter().map(|m| (m.id, m.parent_id)).collect();
         assert_eq!(

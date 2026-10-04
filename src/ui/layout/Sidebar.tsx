@@ -5,6 +5,7 @@ import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
 import { useUi } from "../../stores/ui";
 import { Button } from "../common/Button";
+import { NotebookSection } from "../notebook/NotebookSection";
 import { Tooltip } from "../common/Tooltip";
 import { SidebarItem } from "./SidebarItem";
 import type { Conversation } from "../../engine/types";
@@ -53,6 +54,7 @@ export function Sidebar({ onExport }: SidebarProps) {
         </div>
 
         <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label="Chat history">
+          <NotebookSection />
           {groups.length === 0 && archived.length === 0 && (
             <p className="px-2.5 py-6 text-center text-xs text-tertiary">Your chats will appear here.</p>
           )}
