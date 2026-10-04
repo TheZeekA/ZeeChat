@@ -14,7 +14,7 @@
 
 <p align="center">
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
-  <img alt="Version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-FF1744">
+  <img alt="Version 2.0.0" src="https://img.shields.io/badge/version-2.0.0-FF1744">
   <img alt="Local first" src="https://img.shields.io/badge/local--first-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20LM%20Studio-2EA043">
   <img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB">
 </p>
@@ -23,6 +23,7 @@
   <a href="https://github.com/TheZeekA/ZeeChat/releases"><b>Download for Windows</b></a> ·
   <a href="#quick-start-with-a-local-model">Quick start</a> ·
   <a href="#features">Features</a> ·
+  <a href="#getting-the-most-out-of-local-models">Local model tips</a> ·
   <a href="#privacy">Privacy</a>
 </p>
 
@@ -63,6 +64,23 @@ When a local model isn't enough, add an API key for **OpenAI, Anthropic (Claude)
 ---
 
 ## Features
+
+### New in 2.0: built for local models
+
+- **Context meter and overflow policies.** A meter in the composer shows how full the context window is (system prompt, history, attachments, knowledge, draft). When a chat outgrows it, ZeeChat drops the oldest turns in large chunks (so the server's prompt cache survives), summarises them, or stops and asks. **Keep in context** pins a message so it is never left out.
+- **Model-card presets.** Recommended sampler settings for Qwen, Llama, Gemma, Mistral, DeepSeek, gpt-oss, GLM, Phi and more are applied automatically.
+- **Per-model and per-chat settings.** Context length, keep-alive, think level, samplers (top-k, min-p, repeat penalty, DRY, XTC on llama.cpp), JSON mode and JSON schema output, system prompt. The context length is pinned per model so Ollama never reloads it between requests.
+- **Prompt progress and stats.** "Loading model…" and "Reading prompt 3,200 / 12,000 tokens" while you wait; generation and prompt tokens/sec, time to first token, cached tokens and load time on every reply.
+- **Reasoning controls.** Off / on / low / medium / high from the composer, and **Answer now** to cut the thinking short.
+- **Branching, continue and prefill.** Regenerate and edit keep every version (`‹ 2 / 3 ›`), **Continue** picks up a cut-off reply, and **Start reply with…** puts words in the model's mouth.
+- **Token confidence.** Colour each token by probability, see the top alternatives, and branch the reply from any of them.
+- **Model manager and VRAM fit.** See what's on your Ollama, llama.cpp (router mode) or LM Studio server and what's loaded (with its GPU share); load, unload, pull and delete; on Ollama a fit estimate tells you whether a model and context size will fit on your GPU.
+- **Knowledge bases.** Index your documents with a local embedding model; hybrid search (vectors + keywords) puts the relevant passages into the prompt, with sources under the reply. Large attachments can be indexed instead of pasted.
+- **Tool reliability.** Per-chat tool selection, argument repair and schema validation with retries, and a lower temperature for tool-call rounds.
+- **llama.cpp slot cache.** Each chat keeps its own server slot; its KV cache is saved and restored when you switch chats, so long chats don't re-read the whole prompt.
+- **Compare.** Ask up to three models at once and read the replies side by side; local models on the same server take turns, hosted ones run in parallel. **Keep this one** continues with the reply you like.
+- **Notebook.** A raw-completion writing pad (no chat template) for base models and prompt experiments.
+- **Voice.** Dictate with a Whisper server and have replies read aloud by Windows voices or a speech endpoint such as Kokoro.
 
 ### Pick local models first, cloud models second
 
@@ -167,6 +185,31 @@ Load a model, open the **Developer** tab and start the server (default `http://l
 3. Save, choose the model from the picker in the top-left, and start chatting.
 
 <p align="center"><img src="docs/screenshots/add-provider.png" alt="Add provider form with the Ollama preset selected and localhost base URL filled in" width="820"></p>
+
+---
+
+## Getting the most out of local models
+
+**Ollama**
+
+- ZeeChat always sends a context length (`num_ctx`), pinned per model in its settings, so Ollama doesn't reload the model between requests. Raise it in the model's settings if you need more room; the Models tab shows whether it still fits on your GPU.
+- Set `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0` (system environment variables, then restart Ollama) to roughly halve the memory a long context needs.
+
+**llama.cpp (`llama-server`)**
+
+```powershell
+llama-server -m C:\models\your-model.gguf --jinja -fa on -ctk q8_0 -ctv q8_0 -c 16384 --slot-save-path C:\llama\slots
+```
+
+- `--jinja` uses the model's own chat template (tool calling and reasoning need it); `-fa on` with `-ctk/-ctv q8_0` halves KV-cache memory.
+- `--slot-save-path` lets ZeeChat save and restore each chat's prompt cache (turn it on in **Settings → Models**).
+- **Router mode:** start `llama-server --models-dir C:\models` without `-m` and load or unload models from the Models tab.
+
+**Knowledge bases** need an embedding model: `embeddinggemma`, `qwen3-embedding` or `nomic-embed-text` (for example `ollama pull embeddinggemma`). ZeeChat adds the query/document prefixes each of them expects.
+
+**Voice** works with local servers too: speech-to-text from a [whisper.cpp](https://github.com/ggml-org/whisper.cpp) server (`whisper-server`, e.g. `http://localhost:8080`) or [speaches](https://github.com/speaches-ai/speaches) (`http://localhost:8000/v1`), and read-aloud from [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) (`http://localhost:8880/v1`). Set them in **Settings → Voice**.
+
+The Models tab has a **Server tips** panel with these settings and copy buttons.
 
 ---
 
