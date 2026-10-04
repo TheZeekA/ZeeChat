@@ -4,6 +4,7 @@ import type { Conversation } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { useConversations } from "../../stores/conversations";
 import { useChat } from "../../stores/chat";
+import { useUi } from "../../stores/ui";
 import { ConfirmDialog } from "../common/Modal";
 import { MenuItem, Popover } from "../common/Popover";
 
@@ -63,7 +64,10 @@ export function SidebarItem({ conversation: c, active, onExport }: SidebarItemPr
         <button
           type="button"
           aria-current={active ? "page" : undefined}
-          onClick={() => void useChat.getState().open(c.id)}
+          onClick={() => {
+            useUi.getState().setView("chat");
+            void useChat.getState().open(c.id);
+          }}
           onDoubleClick={() => setRenaming(true)}
           className={cn(
             "flex w-full items-center rounded-lg px-2.5 py-2 text-left text-sm text-primary transition-colors",

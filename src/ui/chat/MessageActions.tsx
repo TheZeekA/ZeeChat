@@ -3,6 +3,7 @@ import type { Message } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { Tooltip } from "../common/Tooltip";
 import { useCopy } from "./CodeBlock";
+import { ReadAloudButton } from "./ReadAloudButton";
 
 export interface MessageActionsProps {
   message: Message;
@@ -53,6 +54,7 @@ export function MessageActions({
           {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
         </button>
       </Tooltip>
+      {message.role === "assistant" && <ReadAloudButton messageId={message.id} text={text} className={btn} />}
       {onEdit && (
         <Tooltip label="Edit">
           <button type="button" aria-label="Edit message" className={btn} onClick={onEdit}>

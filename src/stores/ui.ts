@@ -1,6 +1,9 @@
 import { create } from "zustand";
 
-export type SettingsTab = "general" | "providers" | "models" | "tools" | "mcp" | "knowledge" | "data" | "about";
+export type SettingsTab = "general" | "providers" | "models" | "tools" | "mcp" | "knowledge" | "voice" | "data" | "about";
+
+/** Main area: the chat, or the open notebook (raw completion mode). */
+export type MainView = "chat" | "notebook";
 
 interface UiState {
   sidebarOpen: boolean;
@@ -10,6 +13,7 @@ interface UiState {
   /** Model whose settings dialog is open (from the ModelPicker). */
   modelSettings: { providerId: string; modelId: string } | null;
   chatSettingsOpen: boolean;
+  view: MainView;
   toggleSidebar(): void;
   setSidebar(open: boolean): void;
   openSettings(tab?: SettingsTab): void;
@@ -18,6 +22,7 @@ interface UiState {
   openModelSettings(providerId: string, modelId: string): void;
   closeModelSettings(): void;
   setChatSettingsOpen(open: boolean): void;
+  setView(view: MainView): void;
 }
 
 function readSidebarPref(): boolean {
@@ -35,6 +40,7 @@ export const useUi = create<UiState>((set, get) => ({
   searchOpen: false,
   modelSettings: null,
   chatSettingsOpen: false,
+  view: "chat",
 
   toggleSidebar() {
     get().setSidebar(!get().sidebarOpen);
@@ -64,5 +70,8 @@ export const useUi = create<UiState>((set, get) => ({
   },
   setChatSettingsOpen(open) {
     set({ chatSettingsOpen: open });
+  },
+  setView(view) {
+    if (get().view !== view) set({ view });
   },
 }));

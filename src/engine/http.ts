@@ -21,6 +21,8 @@ export interface StreamRequestOptions {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  /** Binary body (multipart uploads), base64-encoded; sent instead of `body`. */
+  bodyBase64?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -87,6 +89,7 @@ export function streamRequest(opts: StreamRequestOptions): Promise<HttpResponse>
     headers: opts.headers ?? {},
     body: opts.body ?? null,
     timeoutMs: opts.timeoutMs ?? null,
+    ...(opts.bodyBase64 !== undefined ? { bodyBase64: opts.bodyBase64 } : {}),
   };
 
   const invocation = __transport.invoke("stream_request", { req, onEvent: channel }).catch((e) => {

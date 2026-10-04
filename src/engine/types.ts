@@ -296,6 +296,50 @@ export interface Settings {
    * (`/slots` save/restore; needs `--slot-save-path`). Opt-in.
    */
   llamacppSlotCache?: boolean;
+  /** Voice input and read aloud (Settings → Voice). */
+  voice: VoiceSettings;
+}
+
+/** How the transcription server is called: OpenAI `{base}/audio/transcriptions` or whisper.cpp's native `{root}/inference`. */
+export type SttEndpointStyle = "openai" | "whispercpp";
+
+export interface VoiceSettings {
+  /** Speech-to-text server; voice input is offered once `baseUrl` is set. The API key lives in the secret store (`voice:stt`). */
+  stt: {
+    baseUrl: string;
+    model: string;
+    style: SttEndpointStyle;
+    hasApiKey: boolean;
+    /** ISO-639-1 code; "" = auto-detect. */
+    language: string;
+  };
+  tts: {
+    engine: "system" | "endpoint";
+    /** Web Speech voice (`voiceURI`); unset = system default. */
+    systemVoice?: string;
+    /** Speaking rate (0.5–2; 1 = normal), both engines. */
+    rate: number;
+    /** OpenAI-compatible `/audio/speech` server (Kokoro-FastAPI, LocalAI, OpenAI). Key in the secret store (`voice:tts`). */
+    baseUrl: string;
+    model: string;
+    voice: string;
+    format: "mp3" | "wav" | "opus";
+    hasApiKey: boolean;
+  };
+  /** Read each reply aloud when it finishes. */
+  autoRead: boolean;
+}
+
+/** A raw-completion document (Notebook mode). Mirrors src-tauri/src/notebooks.rs. */
+export interface Notebook {
+  id: string;
+  title: string;
+  content: string;
+  providerId: string | null;
+  modelId: string | null;
+  params?: GenParams;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface KnowledgeSettings {

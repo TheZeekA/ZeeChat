@@ -17,6 +17,7 @@ import { AttachmentChip } from "./AttachmentChip";
 import { CompareButton, CompareChips } from "./ComparePicker";
 import { ContextMeter } from "./ContextMeter";
 import { KnowledgeChips, KnowledgePopover } from "./KnowledgePopover";
+import { MicButton } from "./MicButton";
 import { ThinkPicker } from "./ThinkPicker";
 import { ToolsPopover } from "./ToolsPopover";
 import { useContextUsage } from "./useContextUsage";
@@ -309,6 +310,13 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
           )}
           <div className="flex-1" />
           {context && <ContextMeter data={context} />}
+          <MicButton
+            onTranscript={(t) => {
+              setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")} ${t}` : t));
+              textarea.current?.focus();
+            }}
+            onError={(m) => setErrors([m])}
+          />
           {streaming ? (
             <Tooltip label="Stop">
               <button
