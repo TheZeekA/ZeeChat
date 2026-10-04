@@ -98,6 +98,8 @@ export interface ConversationParams extends GenParams {
   overflow?: OverflowPolicy;
   /** Cached summary for the `summarize` policy; replaced only when more messages overflow. */
   contextSummary?: ContextSummary;
+  /** "Show token confidence": request logprobs (Ollama / OpenAI-compatible providers only). */
+  logprobs?: boolean;
 }
 
 export interface Conversation {
@@ -120,8 +122,24 @@ export type Role = "system" | "user" | "assistant" | "tool";
 
 export type ToolCallStatus = "pending" | "running" | "done" | "error";
 
+/** One generated token and its log-probability, with the top alternatives the server reported. */
+export interface TokenProb {
+  t: string;
+  lp: number;
+  top?: { t: string; lp: number }[];
+}
+
 export type Part =
-  | { type: "text"; text: string }
+  | {
+      type: "text";
+      text: string;
+      /** Token log-probabilities ("Show token confidence"); they spell `text` from `tokensStart`. */
+      tokens?: TokenProb[];
+      /** Character offset in `text` where `tokens` start (prefill / untracked text before it). Default 0. */
+      tokensStart?: number;
+      /** Tokens stop before the end of `text` (cap reached or the stream could not be aligned). */
+      tokensTruncated?: boolean;
+    }
   | { type: "reasoning"; text: string; durationMs?: number }
   | { type: "image"; mime: string; data: string; name?: string }
   | { type: "file"; name: string; mime: string; text: string; size: number }
@@ -253,6 +271,8 @@ export interface ChatRequest extends Omit<GenParams, "think"> {
    * `canContinue(cfg)` (providers/index.ts) is true.
    */
   prefill?: string;
+  /** Ask for token log-probabilities (top 5 alternatives); only set for providers that support them. */
+  logprobs?: boolean;
   stream: true;
 }
 
@@ -285,6 +305,10 @@ export type StreamEvent =
   | { type: "response_id"; id: string }
   /** Everything streamed as text so far in this response was reasoning (orphan `</think>`). */
   | { type: "retro_reasoning" }
+  /** Log-probabilities of tokens just streamed as `text` (follows their text event). */
+  | { type: "tokens"; tokens: TokenProb[] }
+  /** Something the user should know about this reply (shown above it). */
+  | { type: "notice"; message: string }
   | { type: "done"; finishReason: string }
   | { type: "error"; message: string; status?: number };
 

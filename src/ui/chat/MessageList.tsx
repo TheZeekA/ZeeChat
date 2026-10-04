@@ -81,6 +81,7 @@ export function MessageList({ messages, streaming }: MessageListProps) {
                   branch={branches[m.id]}
                   busy={streaming}
                   canContinue={last && !streaming && caps.canContinue && !m.parts.some((p) => p.type === "tool_call")}
+                  canPrefill={caps.canContinue}
                 />
               );
             }

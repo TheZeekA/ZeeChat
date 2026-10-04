@@ -111,3 +111,19 @@ test("overflow policy is a per-chat override; the stored summary survives saves 
   expect(useConversations.getState().find("c1")!.params).toEqual({ overflow: "stop", contextSummary: newer });
   expect(hasChatSettings(useConversations.getState().find("c1"))).toBe(true);
 });
+
+test("Show token confidence is offered for Ollama and saved as params.logprobs", async () => {
+  render(<ChatSettingsDialog />);
+  const sw = screen.getByRole("switch", { name: /show token confidence/i });
+  expect(sw).toHaveAttribute("aria-checked", "false");
+  fireEvent.click(sw);
+  fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+  await waitFor(() => expect(useUi.getState().chatSettingsOpen).toBe(false));
+  expect(useConversations.getState().find("c1")!.params).toEqual({ logprobs: true });
+});
+
+test("Show token confidence is not offered for Anthropic", () => {
+  useProviders.setState({ providers: [{ ...provider, kind: "anthropic", models: [{ id: "gpt-oss:20b" }] }] });
+  render(<ChatSettingsDialog />);
+  expect(screen.queryByRole("switch", { name: /show token confidence/i })).not.toBeInTheDocument();
+});

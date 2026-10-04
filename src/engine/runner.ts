@@ -18,6 +18,7 @@ import {
   withSummary,
   type TokenCounter,
 } from "./context";
+import { appendTokens, countTokens, finalizeTokens, supportsLogprobs } from "./logprobs";
 import { contextLimitFor, requestParams } from "./params";
 import { findPreset } from "./presets";
 import { buildSystemPrompt, stableToolDefinitions } from "./prompt";
@@ -171,6 +172,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     const last = assistant.parts[assistant.parts.length - 1];
     if (last?.type === "text") {
       last.text = last.text.trimEnd();
+      // Trimming may have cut into the last token(s); new tokens only continue a run that still fits.
+      finalizeTokens(last);
       prefillPart = last;
     }
   } else if (deps.prefill?.trim()) {
@@ -208,8 +211,12 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     awaitingToken = false;
     if (live.progress) setLive({ ...live, progress: undefined });
   };
+  /** "Show token confidence" (per chat), for providers that report logprobs. */
+  const wantLogprobs = !!deps.conv.params?.logprobs && supportsLogprobs(deps.cfg);
+  let storedTokens = countTokens(assistant.parts);
   const finish = async (patch: Partial<MessageMeta>): Promise<Message> => {
     const end = now();
+    for (const p of assistant.parts) if (p.type === "text") finalizeTokens(p);
     setMeta({ ...patch, durationMs: end - started });
     // tokens per second over the generation phase (after the first token)
     let tokensOut = assistant.meta?.tokensOut;
@@ -332,6 +339,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     if (req.reasoning !== undefined && (deps.noThink || prefill)) req.reasoning = false;
     // Later tool rounds resend this message (prefix included) as history instead.
     if (round === 1 && prefill) req.prefill = prefill;
+    if (wantLogprobs) req.logprobs = true;
     if (prepared.system) req.system = prepared.system;
     if (toolDefs) req.tools = toolDefs;
 
@@ -372,6 +380,16 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
           case "tool_call":
             sawToolCall = true;
             acc.push(ev);
+            break;
+          case "tokens":
+            // Only for answer text (the adapters drop reasoning tokens); never for a reasoning part.
+            if (textPart) storedTokens += appendTokens(textPart, ev.tokens, storedTokens);
+            break;
+          case "notice":
+            if (!baseNotices.includes(ev.message)) {
+              baseNotices.push(ev.message);
+              setMeta({ notices: [...(assistant.meta?.notices ?? []), ev.message] });
+            }
             break;
           case "retro_reasoning":
             // The template opened <think> in the prompt: this round's text so far was reasoning.
