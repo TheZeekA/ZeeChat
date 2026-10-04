@@ -183,7 +183,7 @@ fn update_shortcuts(exe: &Path, ico: Option<&Path>) -> AppResult<AppIconResult> 
 }
 
 fn icon_dir(app: &tauri::AppHandle) -> AppResult<PathBuf> {
-    let dir = app.path().app_data_dir().map_err(|e| AppError::io(e.to_string()))?;
+    let dir = crate::data_dir(app).map_err(|e| AppError::io(e.to_string()))?;
     Ok(dir.join("appicon"))
 }
 
