@@ -21,31 +21,35 @@
 
 <p align="center">
   <a href="https://github.com/TheZeekA/ZeeChat/releases"><b>Download for Windows</b></a> ·
+  <a href="#whats-new-in-20">What's new in 2.0</a> ·
   <a href="#quick-start-with-a-local-model">Quick start</a> ·
-  <a href="#features">Features</a> ·
+  <a href="#everyday-features">Features</a> ·
   <a href="#getting-the-most-out-of-local-models">Local model tips</a> ·
   <a href="#privacy">Privacy</a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/web-search.png" alt="ZeeChat running Gemma 4 locally through llama.cpp, searching the web with a tool call and answering with sources" width="900">
+  <img src="docs/screenshots/hero-dark.png" alt="ZeeChat in dark mode: a Gemma 3 27B model on a local llama.cpp server writing a Python retry decorator with syntax-highlighted code" width="900">
 </p>
 
 ---
 
 ## What is ZeeChat?
 
-ZeeChat gives you a ChatGPT-style experience on your own models. Point it at **Ollama**, a **llama.cpp** server or **LM Studio** on your PC and you get a native Windows chat app with streaming replies, reasoning blocks, web search, tool calling, document chat and searchable history. No account, no subscription, and nothing leaves your machine unless you choose to use a tool that goes online.
+ZeeChat gives you a ChatGPT-style experience on your own models. Point it at **Ollama**, a **llama.cpp** server, **llama-swap** or **LM Studio** on your PC and you get a native Windows chat app with streaming replies, reasoning blocks, web search, tool calling, document chat and searchable history. No account, no subscription, and nothing leaves your machine unless you choose to use a tool that goes online.
 
 When a local model isn't enough, add an API key for **OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI or Together**. Those models appear in the same model picker as your local ones, so you can switch mid-conversation.
 
 > **Local models come first; the cloud is an option.** ZeeChat works fully without an internet connection or an API key. Hosted providers are optional add-ons.
 
+Version 2.0 goes further than a chat window. It adds the tools people who run local models actually need: a context meter, model-card presets, a model manager with GPU fit estimates, knowledge bases, side-by-side comparison, token confidence, branching, a raw-completion notebook and voice.
+
 ### Who it's for
 
 - **Local LLM enthusiasts** who run Ollama, llama.cpp or LM Studio and want a polished desktop app instead of a browser tab or terminal.
 - **Privacy-conscious users and teams** who want to chat with sensitive documents (contracts, notes, code) without uploading them anywhere.
-- **Developers** comparing models side by side: a local quant against a hosted frontier model, with tokens/sec shown on every reply.
+- **Developers and tinkerers** who compare models and quants, tune samplers and want to see tokens/sec, prompt speed and cache hits on every reply.
+- **Writers** who want a distraction-free completion pad for base models and creative work.
 - **Anyone who's tired of juggling apps**, since one window covers every backend, local and hosted.
 
 ---
@@ -56,51 +60,148 @@ When a local model isn't enough, add an API key for **OpenAI, Anthropic (Claude)
 |---|---|---|
 | Where your prompts go | Your own machine (`localhost`) | A third-party server |
 | Account required | No | Yes |
-| Works offline | Yes (chat, documents, history) | No |
+| Works offline | Yes (chat, documents, knowledge bases, history) | No |
 | Cost per message | Nothing, just your own hardware | Subscription or per-token billing |
 | Chat history | Local SQLite file you own | Stored by the provider |
 | Model choice | Any GGUF / Ollama model you like | Whatever the vendor offers |
+| Sampler control | Every setting your server supports | Temperature, if you're lucky |
 
 ---
 
-## Features
+## What's new in 2.0
 
-### New in 2.0: built for local models
+2.0 is the "built for local models" release. Each feature below says what it does and why it helps.
 
-- **Context meter and overflow policies.** A meter in the composer shows how full the context window is (system prompt, history, attachments, knowledge, draft). When a chat outgrows it, ZeeChat drops the oldest turns in large chunks (so the server's prompt cache survives), summarises them, or stops and asks. **Keep in context** pins a message so it is never left out.
-- **Model-card presets.** Recommended sampler settings for Qwen, Llama, Gemma, Mistral, DeepSeek, gpt-oss, GLM, Phi and more are applied automatically.
-- **Per-model and per-chat settings.** Context length, keep-alive, think level, samplers (top-k, min-p, repeat penalty, DRY, XTC on llama.cpp), JSON mode and JSON schema output, system prompt. The context length is pinned per model so Ollama never reloads it between requests.
-- **Prompt progress and stats.** "Loading model…" and "Reading prompt 3,200 / 12,000 tokens" while you wait; generation and prompt tokens/sec, time to first token, cached tokens and load time on every reply.
-- **Reasoning controls.** Off / on / low / medium / high from the composer, and **Answer now** to cut the thinking short.
-- **Branching, continue and prefill.** Regenerate and edit keep every version (`‹ 2 / 3 ›`), **Continue** picks up a cut-off reply, and **Start reply with…** puts words in the model's mouth.
-- **Token confidence.** Colour each token by probability, see the top alternatives, and branch the reply from any of them.
-- **Model manager and VRAM fit.** See what's on your Ollama, llama.cpp (router mode) or LM Studio server and what's loaded (with its GPU share); load, unload, pull and delete; on Ollama a fit estimate tells you whether a model and context size will fit on your GPU.
-- **Knowledge bases.** Index your documents with a local embedding model; hybrid search (vectors + keywords) puts the relevant passages into the prompt, with sources under the reply. Large attachments can be indexed instead of pasted.
-- **Tool reliability.** Per-chat tool selection, argument repair and schema validation with retries, and a lower temperature for tool-call rounds.
-- **llama.cpp slot cache.** Each chat keeps its own server slot; its KV cache is saved and restored when you switch chats, so long chats don't re-read the whole prompt.
-- **Compare.** Ask up to three models at once and read the replies side by side; local models on the same server take turns, hosted ones run in parallel. **Keep this one** continues with the reply you like.
-- **Notebook.** A raw-completion writing pad (no chat template) for base models and prompt experiments.
-- **Voice.** Dictate with a Whisper server and have replies read aloud by Windows voices or a speech endpoint such as Kokoro.
+### Context meter and overflow policies
 
-### Pick local models first, cloud models second
+<p align="center"><img src="docs/screenshots/context-meter.png" alt="Context meter tooltip in the composer showing 808 of 1,152 tokens used, broken down into system prompt, tools, history, attachments, draft and reserved reply space" width="820"></p>
 
-Every provider you configure shows up in one model picker, grouped by source. Your local llama.cpp / Ollama / LM Studio models sit at the top, with hosted models underneath. Each model is tagged with what it can do: **Tools** for function calling and **Vision** for images.
+**What it does.** A ring next to the send button shows how full the model's context window is. Hover it for a breakdown: system prompt, tool definitions, history, attachments, knowledge excerpts, your draft and the space reserved for the reply. On llama.cpp the count is exact (it asks the server's own tokenizer); elsewhere it's a close estimate. It turns amber, then red, as the chat fills up.
 
-<p align="center"><img src="docs/screenshots/model-picker.png" alt="Model picker listing local llama.cpp models first, then OpenAI and Anthropic models" width="820"></p>
+When a chat outgrows the window, ZeeChat follows the policy you pick, globally or per chat:
+
+- **Leave out oldest messages** (default). Drops old turns in large chunks, so the start of the prompt stays the same and the server's prompt cache keeps working.
+- **Summarise.** Has a model write a short summary of what's being left out and keeps that instead.
+- **Stop and ask.** Refuses to send until you decide.
+
+**Keep in context** (the pin on any message) marks a message as never to be dropped.
+
+**Why it helps.** Local models have small context windows, and when they overflow most apps either fail with a vague error or silently forget the start of the chat. With the meter you can see the limit coming, and the policy decides what gets dropped.
+
+### Model-card presets, per-model and per-chat settings
+
+<p align="center"><img src="docs/screenshots/model-settings.png" alt="Model settings dialog for qwen3:8b showing the recommended Qwen3 preset, thinking level, context length with a 'Fits on GPU' badge, keep-loaded time and sampler fields" width="820"></p>
+
+**What it does.** ZeeChat knows the recommended sampler settings for Qwen, Llama, Gemma, Mistral, DeepSeek, gpt-oss, GLM, Phi and more, and applies them automatically, including separate values for thinking on and off where the model card has them. You can override anything at three levels: global defaults, **per model** (from the model picker → *Settings for…*) and **per chat** (the sliders icon in the header).
+
+Available settings: context length, keep-alive, thinking level, temperature, top-p, top-k, min-p, repeat penalty and window, presence/frequency penalty, seed, stop sequences, max tokens, and on llama.cpp **DRY**, **XTC** and **top-n-sigma**. You can also force **JSON mode** or a **JSON schema** for structured output.
+
+**Why it helps.** A model run with the wrong sampler settings can ramble, repeat itself or answer badly, and that's easy to blame on the model. Presets give you the model author's recommended settings from the first message. Context length is pinned per model, so Ollama never reloads a model because two requests asked for different sizes.
+
+<p align="center"><img src="docs/screenshots/chat-settings.png" alt="Chat settings dialog with a system prompt, the Gemma preset note, thinking override, context-full policy, token confidence toggle and response format" width="720"></p>
+
+### Prompt progress and detailed stats
+
+<p align="center"><img src="docs/screenshots/prompt-progress.png" alt="Progress bar under a pending reply reading 'Reading prompt 93 / 129 tokens (43 cached)'" width="820"></p>
+
+**What it does.** While you wait, ZeeChat says what the server is doing: *Loading model…*, then *Reading prompt 3,200 / 12,000 tokens (2,800 cached)* with a progress bar. Every reply ends with a stats line (tokens, tokens/sec, time, model); hover it for prompt size, cached tokens, prompt-processing speed, time to first token and model load time.
+
+<p align="center"><img src="docs/screenshots/reasoning-stats.png" alt="An expanded 'Thought for 2s' reasoning block above the answer to a train puzzle, with a stats tooltip showing prompt tokens, cache, prompt processing speed, generation speed, first token and model load time" width="820"></p>
+
+**Why it helps.** A long silence with a big prompt on a local GPU looks the same as a hang. The progress bar tells you it's working and roughly how long it will take. The stats show whether a different quant, context size or KV-cache type made things faster.
+
+### Reasoning controls
+
+<p align="center"><img src="docs/screenshots/think-picker.png" alt="Thinking menu in the composer with Default, Off, On, Low, Medium and High options for gpt-oss:20b" width="820"></p>
+
+**What it does.** For models that can think (Qwen 3, gpt-oss, DeepSeek-R1-style models and others), the **Think** button sets thinking off, on, or low / medium / high effort where the model supports levels. The reasoning streams into a collapsible *Thought for Ns* block. If it's taking too long, **Answer now** cuts the thinking short and makes the model answer straight away.
+
+**Why it helps.** Thinking helps with maths, logic and code, but slows down simple questions. You can choose per message, and you don't have to sit through a long reasoning run you didn't want.
+
+### Branching, Continue and "Start reply with…"
+
+<p align="center"><img src="docs/screenshots/branches.png" alt="A haiku reply with a 1 / 3 version switcher and the message actions: copy, read aloud, keep in context, regenerate, continue, token confidence, delete version" width="820"></p>
+
+**What it does.** Regenerating a reply or editing a message no longer throws the old version away. Every version is kept as a branch you can flip through with `‹ 1 / 3 ›`, and each branch keeps its own follow-up conversation. **Continue** resumes a reply that was cut off by the token limit. **Start reply with…** (the pen in the composer) lets you write the first words of the model's answer, which is a reliable way to steer format or tone.
+
+**Why it helps.** You can try a different answer without losing the one you had, and recover cut-off replies without copying and pasting.
+
+### Token confidence
+
+<p align="center"><img src="docs/screenshots/token-confidence.png" alt="Reply with each word shaded by probability, a summary of average and lowest confidence, and a popover listing alternatives for the word 'drifting': floating 25%, spinning 15%, sailing 9%, falling 6%" width="820"></p>
+
+**What it does.** Turn on **Show token confidence** for a chat and every word of the reply is shaded by how likely the model thought it was, with a summary (average, lowest, how many words fell below 50%). Click any word to see the alternatives the model considered and their probabilities, then pick one to **branch the reply from that point**.
+
+**Why it helps.** Low-confidence words are often where a model is guessing: a made-up fact, a shaky number, a word it nearly didn't choose. Seeing them helps you judge an answer, and picking an alternative lets you take the reply in a different direction from that point.
+
+### Model manager and VRAM fit
+
+<p align="center"><img src="docs/screenshots/model-manager.png" alt="Models tab: detected NVIDIA GPU with VRAM and RAM, KV cache picker, pull box, and a list of Ollama models with GPU-share and 'Fits on GPU' badges and load, info, copy and delete buttons" width="820"></p>
+
+**What it does.** **Settings → Models** lists what's installed on each Ollama, llama.cpp (router mode), llama-swap or LM Studio server and what's currently loaded, with its context size, memory use and GPU share. You can load, unload, pull (with progress, including `hf.co/...` GGUFs on Ollama), copy and delete models. ZeeChat detects your GPU and free VRAM, and on Ollama estimates whether a model will **fit on the GPU** at a given context length and KV-cache type, before you load it. A **Server tips** panel lists recommended server flags with copy buttons.
+
+**Why it helps.** "Will this fit?" usually means trial and error and a model spilling into system RAM at a fraction of the speed. The estimate shows the answer in advance, and you can manage models without a terminal.
+
+### Knowledge bases (private RAG)
+
+<p align="center"><img src="docs/screenshots/knowledge-chat.png" alt="A question about parental leave answered from an attached 'Staff handbook' knowledge base, with numbered citations and a Sources list of the three documents used" width="820"></p>
+
+**What it does.** Create a knowledge base, add PDFs, Word documents, Markdown, text or code, and ZeeChat indexes them **on your PC** with a local embedding model (`embeddinggemma`, `qwen3-embedding`, `nomic-embed-text`…). Attach one or more knowledge bases to a chat from the composer's **Knowledge** button; for each message, hybrid search (vectors plus keywords, optionally reranked by a llama.cpp reranker) puts the most relevant passages into the prompt. Replies cite them as **[1]**, **[2]** with a **Sources** list underneath. Large attachments can be indexed this way instead of being pasted whole into the context.
+
+<p align="center"><img src="docs/screenshots/knowledge-tab.png" alt="Knowledge settings: a 'Staff handbook' knowledge base with three indexed documents, excerpts-per-message and reranker settings" width="820"></p>
+
+**Why it helps.** You can ask questions across a whole folder of documents without the files leaving your machine, and the citations make every answer easy to check against the original.
+
+### Compare models side by side
+
+<p align="center"><img src="docs/screenshots/compare.png" alt="Compare view with three columns answering the same prompt: qwen3:8b on Ollama, Gemma 3 27B on llama.cpp and llama3.2:3b on Ollama, each with stats and a 'Keep this one' button" width="900"></p>
+
+**What it does.** Pick up to two extra models with **Compare** and every message is answered by all of them, shown in columns with their stats. Local models on the same server take turns (so they don't fight over VRAM); hosted ones run in parallel. **Keep this one** continues the chat with the reply you like.
+
+**Why it helps.** It's a quick way to choose a model for a task: your local 8B against a 27B, a new quant against the old one, or a local model against a frontier API, all on the same prompt.
+
+### Notebook (raw completion)
+
+<p align="center"><img src="docs/screenshots/notebook.png" alt="Notebook view: a story being continued by a model as plain text, with a generation settings panel and token speed in the footer" width="820"></p>
+
+**What it does.** A plain-text writing pad with no chat template. The model simply continues your text from the cursor (**Ctrl+Enter** or **Generate**), with full sampler control in a side panel and one-click **undo** of the last generation. Notebooks are saved in the sidebar alongside your chats. The **?** button explains how to get the most out of it.
+
+**Why it helps.** Base (non-instruct) models, fiction, and prompt-format experiments all work better as plain text continuation than as chat. You'd otherwise need a separate tool for this.
+
+### Voice in and out
+
+<p align="center"><img src="docs/screenshots/voice.png" alt="Voice settings with a Whisper server URL, endpoint style, model and language, plus a read-aloud section" width="720"></p>
+
+**What it does.** Dictate messages with the microphone button using a Whisper server (local **whisper.cpp** or **speaches**, or OpenAI), and have replies **read aloud** by built-in Windows voices or a speech endpoint such as **Kokoro**.
+
+**Why it helps.** You can use ZeeChat hands-free or away from the keyboard, and with local servers the audio stays on your machine too.
+
+### Tool reliability and llama.cpp prompt-cache slots
+
+- **Per-chat tools.** Turn web search, page reading, calculator, date/time and each MCP server on or off for the current chat from the composer's **Tools** button.
+- **Argument repair and validation.** Small local models often produce *almost* valid tool calls (code fences, trailing commas, single quotes, Python `True`/`None`). ZeeChat repairs them, checks the result against the tool's schema, and sends real errors back to the model so it can retry.
+- **Tool-round temperature.** Rounds after a tool result use a lower temperature on local models, so they stick to the facts the tool returned.
+- **Slot persistence.** On llama.cpp, each chat keeps its own server slot and its KV cache is saved and restored when you switch chats, so going back to a long conversation doesn't mean re-reading the whole prompt.
+
+**Why it helps.** Tool calling on small models tends to fail a few percent of the time, and repair and validation catch most of those failures. Slot caching avoids waiting tens of seconds when you switch back to a long chat.
+
+### llama-swap support
+
+ZeeChat recognises [llama-swap](https://github.com/mostlygeek/llama-swap) automatically. All of its models appear in the picker, the Models tab shows which one is running with its launch flags (context size, KV cache type, GPU layers), and you can load or unload models from there. While a model is running, chats get the full llama.cpp feature set (exact token counts, reasoning control, slot cache).
+
+---
+
+## Everyday features
+
+### Local models first, cloud models second
+
+Every provider you configure shows up in one model picker, grouped by source. Your local llama.cpp / Ollama / LM Studio models sit at the top, with hosted models underneath. Each model is tagged with what it can do: **Tools** for function calling and **Vision** for images. *Settings for…* at the bottom opens that model's settings.
+
+<p align="center"><img src="docs/screenshots/model-picker.png" alt="Model picker listing Ollama and llama.cpp models first, then OpenAI and Anthropic models, with Vision and Tools badges" width="820"></p>
 
 ### A proper chat experience, on your own GPU
 
-Replies stream in as Markdown with syntax-highlighted code blocks (one-click copy), tables, lists and LaTeX math. Each reply ends with a stats line: **tokens, tokens/sec, total time and model**. That makes it easy to see how a quant or context size is performing on your hardware.
-
-<p align="center"><img src="docs/screenshots/chat-code.png" alt="A local Gemma model writing a Python function with a highlighted code block and a comparison table" width="820"></p>
-
-<p align="center"><img src="docs/screenshots/stats.png" alt="Per-message stats line: 536 tokens, 91.4 tok/s, 6.0s, gemma4-26b-a4b" width="820"></p>
-
-### Reasoning ("thinking") models
-
-For models that stream their chain of thought (Qwen, Gemma, DeepSeek-R1-style models and more), ZeeChat shows the thinking in a collapsible **"Thought for Ns"** block, keeping the answer clean. Turn off **Show reasoning** in Settings to hide it; for Ollama, this also tells the model not to think.
-
-<p align="center"><img src="docs/screenshots/dark-reasoning.png" alt="Dark theme with an expanded reasoning block above the answer" width="820"></p>
+Replies stream in as Markdown with syntax-highlighted code blocks (one-click copy), tables, lists and LaTeX math. Models that think show their reasoning in a collapsible block, so the answer itself stays easy to read. Light and dark themes follow Windows, or pick one.
 
 ### Tools and web search, even on local models
 
@@ -110,13 +211,15 @@ Give any tool-capable model (local or hosted) access to built-in tools:
 - **Read web pages** (fetches a URL and hands the model the readable text)
 - **Calculator** and **date & time**
 
-Tool calls show as compact cards you can expand to see exactly what the model asked for and what came back. Toggle tools (and MCP servers) per chat from the composer's Tools button; Settings → Tools sets the defaults for new chats. Arguments that small local models get slightly wrong (code fences, trailing commas, single quotes, Python `True`/`None`) are repaired, and calls that still don't match the tool's schema are sent back to the model with the error so it can retry.
+Tool calls show as compact cards you can expand to see exactly what the model asked for and what came back. Settings → Tools sets the defaults for new chats.
 
-<p align="center"><img src="docs/screenshots/tools-popover.png" alt="Tools popover with web search, read web pages, date and time, and calculator toggles" width="820"></p>
+<p align="center"><img src="docs/screenshots/tools-popover.png" alt="Tools popover listing web search, read web pages, date and time, and calculator toggles for this chat" width="820"></p>
+
+<p align="center"><img src="docs/screenshots/web-search.png" alt="A local Gemma model searching the web with a tool call and answering with sources" width="820"></p>
 
 ### Chat with your documents, privately
 
-Attach files by picking, **dragging and dropping**, or **pasting**. Text is extracted **on your machine** (by ZeeChat's Rust core) and passed to the model. With a local model, your documents never leave your PC.
+Attach files by picking, **dragging and dropping**, or **pasting**. Text is extracted **on your machine** (by ZeeChat's Rust core) and passed to the model. With a local model, your documents never leave your PC. For big files, index them into a knowledge base instead.
 
 Supported: **PDF, DOCX**, plain text and Markdown, CSV/JSON/XML/YAML/HTML, logs, and source code in 20+ languages. **Images** (PNG, JPG, GIF, WebP) go to vision-capable models.
 
@@ -128,17 +231,18 @@ Supported: **PDF, DOCX**, plain text and Markdown, CSV/JSON/XML/YAML/HTML, logs,
 
 ### History you own, and can search
 
-Every conversation is saved to a local SQLite database with **full-text search** (Ctrl+K). You can pin, archive, rename and delete chats, edit a message and resend it, or regenerate a reply. Export any chat as **Markdown or JSON**, or your whole history as JSON from **Settings → Data**.
+Every conversation is saved to a local SQLite database with **full-text search** (Ctrl+K). You can pin, archive, rename and delete chats. Export any chat as **Markdown or JSON**, or your whole history as JSON from **Settings → Data**.
 
 <p align="center"><img src="docs/screenshots/search.png" alt="Ctrl+K search palette finding chats by their content" width="820"></p>
 
 ### Also included
 
-- **Light and dark themes** (or follow Windows), with a title bar that matches
-- **Custom instructions** applied to every chat, plus temperature and max-token controls
+- **Utility model**: send background jobs (chat titles, context summaries) to a small fast model so your main model isn't interrupted
+- **Custom instructions** applied to every chat, plus per-chat system prompts
 - **Enter to send** or **Ctrl+Enter to send**, whichever you prefer
 - **API keys stored in Windows Credential Manager**, never in plain text
-- **Auto-detected capabilities**: Ollama reports vision/tools support automatically, and you can override it per model
+- **Auto-detected capabilities**: vision, tools, thinking and context length are read from the server where it reports them, and you can override them per model
+- **Choosable app icon** (Classic, Light or a coloured symbol)
 - A small native app (Tauri 2 + WebView2), not a bundled Chromium
 
 ---
@@ -158,9 +262,9 @@ Pick whichever you already use:
 
 ```powershell
 winget install Ollama.Ollama
-ollama pull qwen3:8b        # or llama3.2, gemma3, mistral, ...
+ollama pull qwen3:8b        # or gemma3, llama3.2, gpt-oss, mistral, ...
 ```
-Ollama listens on `http://localhost:11434`.
+Ollama listens on `http://localhost:11434`. You can also pull models later from ZeeChat's Models tab.
 </details>
 
 <details>
@@ -169,7 +273,13 @@ Ollama listens on `http://localhost:11434`.
 ```powershell
 llama-server -m C:\models\your-model.gguf --port 8080 --jinja
 ```
-`--jinja` enables the chat template's tool-calling support. [llama-swap](https://github.com/mostlygeek/llama-swap) also works; point ZeeChat at its port and every model it serves shows up.
+`--jinja` enables the chat template's tool-calling and reasoning support.
+</details>
+
+<details>
+<summary><b>llama-swap</b></summary>
+
+Point ZeeChat at llama-swap's port (for example `http://localhost:8080/v1`) with the **llama.cpp server** preset. ZeeChat detects llama-swap and lists every model in its config.
 </details>
 
 <details>
@@ -193,7 +303,7 @@ Load a model, open the **Developer** tab and start the server (default `http://l
 **Ollama**
 
 - ZeeChat always sends a context length (`num_ctx`), pinned per model in its settings, so Ollama doesn't reload the model between requests. Raise it in the model's settings if you need more room; the Models tab shows whether it still fits on your GPU.
-- Set `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0` (system environment variables, then restart Ollama) to roughly halve the memory a long context needs.
+- Set `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0` (system environment variables, then restart Ollama) to roughly halve the memory a long context needs. Tell ZeeChat which KV-cache type you use in the Models tab so its fit estimates match.
 
 **llama.cpp (`llama-server`)**
 
@@ -205,7 +315,7 @@ llama-server -m C:\models\your-model.gguf --jinja -fa on -ctk q8_0 -ctv q8_0 -c 
 - `--slot-save-path` lets ZeeChat save and restore each chat's prompt cache (turn it on in **Settings → Models**).
 - **Router mode:** start `llama-server --models-dir C:\models` without `-m` and load or unload models from the Models tab.
 
-**Knowledge bases** need an embedding model: `embeddinggemma`, `qwen3-embedding` or `nomic-embed-text` (for example `ollama pull embeddinggemma`). ZeeChat adds the query/document prefixes each of them expects.
+**Knowledge bases** need an embedding model: `embeddinggemma`, `qwen3-embedding` or `nomic-embed-text` (for example `ollama pull embeddinggemma`). ZeeChat adds the query/document prefixes each of them expects. A reranker (`llama-server --rerank` with e.g. `bge-reranker-v2-m3`) improves results further.
 
 **Voice** works with local servers too: speech-to-text from a [whisper.cpp](https://github.com/ggml-org/whisper.cpp) server (`whisper-server`, e.g. `http://localhost:8080`) or [speaches](https://github.com/speaches-ai/speaches) (`http://localhost:8000/v1`), and read-aloud from [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) (`http://localhost:8880/v1`). Set them in **Settings → Voice**.
 
@@ -217,12 +327,12 @@ The Models tab has a **Server tips** panel with these settings and copy buttons.
 
 When you want a frontier model for a hard problem, add a hosted provider alongside your local ones. It takes a minute:
 
-<p align="center"><img src="docs/screenshots/providers.png" alt="Providers list with a local llama.cpp server alongside OpenAI and Anthropic" width="820"></p>
+<p align="center"><img src="docs/screenshots/providers.png" alt="Providers list with local Ollama and llama.cpp servers alongside OpenAI and Anthropic" width="820"></p>
 
 | Preset | API type | Default base URL | Key |
 |---|---|---|---|
 | **Ollama** | Ollama native | `http://localhost:11434` | no |
-| **llama.cpp server** | OpenAI-compatible | `http://localhost:8080/v1` | no |
+| **llama.cpp server** (also llama-swap) | OpenAI-compatible | `http://localhost:8080/v1` | no |
 | **LM Studio** | OpenAI-compatible | `http://localhost:1234/v1` | no |
 | OpenAI | OpenAI | `https://api.openai.com/v1` | yes |
 | Anthropic (Claude) | Anthropic | `https://api.anthropic.com` | yes |
@@ -230,15 +340,15 @@ When you want a frontier model for a hard problem, add a hosted provider alongsi
 | OpenRouter / Groq / Mistral / DeepSeek / xAI / Together | OpenAI-compatible | preset | yes |
 | Custom (vLLM, TGI, Jan, LocalAI, ...) | OpenAI-compatible | any | optional |
 
-Keys go straight into **Windows Credential Manager**. If a server doesn't list its models, type a model id by hand. Untick *Vision* or *Tools* for models that don't support them.
+Keys go straight into **Windows Credential Manager**. If a server doesn't list its models, type a model id by hand. Untick *Vision* or *Tools* for models that don't support them. Local-only extras (samplers like min-p and DRY, prompt progress, slots) are only ever sent to local servers, never to hosted APIs.
 
 ---
 
 ## Privacy
 
 - **No telemetry, no analytics, no account.** ZeeChat doesn't phone home.
-- **With a local provider, your prompts, replies and attachments stay on your machine.** Requests go to `localhost` (or whatever server you point it at on your network).
-- **Network traffic only happens when you ask for it**: when you use a hosted provider, or when a model calls the web search / read page tools. You can switch those tools off in the composer or in Settings.
+- **With a local provider, your prompts, replies, attachments and knowledge bases stay on your machine.** Requests go to `localhost` (or whatever server you point it at on your network).
+- **Network traffic only happens when you ask for it**: when you use a hosted provider, or when a model calls the web search / read page tools. You can switch those tools off per chat or in Settings.
 - **Your data is a file you own**: `%APPDATA%\com.zeechat.app\zeechat.db` (SQLite). Back it up, move it, or delete it.
 - **API keys** are stored in Windows Credential Manager, not in the database or config files.
 
@@ -255,6 +365,7 @@ Keys go straight into **Windows Credential Manager**. If a server doesn't list i
 | Ctrl+, | Settings |
 | Esc | Stop generating |
 | Ctrl+Shift+C | Copy the last reply |
+| Ctrl+Enter (notebook) | Continue from the cursor |
 
 ---
 
@@ -268,11 +379,11 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust tests
 npm run tauri build      # NSIS installer in src-tauri/target/release/bundle/nsis/
 ```
 
-**Architecture:** a Rust core (Tauri 2) owns networking (a single streaming HTTP command with cancellation), SQLite persistence with FTS search, Credential Manager secrets, file text extraction, web search and MCP server processes. The React/TypeScript front end owns the provider adapters (OpenAI-compatible, Ollama, Anthropic, Gemini), the tool-calling loop and the UI. See `docs/superpowers/specs/` for the design.
+**Architecture:** a Rust core (Tauri 2) owns networking (a single streaming HTTP command with cancellation), SQLite persistence with FTS search, Credential Manager secrets, file text extraction, GPU detection, web search and MCP server processes. The React/TypeScript front end owns the provider adapters (OpenAI-compatible, Ollama, Anthropic, Gemini), the tool-calling loop, context management, retrieval and the UI. See `docs/superpowers/specs/` and `docs/superpowers/plans/` for the design.
 
-`scripts/dev/README.md` describes a mock OpenAI server and DevTools-protocol helpers for smoke-testing the app without a model or API key.
+`scripts/dev/README.md` describes mock OpenAI, Ollama, llama.cpp and llama-swap servers and DevTools-protocol helpers for smoke-testing the app without a model or API key.
 
-<sub>Screenshots show Gemma 4 26B-A4B running locally through llama.cpp on a single consumer GPU. The OpenAI and Anthropic entries were added only to show how hosted providers sit alongside local ones.</sub>
+<sub>The 2.0 screenshots were captured against ZeeChat's development mock servers with scripted replies, so the token counts and speeds shown are illustrative. The GPU shown in the Models tab is real hardware detected by the app. The web search, documents and add-provider screenshots are from 1.x with Gemma 4 26B-A4B running locally through llama.cpp.</sub>
 
 ---
 
