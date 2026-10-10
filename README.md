@@ -376,7 +376,8 @@ npm install
 npm run tauri dev        # run the app with hot reload
 npm test                 # TypeScript tests (Vitest)
 cargo test --manifest-path src-tauri/Cargo.toml   # Rust tests
-npm run tauri build      # NSIS installer in src-tauri/target/release/bundle/nsis/
+npm run tauri build      # unsigned NSIS installer in src-tauri/target/release/bundle/nsis/
+npm run release:windows  # signed NSIS + MSI release, verified (see docs/windows-code-signing.md)
 ```
 
 **Architecture:** a Rust core (Tauri 2) owns networking (a single streaming HTTP command with cancellation), SQLite persistence with FTS search, Credential Manager secrets, file text extraction, GPU detection, web search and MCP server processes. The React/TypeScript front end owns the provider adapters (OpenAI-compatible, Ollama, Anthropic, Gemini), the tool-calling loop, context management, retrieval and the UI. See `docs/superpowers/specs/` and `docs/superpowers/plans/` for the design.
