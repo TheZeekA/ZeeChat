@@ -35,7 +35,8 @@ export function buildOllamaBody(req: ChatRequest): Record<string, unknown> {
   if (req.prefill) messages.push({ role: "assistant", content: req.prefill });
 
   const body: Record<string, unknown> = { model: req.model, stream: true, messages };
-  if (req.tools?.length) {
+  // Ollama has no tool_choice: a tools-disabled request leaves the definitions out (history stays as is).
+  if (req.tools?.length && req.toolChoice !== "none") {
     body.tools = req.tools.map((t) => ({
       type: "function",
       function: { name: t.name, description: t.description, parameters: t.parameters },
