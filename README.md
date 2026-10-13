@@ -14,7 +14,7 @@
 
 <p align="center">
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
-  <img alt="Version 2.0.3" src="https://img.shields.io/badge/version-2.0.3-FF1744">
+  <img alt="Version 2.0.4" src="https://img.shields.io/badge/version-2.0.4-FF1744">
   <img alt="Local first" src="https://img.shields.io/badge/local--first-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20LM%20Studio-2EA043">
   <img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB">
 </p>
