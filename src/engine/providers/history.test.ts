@@ -41,7 +41,13 @@ const finalReq: ChatRequest = { ...req, tools, toolChoice: "none" };
 
 test("tool_choice none: each adapter disables tool calls its own way", () => {
   expect(buildOpenAIBody(finalReq).tool_choice).toBe("none");
-  expect(buildOpenAIBody(finalReq, "llamaswap")).toMatchObject({ tool_choice: "none", tools: [expect.anything()] });
+  expect(buildOpenAIBody(finalReq, "generic").tools).toHaveLength(1);
+  // llama.cpp / LM Studio only leave a call unparsed under "none": the tools are left out of the prompt.
+  for (const flavor of ["llamacpp", "llamaswap", "lmstudio"] as const) {
+    const body = buildOpenAIBody(finalReq, flavor);
+    expect(body.tools).toBeUndefined();
+    expect(body.tool_choice).toBeUndefined();
+  }
   expect(buildAnthropicBody(finalReq)).toMatchObject({ tool_choice: { type: "none" }, tools: [expect.anything()] });
   expect(buildGeminiBody(finalReq)).toMatchObject({ toolConfig: { functionCallingConfig: { mode: "NONE" } } });
   // Ollama has no tool_choice: the definitions are left out instead.
