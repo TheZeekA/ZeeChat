@@ -1,4 +1,4 @@
-import { callKey, createRepeatGuard, queryTerms, toolPairProblems } from "./toolLoop";
+import { callKey, createRepeatGuard, isToolCallText, queryTerms, toolPairProblems } from "./toolLoop";
 import type { Message } from "./types";
 
 test("callKey ignores object key order but keeps values", () => {
@@ -69,4 +69,14 @@ test("toolPairProblems flags unanswered and re-declared calls", () => {
   expect(
     toolPairProblems([m("assistant", [call("a")]), m("tool", [result("a")]), m("assistant", [call("a"), call("b")]), m("tool", [result("b")])]),
   ).toEqual(["call a declared again", "call a has no result"]);
+});
+
+test("isToolCallText spots tool-call markup written as text, not answers that mention one", () => {
+  expect(isToolCallText('<tool_call>\n{"name": "fetch_url", "arguments": {"url": "x"}}\n</tool_call>')).toBe(true);
+  expect(isToolCallText('{"name": "web_search", "arguments": {"query": "x"}}')).toBe(true);
+  expect(isToolCallText('```json\n{"name": "web_search", "parameters": {}}\n```')).toBe(true);
+  expect(isToolCallText("[TOOL_CALLS] [...]")).toBe(true);
+  expect(isToolCallText("Here's the script:\n```python\nimport requests\n```")).toBe(false);
+  expect(isToolCallText('{"name": "Waihi", "lat": -37.39}')).toBe(false);
+  expect(isToolCallText("")).toBe(false);
 });

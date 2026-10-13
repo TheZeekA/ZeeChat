@@ -75,6 +75,15 @@ pub fn parse_ddg(html: &str) -> AppResult<Vec<SearchResult>> {
     Ok(out)
 }
 
+/// What a rate-limited DuckDuckGo search reports (to the model and the user).
+pub const DDG_BLOCKED: &str = "search unavailable: DuckDuckGo is limiting searches from this computer right now (too many in a short time). Try again in a few minutes, or choose another search engine in Settings";
+
+/// DuckDuckGo answers clients it rate-limits with HTTP 202 and a bot-challenge ("anomaly") page instead of
+/// results. Without this check that page parses as "no results", which reads like a real answer.
+pub fn ddg_blocked(status: u16, html: &str, no_results: bool) -> bool {
+    status == 202 || (no_results && html.contains("anomaly"))
+}
+
 /// DDG links are redirects: `//duckduckgo.com/l/?uddg=<encoded target>&rut=...`.
 fn ddg_target(href: &str) -> String {
     if let Some(idx) = href.find("uddg=") {
@@ -174,16 +183,20 @@ pub async fn search(engine: &str, query: &str, max_results: usize, searxng_url: 
             parse_searxng(&text)?
         }
         _ => {
-            let text = c
+            let res = c
                 .post("https://html.duckduckgo.com/html/")
                 .form(&[("q", query)])
                 .send()
                 .await?
                 .error_for_status()
-                .map_err(|e| AppError::network(format!("DuckDuckGo search failed: {e}")))?
-                .text()
-                .await?;
-            parse_ddg(&text)?
+                .map_err(|e| AppError::network(format!("DuckDuckGo search failed: {e}")))?;
+            let status = res.status().as_u16();
+            let text = res.text().await?;
+            let results = parse_ddg(&text)?;
+            if ddg_blocked(status, &text, results.is_empty()) {
+                return Err(AppError::network(DDG_BLOCKED));
+            }
+            results
         }
     };
     Ok(results.into_iter().take(max).collect())
@@ -224,6 +237,16 @@ mod tests {
     #[test]
     fn parses_ddg_html_and_decodes_redirect_url() {
         assert_eq!(parse_ddg(include_str!("../tests/fixtures/ddg.html")).unwrap(), want());
+    }
+
+    #[test]
+    fn ddg_rate_limit_page_is_not_mistaken_for_no_results() {
+        let challenge = r#"<html><body><div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div></body></html>"#;
+        assert!(parse_ddg(challenge).unwrap().is_empty());
+        assert!(ddg_blocked(200, challenge, true));
+        assert!(ddg_blocked(202, "", true));
+        assert!(!ddg_blocked(200, include_str!("../tests/fixtures/ddg.html"), false));
+        assert!(!ddg_blocked(200, "<html><div class=\"no-results\">No results.</div></html>", true));
     }
 
     #[test]

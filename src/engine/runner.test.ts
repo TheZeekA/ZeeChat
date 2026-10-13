@@ -310,14 +310,69 @@ describe("tool loop: history, repeats and finalization", () => {
         return "Error: search provider timed out";
       },
     };
-    const adapter = fakeAdapter([search("a", "x"), search("b", "x"), search("c", "x"), search("d", "x"), answer("Search is unavailable.")]);
+    const adapter = fakeAdapter([search("a", "x"), search("b", "x"), search("c", "x"), answer("Search is unavailable.")]);
     const { deps, toolMessages } = makeDeps(adapter, { tools: [flaky] });
     const final = await runTurn(deps);
     expect(runs).toBe(2);
     expect(toolMessages[0].parts[0]).toMatchObject({ isError: true, content: "Error: search provider timed out" });
     expect(toolMessages[2].parts[0]).toMatchObject({ isError: true, content: expect.stringContaining("not run again") });
-    expect(final.parts.at(-1)).toEqual({ type: "text", text: "Search is unavailable." });
+    // Three rounds in a row that learned nothing: finished with tools disabled.
+    expect(adapter.requests).toHaveLength(4);
     expect(adapter.requests.at(-1)!.toolChoice).toBe("none");
+    expect(final.meta?.notices).toContain(finalizeNotice("stalled"));
+    expect(final.parts.at(-1)).toEqual({ type: "text", text: "Search is unavailable." });
+  });
+
+  test("searches that keep finding nothing end the loop after three rounds (the 2.0.4 Mellum run)", async () => {
+    const empty: Tool = {
+      definition: echoTool.definition,
+      async run(args) {
+        return `No results found for "${String(args.query)}".`;
+      },
+    };
+    const adapter = fakeAdapter([
+      search("a", "Waihi New Zealand coordinates latitude longitude"),
+      search("b", "Waihi New Zealand latitude longitude"),
+      search("c", "Waihi New Zealand coordinates"),
+      answer("Here is the script, using Waihi's approximate coordinates."),
+    ]);
+    const { deps } = makeDeps(adapter, { tools: [empty] });
+    const final = await runTurn(deps);
+    expect(adapter.requests).toHaveLength(4);
+    expect(adapter.requests[3].toolChoice).toBe("none");
+    expect(final.meta?.notices).toContain(finalizeNotice("stalled"));
+  });
+
+  test("a rate-limited search stops further searches in the reply", async () => {
+    let runs = 0;
+    const blocked: Tool = {
+      definition: echoTool.definition,
+      async run() {
+        runs++;
+        throw new Error("search unavailable: DuckDuckGo is limiting searches from this computer right now");
+      },
+    };
+    const adapter = fakeAdapter([search("a", "alpha"), search("b", "beta"), search("c", "gamma"), answer("I couldn't search, but…")]);
+    const { deps, toolMessages, assistantUpdates } = makeDeps(adapter, { tools: [blocked] });
+    const final = await runTurn(deps);
+    expect(runs).toBe(1);
+    expect(toolMessages[0].parts[0]).toMatchObject({ isError: true, content: expect.stringMatching(/^Error: search unavailable/) });
+    expect(toolMessages[1].parts[0]).toMatchObject({ isError: true, content: expect.stringMatching(/^Not run: web_search is unavailable/) });
+    expect(assistantUpdates.at(-1)!.parts.filter((p) => p.type === "tool_call").map((p) => p.status)).toEqual(["error", "skipped", "skipped"]);
+    expect(final.parts.at(-1)).toEqual({ type: "text", text: "I couldn't search, but…" });
+  });
+
+  test("a final reply that is only a tool call written as text is not shown as the answer", async () => {
+    const adapter = fakeAdapter(
+      budgetScripts(answer('<tool_call>\n{"name": "fetch_url", "arguments": {"url": "https://www.metservice.com/"}}\n</tool_call>')),
+    );
+    const events: ToolLoopDiagnostic[] = [];
+    const { deps } = makeDeps(adapter, { onDiagnostic: (d) => events.push(d) });
+    const final = await runTurn(deps);
+    expect(final.meta?.finishReason).toBe("tool_loop_limit");
+    expect(final.meta?.error).toMatch(/didn't write an answer/);
+    expect(final.parts.some((p) => p.type === "text")).toBe(false);
+    expect(events).toContainEqual(expect.objectContaining({ event: "finalize_result", outcome: "no_answer", ignoredCalls: 1 }));
   });
 
   test("a new turn starts with a fresh repeat history", async () => {
