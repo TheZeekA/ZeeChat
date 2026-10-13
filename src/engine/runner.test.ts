@@ -174,6 +174,22 @@ const answer = (text: string): StreamEvent[] => [{ type: "text", delta: text }, 
 /** Distinct searches for every tool round, then `last` for the finalization request. */
 const budgetScripts = (last: Script): Script[] => [...Array.from({ length: MAX_TOOL_ROUNDS }, (_, i) => search(`s${i}`, `topic ${i}`)), last];
 
+test("whitespace-only text between tool rounds is dropped from the reply", async () => {
+  const adapter = fakeAdapter([
+    [
+      { type: "reasoning", delta: "search first" },
+      { type: "text", delta: "\n\n" },
+      { type: "tool_call", index: 0, id: "a", name: "web_search", argsDelta: '{"query":"x"}' },
+      { type: "done", finishReason: "tool_calls" },
+    ],
+    [{ type: "text", delta: "Answer." }, { type: "done", finishReason: "stop" }],
+  ]);
+  const { deps } = makeDeps(adapter);
+  const final = await runTurn(deps);
+  expect(final.parts.map((p) => p.type)).toEqual(["reasoning", "tool_call", "text"]);
+  expect(adapter.requests[1].messages[1].parts.map((p) => p.type)).toEqual(["reasoning", "tool_call"]);
+});
+
 describe("Think set to Off", () => {
   const offConv = { ...conv, params: { think: false } };
   const thinking: StreamEvent[] = [{ type: "reasoning", delta: "hmm" }, { type: "text", delta: "ok" }, { type: "done", finishReason: "stop" }];
