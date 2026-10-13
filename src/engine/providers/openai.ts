@@ -86,6 +86,7 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
       type: "function",
       function: { name: t.name, description: t.description, parameters: t.parameters },
     }));
+    if (req.toolChoice) body.tool_choice = req.toolChoice;
   }
   const set = (key: string, v: unknown) => {
     if (v !== undefined) body[key] = v;

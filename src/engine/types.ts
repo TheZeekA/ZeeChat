@@ -137,7 +137,8 @@ export interface Conversation {
 
 export type Role = "system" | "user" | "assistant" | "tool";
 
-export type ToolCallStatus = "pending" | "running" | "done" | "error";
+/** `skipped`: not run because it repeated a lookup already made in the turn (the model got a notice instead). */
+export type ToolCallStatus = "pending" | "running" | "done" | "error" | "skipped";
 
 /** One generated token and its log-probability, with the top alternatives the server reported. */
 export interface TokenProb {
@@ -374,6 +375,12 @@ export interface ChatRequest extends Omit<GenParams, "think"> {
   messages: Message[];
   system?: string;
   tools?: ToolDefinition[];
+  /**
+   * "none": the model must answer without calling tools (the turn's final request after its tool budget).
+   * `tools` stay in the request so the prompt (and its cache) is unchanged; adapters without a no-tools
+   * switch leave the definitions out instead.
+   */
+  toolChoice?: "none";
   reasoning?: ThinkSetting;
   /**
    * Text the reply must start with (assistant prefill / "continue"). Adapters that support it send it

@@ -25,7 +25,21 @@ import { isLlamaServerProvider } from "./flavor";
 import { isLocalProvider } from "./providers";
 import { buildSystemPrompt, stableToolDefinitions } from "./prompt";
 import { retrievalCap, userQueryText, withRetrievedContext, type Retrieval } from "./rag";
-import { createToolCallAccumulator, type CompletedToolCall } from "./toolArgs";
+import { createToolCallAccumulator, newCallId, type CompletedToolCall } from "./toolArgs";
+import {
+  callKey,
+  createRepeatGuard,
+  FINALIZE_INSTRUCTION,
+  finalizeNotice,
+  historyShape,
+  isEmptyResult,
+  READ_ONLY_LOOKUPS,
+  repeatNotice,
+  similarNotice,
+  toolPairProblems,
+  type FinalizeReason,
+  type ToolLoopDiagnostic,
+} from "./toolLoop";
 import { executeTool, type Tool } from "./tools/registry";
 import { validateArgs } from "./tools/validate";
 import type {
@@ -40,6 +54,10 @@ import type {
   Settings,
 } from "./types";
 
+/**
+ * Inference rounds per turn that may call tools. When they are spent (or the model only repeats earlier
+ * lookups) one more request is made with tools disabled, so the turn ends with an answer.
+ */
 export const MAX_TOOL_ROUNDS = 8;
 /** Rounds with malformed tool calls (bad JSON, unknown tool, invalid arguments) the model may retry per turn. */
 export const MAX_TOOL_REPAIRS = 2;
@@ -96,6 +114,8 @@ export interface RunnerDeps {
   retrieve?(query: string, maxTokens: number, signal: AbortSignal): Promise<Retrieval | undefined>;
   /** llama.cpp slot for this chat (slot persistence); sent as `id_slot`. */
   idSlot?: number;
+  /** Tool-loop diagnostics (rounds, call decisions and timings, finalization); never tool results or keys. */
+  onDiagnostic?(d: ToolLoopDiagnostic): void;
   /** Extra meta for the new assistant message (compare mode: its compare group). */
   meta?: MessageMeta;
   signal: AbortSignal;
@@ -399,11 +419,25 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
 
   /** Last message of this turn's chain (tool messages hang below the assistant, one after another). */
   let tail = assistant.id;
+  /** Lookups already made in this turn: repeats are answered from them instead of running again. */
+  const guard = createRepeatGuard();
+  /** Call ids used in this turn: a reused id would pair a result with the wrong call. */
+  const usedIds = new Set<string>();
+  /** A round in which every call repeated an earlier lookup was answered with a warning. */
+  let warnedRepeat = false;
+  const diag = (d: Omit<ToolLoopDiagnostic, "turnId" | "model">) => deps.onDiagnostic?.({ turnId: assistant.id, model: deps.conv.modelId, ...d });
 
-  for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
+  type Streamed = { end: Message } | { calls: CompletedToolCall[]; text: string; finishReason: string; ignoredCalls: number };
+
+  /**
+   * One inference request: streams its text/reasoning into the assistant message and collects its tool
+   * calls. `finalizing`: the turn's last request, made with tools disabled (any tool call is ignored).
+   */
+  const streamRound = async (round: number, finalizing: boolean): Promise<Streamed> => {
+    const failed = (msg: string) => (finalizing ? `Couldn't write a final answer after the tool rounds: ${msg}` : msg);
     const prepared = await prepare(round === 1);
-    if (deps.signal.aborted) return finish({ finishReason: "aborted" });
-    if (typeof prepared === "string") return finish({ error: prepared, finishReason: "context_overflow" });
+    if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
+    if (typeof prepared === "string") return { end: await finish({ error: prepared, finishReason: "context_overflow" }) };
 
     // `reasoning` is only set for models that may think (see effectiveThink): Ollama 400s otherwise, and an
     // explicit false matters because thinking models (qwen3, deepseek-r1…) think when the flag is omitted.
@@ -419,9 +453,20 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     if (toolDefs) req.tools = toolDefs;
     if (round > 1 && toolTemperature !== undefined) req.temperature = toolTemperature;
     if (deps.idSlot !== undefined) req.idSlot = deps.idSlot;
+    if (finalizing) {
+      // The definitions stay (same prompt prefix, valid history); only calling them is switched off.
+      req.toolChoice = "none";
+      req.messages = [
+        ...req.messages,
+        { id: "finalize", conversationId: deps.conv.id, role: "user", createdAt: now(), parts: [{ type: "text", text: FINALIZE_INSTRUCTION }] },
+      ];
+    }
+    const problems = toolPairProblems(req.messages);
+    diag({ round, event: "request", toolsDisabled: finalizing || undefined, shape: historyShape(req.messages), ...(problems.length ? { problems } : {}) });
 
     const acc = createToolCallAccumulator();
     let sawToolCall = false;
+    let ignoredCalls = 0;
     let finishReason = "stop";
     let reasoningStart: number | undefined;
     let errored = false;
@@ -456,6 +501,11 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
             reasoningPart.durationMs = now() - (reasoningStart ?? now());
             break;
           case "tool_call":
+            // Never run during finalization, whatever the model sends (counted for diagnostics).
+            if (finalizing) {
+              if (ev.name) ignoredCalls++;
+              break;
+            }
             sawToolCall = true;
             acc.push(ev);
             break;
@@ -507,7 +557,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
             break;
           case "error":
             errored = true;
-            setMeta({ error: ev.message });
+            setMeta({ error: failed(ev.message) });
             break;
         }
         deps.onAssistant(assistant);
@@ -515,17 +565,102 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (deps.signal.aborted) return finish({ finishReason: "aborted" });
-      return finish({ error: msg, finishReason: "error" });
+      if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
+      return { end: await finish({ error: failed(msg), finishReason: "error" }) };
     }
 
-    if (deps.signal.aborted) return finish({ finishReason: "aborted" });
-    if (errored) return finish({ finishReason: "error" });
+    if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
+    if (errored) return { end: await finish({ finishReason: "error" }) };
+    return { calls: sawToolCall ? acc.finish() : [], text: textPart?.text ?? "", finishReason, ignoredCalls };
+  };
 
-    if (!sawToolCall) return finish({ finishReason });
+  /** Runs one round's calls (repeated lookups are answered from earlier results, never run again). */
+  const runCalls = async (round: number, calls: CompletedToolCall[], callParts: ToolCallPart[]) => {
+    const firstInBatch = new Map<string, number>();
+    const pending: Array<Promise<CallOutcome>> = [];
+    calls.forEach((c, i) => {
+      pending[i] = (async (): Promise<CallOutcome> => {
+        const problem = invalidToolCall(c, tools);
+        if (problem) return { content: problem, isError: true, decision: "invalid" };
+        // Everything up to the first await runs synchronously, so every check sees only earlier rounds.
+        const key = callKey(c.name, c.args);
+        const same = READ_ONLY_LOOKUPS.has(c.name) ? firstInBatch.get(key) : undefined;
+        if (same !== undefined) {
+          const first = await pending[same];
+          return { content: repeatNotice(c.name, first.content), isError: first.isError, skipped: true, decision: "duplicate_in_batch" };
+        }
+        firstInBatch.set(key, i);
+        const d = guard.check(c.name, c.args);
+        if (d.kind === "repeat") return { content: repeatNotice(c.name, d.content), isError: d.isError, skipped: true, decision: "repeat" };
+        if (d.kind === "similar") return { content: similarNotice(d.earlier), isError: false, skipped: true, decision: "similar" };
+        const t0 = now();
+        const tool = tools.find((t) => t.definition.name === c.name);
+        const r = await executeTool(tool, c.name, c.args, { settings: deps.settings });
+        guard.record(c.name, c.args, r);
+        return { ...r, decision: d.retry ? "retry" : "run", ms: now() - t0 };
+      })();
+    });
+    const results = await Promise.all(pending);
+    results.forEach((r, i) => {
+      const status = r.skipped ? "skipped" : r.isError ? "error" : isEmptyResult(r.content) ? "empty" : "ok";
+      diag({
+        round,
+        event: "tool",
+        tool: calls[i].name,
+        callId: calls[i].id,
+        decision: r.decision,
+        status,
+        resultChars: r.content.length,
+        ...(r.ms !== undefined ? { ms: r.ms } : {}),
+        ...(/\[truncated\]\s*$/.test(r.content) ? { truncated: true } : {}),
+      });
+      callParts[i].status = r.skipped ? "skipped" : r.isError ? "error" : "done";
+      callParts[i].result = r.content;
+    });
+    return results;
+  };
+
+  /**
+   * The tool budget is spent or the model keeps repeating itself: one more request with tools disabled, so
+   * the reply ends with an answer from what was collected (or an honest partial status), never a bare error.
+   */
+  const finalize = async (reason: FinalizeReason, round: number): Promise<Message> => {
+    diag({ round, event: "finalize", reason });
+    const notice = finalizeNotice(reason);
+    baseNotices.push(notice);
+    setMeta({ notices: [...(assistant.meta?.notices ?? []), notice] });
+    deps.onAssistant(assistant);
+    const r = await streamRound(round, true);
+    if ("end" in r) {
+      diag({ round, event: "finalize_result", reason, outcome: r.end.meta?.finishReason === "aborted" ? "aborted" : "error" });
+      return r.end;
+    }
+    const answered = !!r.text.trim();
+    diag({ round, event: "finalize_result", reason, outcome: answered ? "answer" : "no_answer", ...(r.ignoredCalls ? { ignoredCalls: r.ignoredCalls } : {}) });
+    if (answered) return finish({ finishReason: r.finishReason });
+    return finish({
+      error:
+        (reason === "budget"
+          ? `Tool loop limit reached (${MAX_TOOL_ROUNDS} rounds) and the model didn't write an answer from what it found.`
+          : "The model kept repeating the same lookups and didn't write an answer from what it found.") +
+        " The lookups it completed are shown above.",
+      finishReason: "tool_loop_limit",
+    });
+  };
+
+  for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
+    /** This round's parts start here (the history snapshot holds only this round's text and calls). */
+    const roundStart = round === 1 ? 0 : assistant.parts.length;
+    const r = await streamRound(round, false);
+    if ("end" in r) return r.end;
+    if (!r.calls.length) return finish({ finishReason: r.finishReason });
 
     // ---- execute tool calls ------------------------------------------------
-    const calls = acc.finish();
+    const calls = r.calls.map((c) => {
+      const call = usedIds.has(c.id) ? { ...c, id: newCallId() } : c;
+      usedIds.add(call.id);
+      return call;
+    });
     const callParts: ToolCallPart[] = calls.map((c) => ({
       type: "tool_call",
       id: c.id,
@@ -537,40 +672,24 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     assistant.parts.push(...callParts);
     deps.onAssistant(assistant);
 
-    const invalid: string[] = [];
-    const results = await Promise.all(
-      calls.map(async (c, i) => {
-        const problem = invalidToolCall(c, tools);
-        if (problem) {
-          invalid.push(problem);
-          return { content: problem, isError: true, part: callParts[i] };
-        }
-        const tool = tools.find((t) => t.definition.name === c.name);
-        const r = await executeTool(tool, c.name, c.args, { settings: deps.settings });
-        return { ...r, part: callParts[i] };
-      }),
-    );
-
-    for (const r of results) {
-      r.part.status = r.isError ? "error" : "done";
-      r.part.result = r.content;
-    }
+    const results = await runCalls(round, calls, callParts);
     deps.onAssistant(assistant);
 
-    // Snapshot the assistant so far as a history message for the next round.
-    const assistantSnapshot: Message = { ...assistant, parts: [...assistant.parts] };
+    // This round as a history message for the next one: earlier rounds' calls are already in the history
+    // with their results, and repeating them here would leave them unanswered after this message.
+    const assistantSnapshot: Message = { ...assistant, parts: assistant.parts.slice(roundStart) };
     const toolMessage: Message = {
       id: newId(),
       conversationId: deps.conv.id,
       role: "tool",
       createdAt: now(),
       parentId: tail,
-      parts: results.map((r) => ({
+      parts: results.map((res, i) => ({
         type: "tool_result",
-        toolCallId: r.part.id,
-        name: r.part.name,
-        content: r.content,
-        isError: r.isError,
+        toolCallId: callParts[i].id,
+        name: callParts[i].name,
+        content: res.content,
+        isError: res.isError,
       })),
     };
     deps.onToolMessage(toolMessage);
@@ -579,6 +698,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     tail = toolMessage.id;
 
     if (deps.signal.aborted) return finish({ finishReason: "aborted" });
+    const invalid = results.filter((res) => res.decision === "invalid").map((res) => res.content);
     if (invalid.length && ++repairRounds > MAX_TOOL_REPAIRS) {
       // The problem without the schema (that part is for the model).
       const detail = invalid[0]
@@ -591,10 +711,23 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         finishReason: "tool_error",
       });
     }
+
+    // No progress: every (valid) call repeated an earlier lookup. Warned once, then the turn is finished.
+    const valid = results.filter((res) => res.decision !== "invalid");
+    if (valid.length && valid.every((res) => res.skipped)) {
+      if (warnedRepeat) return finalize("repetition", round + 1);
+      warnedRepeat = true;
+    }
   }
 
-  return finish({
-    error: `Tool loop limit reached (${MAX_TOOL_ROUNDS} rounds). The model kept calling tools without answering.`,
-    finishReason: "tool_loop_limit",
-  });
+  return finalize("budget", MAX_TOOL_ROUNDS + 1);
+}
+
+interface CallOutcome {
+  content: string;
+  isError: boolean;
+  /** Not run: answered from an earlier lookup (or a notice that it repeats one). */
+  skipped?: true;
+  decision: "run" | "retry" | "repeat" | "similar" | "duplicate_in_batch" | "invalid";
+  ms?: number;
 }

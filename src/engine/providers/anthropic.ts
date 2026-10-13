@@ -109,6 +109,7 @@ export function buildAnthropicBody(req: ChatRequest): Record<string, unknown> {
   if (systemParts.length) body.system = systemParts.join("\n\n");
   if (req.tools?.length) {
     body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+    if (req.toolChoice === "none") body.tool_choice = { type: "none" };
   }
   if (!anthropicRejectsSampling(req.model)) {
     if (req.temperature !== undefined) body.temperature = req.temperature;
