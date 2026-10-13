@@ -113,6 +113,7 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
         })),
       },
     ];
+    if (req.toolChoice === "none") body.toolConfig = { functionCallingConfig: { mode: "NONE" } };
   }
   const gen: Record<string, unknown> = {};
   if (req.temperature !== undefined) gen.temperature = req.temperature;

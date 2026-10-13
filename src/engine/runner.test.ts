@@ -1,5 +1,7 @@
 import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type LiveState, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
+import { buildOpenAIBody } from "./providers/openai";
+import { FINALIZE_INSTRUCTION, finalizeNotice, historyShape, toolPairProblems, type ToolLoopDiagnostic } from "./toolLoop";
 import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
 import type { Tool } from "./tools/types";
 
@@ -163,17 +165,184 @@ test("executes tool calls, appends a tool message, and re-requests with the exte
   ]);
 });
 
-test("caps the tool loop and reports it", async () => {
-  const adapter = fakeAdapter([
-    [
-      { type: "tool_call", index: 0, id: "c", name: "web_search", argsDelta: '{"query":"x"}' },
-      { type: "done", finishReason: "tool_calls" },
-    ],
-  ]);
-  const { deps } = makeDeps(adapter);
-  const final = await runTurn(deps);
-  expect(adapter.requests).toHaveLength(MAX_TOOL_ROUNDS);
-  expect(final.meta?.error).toMatch(/Tool loop limit/);
+const search = (id: string, query: string): StreamEvent[] => [
+  { type: "tool_call", index: 0, id, name: "web_search", argsDelta: JSON.stringify({ query }) },
+  { type: "done", finishReason: "tool_calls" },
+];
+const answer = (text: string): StreamEvent[] => [{ type: "text", delta: text }, { type: "done", finishReason: "stop" }];
+/** Distinct searches for every tool round, then `last` for the finalization request. */
+const budgetScripts = (last: Script): Script[] => [...Array.from({ length: MAX_TOOL_ROUNDS }, (_, i) => search(`s${i}`, `topic ${i}`)), last];
+
+describe("tool loop: history, repeats and finalization", () => {
+  test("each round's history declares every call once, answered right after it", async () => {
+    const adapter = fakeAdapter([search("a", "alpha"), search("b", "beta"), search("c", "gamma"), answer("done")]);
+    const { deps } = makeDeps(adapter);
+    await runTurn(deps);
+    const last = adapter.requests[3];
+    expect(toolPairProblems(last.messages)).toEqual([]);
+    expect(historyShape(last.messages)).toBe("user, assistant[call a], tool[a], assistant[call b], tool[b], assistant[call c], tool[c]");
+    // In the OpenAI body every call appears exactly once.
+    const body = JSON.stringify(buildOpenAIBody(last, "llamaswap"));
+    for (const id of ["a", "b", "c"]) expect(body.split(`"id":"${id}"`)).toHaveLength(2);
+  });
+
+  test("a call id the server reuses in a later round gets a fresh one", async () => {
+    const adapter = fakeAdapter([search("call_0", "alpha"), search("call_0", "beta"), answer("done")]);
+    const { deps, toolMessages } = makeDeps(adapter);
+    await runTurn(deps);
+    const ids = toolMessages.map((m) => (m.parts[0] as { toolCallId: string }).toolCallId);
+    expect(ids[0]).toBe("call_0");
+    expect(ids[1]).not.toBe("call_0");
+    expect(toolPairProblems(adapter.requests[2].messages)).toEqual([]);
+  });
+
+  test("parallel calls each get one matching result; identical ones run once", async () => {
+    const adapter = fakeAdapter([
+      [
+        { type: "tool_call", index: 0, id: "p1", name: "web_search", argsDelta: '{"query":"a"}' },
+        { type: "tool_call", index: 1, id: "p2", name: "web_search", argsDelta: '{"query":"b"}' },
+        { type: "tool_call", index: 2, id: "p3", name: "web_search", argsDelta: '{"query":"a"}' },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      answer("done"),
+    ]);
+    const { deps, toolMessages } = makeDeps(adapter);
+    const final = await runTurn(deps);
+    expect(echoTool.calls).toEqual([{ query: "a" }, { query: "b" }]);
+    expect(toolMessages[0].parts.map((p) => (p as { toolCallId: string }).toolCallId)).toEqual(["p1", "p2", "p3"]);
+    expect(toolMessages[0].parts[2]).toMatchObject({ content: expect.stringContaining("results for a") });
+    expect(final.parts.filter((p) => p.type === "tool_call").map((p) => p.status)).toEqual(["done", "done", "skipped"]);
+  });
+
+  test("the same search again isn't run: the earlier result comes back with a warning, then the turn is finished", async () => {
+    const adapter = fakeAdapter([search("a", "x"), search("b", "x"), search("c", "x"), answer("From what I found: x.")]);
+    const { deps, toolMessages } = makeDeps(adapter);
+    const final = await runTurn(deps);
+    expect(echoTool.calls).toEqual([{ query: "x" }]);
+    expect(toolMessages[1].parts[0]).toMatchObject({ content: expect.stringMatching(/^You already made this exact web_search call[\s\S]*results for x$/) });
+    expect(adapter.requests).toHaveLength(4);
+    expect(adapter.requests[3].toolChoice).toBe("none");
+    expect(final.meta?.error).toBeUndefined();
+    expect(final.meta?.notices).toContain(finalizeNotice("repetition"));
+    expect(final.parts.at(-1)).toEqual({ type: "text", text: "From what I found: x." });
+  });
+
+  test("the incident's alternating searches are bounded and end in a finalization attempt", async () => {
+    const queries = [
+      "Python weather API next 3 days Waihi New Zealand free no key",
+      "Waihi New Zealand latitude longitude",
+      "Open-Meteo API forecast_days parameter 3 days",
+      "Open-Meteo forecast_days parameter",
+      "Open-Meteo API documentation forecast days",
+    ];
+    const adapter = fakeAdapter([...queries.map((q, i) => search(`q${i}`, q)), answer("import requests ...")]);
+    const { deps } = makeDeps(adapter);
+    const final = await runTurn(deps);
+    // Rounds 4 and 5 add nothing to round 3: warned once, then finished with tools disabled.
+    expect(echoTool.calls).toHaveLength(3);
+    expect(adapter.requests).toHaveLength(6);
+    expect(adapter.requests[5].toolChoice).toBe("none");
+    expect(final.parts.at(-1)).toEqual({ type: "text", text: "import requests ..." });
+  });
+
+  test("distinct lookups keep running for the whole budget, then one tools-disabled request answers", async () => {
+    const adapter = fakeAdapter(budgetScripts(answer("Summary of all topics.")));
+    const { deps, toolMessages } = makeDeps(adapter);
+    const final = await runTurn(deps);
+    expect(echoTool.calls).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(adapter.requests).toHaveLength(MAX_TOOL_ROUNDS + 1);
+    const last = adapter.requests.at(-1)!;
+    expect(last.toolChoice).toBe("none");
+    expect(last.tools?.map((t) => t.name)).toEqual(["web_search"]);
+    expect(last.messages.at(-1)).toMatchObject({ role: "user", parts: [{ type: "text", text: FINALIZE_INSTRUCTION }] });
+    // Everything collected is still in the request, in a valid shape.
+    expect(last.messages.filter((m) => m.role === "tool")).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(toolPairProblems(last.messages)).toEqual([]);
+    expect(adapter.requests.slice(0, -1).every((r) => r.toolChoice === undefined)).toBe(true);
+    expect(toolMessages).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(final.meta).toMatchObject({ finishReason: "stop", notices: [finalizeNotice("budget")] });
+    expect(final.meta?.error).toBeUndefined();
+  });
+
+  test("tool calls during finalization never run, and the turn reports an honest partial status", async () => {
+    const adapter = fakeAdapter(budgetScripts(search("late", "one more")));
+    const { deps, toolMessages } = makeDeps(adapter);
+    const final = await runTurn(deps);
+    expect(adapter.requests).toHaveLength(MAX_TOOL_ROUNDS + 1);
+    expect(echoTool.calls).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(final.parts.some((p) => p.type === "tool_call" && p.id === "late")).toBe(false);
+    expect(final.meta?.finishReason).toBe("tool_loop_limit");
+    expect(final.meta?.error).toMatch(/Tool loop limit reached \(8 rounds\) and the model didn't write an answer/);
+    // The completed lookups stay in the reply and the chat.
+    expect(final.parts.filter((p) => p.type === "tool_call")).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(toolMessages).toHaveLength(MAX_TOOL_ROUNDS);
+  });
+
+  test("a failed finalization request keeps the collected work and says what happened", async () => {
+    const adapter = fakeAdapter(budgetScripts([{ type: "error", message: "server busy", status: 503 }]));
+    const { deps, persisted } = makeDeps(adapter);
+    const final = await runTurn(deps);
+    expect(final.meta?.error).toBe("Couldn't write a final answer after the tool rounds: server busy");
+    expect(final.parts.filter((p) => p.type === "tool_call")).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(persisted.filter((m) => m.role === "tool")).toHaveLength(MAX_TOOL_ROUNDS);
+  });
+
+  test("cancelling during finalization ends the turn as aborted", async () => {
+    const ac = new AbortController();
+    const adapter = fakeAdapter(
+      budgetScripts(async function* () {
+        ac.abort();
+        yield { type: "text", delta: "late" } as StreamEvent;
+      }),
+    );
+    const { deps } = makeDeps(adapter, { signal: ac.signal });
+    const final = await runTurn(deps);
+    expect(final.meta?.finishReason).toBe("aborted");
+    expect(adapter.requests).toHaveLength(MAX_TOOL_ROUNDS + 1);
+  });
+
+  test("an error result is shown to the model, retried once, then not again", async () => {
+    let runs = 0;
+    const flaky: Tool = {
+      definition: echoTool.definition,
+      async run() {
+        runs++;
+        return "Error: search provider timed out";
+      },
+    };
+    const adapter = fakeAdapter([search("a", "x"), search("b", "x"), search("c", "x"), search("d", "x"), answer("Search is unavailable.")]);
+    const { deps, toolMessages } = makeDeps(adapter, { tools: [flaky] });
+    const final = await runTurn(deps);
+    expect(runs).toBe(2);
+    expect(toolMessages[0].parts[0]).toMatchObject({ isError: true, content: "Error: search provider timed out" });
+    expect(toolMessages[2].parts[0]).toMatchObject({ isError: true, content: expect.stringContaining("not run again") });
+    expect(final.parts.at(-1)).toEqual({ type: "text", text: "Search is unavailable." });
+    expect(adapter.requests.at(-1)!.toolChoice).toBe("none");
+  });
+
+  test("a new turn starts with a fresh repeat history", async () => {
+    const first = makeDeps(fakeAdapter([search("a", "x"), answer("ok")]));
+    await runTurn(first.deps);
+    const second = makeDeps(fakeAdapter([search("b", "x"), answer("ok")]));
+    await runTurn(second.deps);
+    expect(echoTool.calls).toEqual([{ query: "x" }, { query: "x" }]);
+  });
+
+  test("diagnostics carry shapes, decisions and sizes but no tool results", async () => {
+    const events: ToolLoopDiagnostic[] = [];
+    const adapter = fakeAdapter([search("a", "x"), search("b", "x"), search("c", "x"), answer("ok")]);
+    const { deps } = makeDeps(adapter, { onDiagnostic: (d) => events.push(d) });
+    await runTurn(deps);
+    expect(events.filter((e) => e.event === "tool").map((e) => [e.callId, e.decision, e.status])).toEqual([
+      ["a", "run", "ok"],
+      ["b", "repeat", "skipped"],
+      ["c", "repeat", "skipped"],
+    ]);
+    expect(events).toContainEqual(expect.objectContaining({ event: "finalize", reason: "repetition", round: 4 }));
+    expect(events).toContainEqual(expect.objectContaining({ event: "finalize_result", outcome: "answer" }));
+    expect(events.filter((e) => e.event === "request").every((e) => !e.problems)).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("results for x");
+  });
 });
 
 test("mid-stream throw keeps partial text and sets meta.error", async () => {
