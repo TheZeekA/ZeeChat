@@ -23,11 +23,12 @@ import { contextLimitFor, requestParams, toolRoundTemperature } from "./params";
 import { findPreset } from "./presets";
 import { isLlamaServerProvider } from "./flavor";
 import { isLocalProvider } from "./providers";
-import { buildSystemPrompt, stableToolDefinitions } from "./prompt";
+import { buildSystemPrompt, stableToolDefinitions, TOOL_GUIDANCE } from "./prompt";
 import { retrievalCap, userQueryText, withRetrievedContext, type Retrieval } from "./rag";
 import { createToolCallAccumulator, newCallId, type CompletedToolCall } from "./toolArgs";
 import {
   callKey,
+  collapseToolRounds,
   createRepeatGuard,
   FINALIZE_INSTRUCTION,
   finalizeNotice,
@@ -118,6 +119,11 @@ export interface RunnerDeps {
   retrieve?(query: string, maxTokens: number, signal: AbortSignal): Promise<Retrieval | undefined>;
   /** llama.cpp slot for this chat (slot persistence); sent as `id_slot`. */
   idSlot?: number;
+  /**
+   * After the first request of a turn that asked the model not to think (the chat's Think setting is Off):
+   * whether it thought anyway. The reply also gets a notice when it did.
+   */
+  onThinkOff?(ignored: boolean): void;
   /** Tool-loop diagnostics (rounds, call decisions and timings, finalization); never tool results or keys. */
   onDiagnostic?(d: ToolLoopDiagnostic): void;
   /** Extra meta for the new assistant message (compare mode: its compare group). */
@@ -135,6 +141,10 @@ const schemaText = (tool: Tool) => JSON.stringify(tool.definition.parameters ?? 
  * Why a tool call can't run as sent (undefined = it can): written for the model, so it can retry with a
  * corrected call (bad JSON, unknown tool, arguments that don't match the schema).
  */
+/** Notice on a reply whose model thought although the chat's Think setting is Off. */
+export const THINK_OFF_IGNORED =
+  "Thinking is set to Off, but this model thought anyway: it doesn't follow the setting (ZeeChat asked it not to think).";
+
 export function invalidToolCall(call: CompletedToolCall, tools: Tool[]): string | undefined {
   const tool = tools.find((t) => t.definition.name === call.name);
   if (!tool) {
@@ -453,7 +463,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     // A prefilled reply is answer text: thinking can't come first any more. llama.cpp doesn't say whether a
     // model thinks, and rejects a prefill while the template's enable_thinking is on: always ask it explicitly.
     const llamaCpp = isLlamaServerProvider(deps.cfg);
-    if ((req.reasoning !== undefined || llamaCpp) && (deps.noThink || prefill)) req.reasoning = false;
+    // The final, tools-disabled request doesn't think either: a thinking model reasons its way back to "let's
+    // search for…" (seen with Mellum on llama.cpp) instead of writing the answer from what it collected.
+    if ((req.reasoning !== undefined || llamaCpp) && (deps.noThink || prefill || finalizing)) req.reasoning = false;
     // Later tool rounds resend this message (prefix included) as history instead.
     if (round === 1 && prefill) req.prefill = prefill;
     if (wantLogprobs) req.logprobs = true;
@@ -461,8 +473,17 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     if (toolDefs) req.tools = toolDefs;
     if (round > 1 && toolTemperature !== undefined) req.temperature = toolTemperature;
     if (deps.idSlot !== undefined) req.idSlot = deps.idSlot;
-    if (finalizing) {
-      // The definitions stay (same prompt prefix, valid history); only calling them is switched off.
+    if (finalizing && isLocalProvider(deps.cfg)) {
+      // Local servers: plain chat without tools (see collapseToolRounds); the system prompt loses its tool guidance.
+      delete req.tools;
+      req.messages = collapseToolRounds(req.messages, FINALIZE_INSTRUCTION);
+      if (req.system) {
+        const system = req.system.replace(TOOL_GUIDANCE, "").replace(/\n{3,}/g, "\n\n").trim();
+        if (system) req.system = system;
+        else delete req.system;
+      }
+    } else if (finalizing) {
+      // Hosted APIs enforce tool_choice: the definitions stay (same prompt prefix, valid history).
       req.toolChoice = "none";
       req.messages = [
         ...req.messages,
@@ -579,6 +600,16 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
 
     if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
     if (errored) return { end: await finish({ finishReason: "error" }) };
+    // Think set to Off: did the model follow it? Checked once, on the turn's first complete request.
+    if (round === 1 && params.reasoning === false && req.reasoning === false) {
+      const ignored = !!reasoningPart;
+      if (ignored && !baseNotices.includes(THINK_OFF_IGNORED)) {
+        baseNotices.push(THINK_OFF_IGNORED);
+        setMeta({ notices: [...(assistant.meta?.notices ?? []), THINK_OFF_IGNORED] });
+        deps.onAssistant(assistant);
+      }
+      deps.onThinkOff?.(ignored);
+    }
     return { calls: sawToolCall ? acc.finish() : [], text: textPart?.text ?? "", textPart, finishReason, ignoredCalls };
   };
 

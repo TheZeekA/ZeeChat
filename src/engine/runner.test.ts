@@ -1,7 +1,8 @@
-import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type LiveState, type RunnerDeps } from "./runner";
+import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, THINK_OFF_IGNORED, type LiveState, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import { buildOpenAIBody } from "./providers/openai";
 import { FINALIZE_INSTRUCTION, finalizeNotice, historyShape, toolPairProblems, type ToolLoopDiagnostic } from "./toolLoop";
+import { NO_READABLE_TEXT } from "./tools/fetchUrl";
 import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
 import type { Tool } from "./tools/types";
 
@@ -172,6 +173,39 @@ const search = (id: string, query: string): StreamEvent[] => [
 const answer = (text: string): StreamEvent[] => [{ type: "text", delta: text }, { type: "done", finishReason: "stop" }];
 /** Distinct searches for every tool round, then `last` for the finalization request. */
 const budgetScripts = (last: Script): Script[] => [...Array.from({ length: MAX_TOOL_ROUNDS }, (_, i) => search(`s${i}`, `topic ${i}`)), last];
+
+describe("Think set to Off", () => {
+  const offConv = { ...conv, params: { think: false } };
+  const thinking: StreamEvent[] = [{ type: "reasoning", delta: "hmm" }, { type: "text", delta: "ok" }, { type: "done", finishReason: "stop" }];
+
+  test("a model that thinks anyway gets a notice on the reply and is reported", async () => {
+    const seen: boolean[] = [];
+    const adapter = fakeAdapter([thinking]);
+    const { deps } = makeDeps(adapter, { conv: offConv, onThinkOff: (ignored) => seen.push(ignored) });
+    const final = await runTurn(deps);
+    expect(adapter.requests[0].reasoning).toBe(false);
+    expect(final.meta?.notices).toContain(THINK_OFF_IGNORED);
+    expect(seen).toEqual([true]);
+  });
+
+  test("a model that follows it gets no notice and is reported as following", async () => {
+    const seen: boolean[] = [];
+    const { deps } = makeDeps(fakeAdapter([answer("ok")]), { conv: offConv, onThinkOff: (ignored) => seen.push(ignored) });
+    const final = await runTurn(deps);
+    expect(final.meta?.notices).toBeUndefined();
+    expect(seen).toEqual([false]);
+  });
+
+  test("nothing is checked when Think isn't Off (thinking on, or the default)", async () => {
+    const seen: boolean[] = [];
+    for (const c of [{ ...conv, params: { think: true } }, conv]) {
+      const { deps } = makeDeps(fakeAdapter([thinking]), { conv: c, onThinkOff: (ignored) => seen.push(ignored) });
+      const final = await runTurn(deps);
+      expect(final.meta?.notices).toBeUndefined();
+    }
+    expect(seen).toEqual([]);
+  });
+});
 
 describe("tool loop: history, repeats and finalization", () => {
   test("each round's history declares every call once, answered right after it", async () => {
@@ -360,6 +394,48 @@ describe("tool loop: history, repeats and finalization", () => {
     expect(toolMessages[1].parts[0]).toMatchObject({ isError: true, content: expect.stringMatching(/^Not run: web_search is unavailable/) });
     expect(assistantUpdates.at(-1)!.parts.filter((p) => p.type === "tool_call").map((p) => p.status)).toEqual(["error", "skipped", "skipped"]);
     expect(final.parts.at(-1)).toEqual({ type: "text", text: "I couldn't search, but…" });
+  });
+
+  test("local servers: the final request is plain chat with the collected results in the user's message", async () => {
+    const adapter = fakeAdapter([search("a", "alpha"), search("b", "alpha"), search("c", "beta"), ...budgetScripts(answer("The script.")).slice(3)]);
+    const { deps, toolMessages } = makeDeps(adapter, { cfg: { ...cfg(), flavor: "llamaswap" } });
+    const final = await runTurn(deps);
+    const last = adapter.requests.at(-1)!;
+    // No tools, no tool messages, no tool guidance; thinking off where the template honours it.
+    expect(last.tools).toBeUndefined();
+    expect(last.toolChoice).toBeUndefined();
+    expect(last.system).toBeUndefined();
+    expect(last.reasoning).toBe(false);
+    expect(last.messages.map((m) => m.role)).toEqual(["user"]);
+    const text = last.messages[0].parts.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    expect(text).toMatch(/^hi\n/);
+    expect(text).toContain('[Web search: "alpha"]\nresults for alpha');
+    expect(text).toContain('[Web search: "beta"]\nresults for beta');
+    expect(text.match(/results for alpha/g)).toHaveLength(1); // the skipped repeat is left out
+    expect(text.endsWith(FINALIZE_INSTRUCTION)).toBe(true);
+    // Earlier rounds are unchanged, and the chat keeps every call and result.
+    expect(adapter.requests.slice(0, -1).every((r) => r.tools?.length === 1 && r.reasoning !== false)).toBe(true);
+    expect(toolMessages).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(final.parts.filter((p) => p.type === "tool_call")).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(final.parts.at(-1)).toEqual({ type: "text", text: "The script." });
+  });
+
+  test("a page without readable text counts as finding nothing", async () => {
+    const blank: Tool = {
+      definition: { name: "fetch_url", description: "f", parameters: { type: "object", properties: { url: { type: "string" } } } },
+      async run(args) {
+        return `URL: ${String(args.url)}\n\n${NO_READABLE_TEXT} this page probably needs JavaScript to show its content. Try a different source.`;
+      },
+    };
+    const read = (id: string, url: string): StreamEvent[] => [
+      { type: "tool_call", index: 0, id, name: "fetch_url", argsDelta: JSON.stringify({ url }) },
+      { type: "done", finishReason: "tool_calls" },
+    ];
+    const adapter = fakeAdapter([read("a", "https://a"), read("b", "https://b"), read("c", "https://c"), answer("ok")]);
+    const { deps } = makeDeps(adapter, { tools: [blank] });
+    const final = await runTurn(deps);
+    expect(adapter.requests).toHaveLength(4);
+    expect(final.meta?.notices).toContain(finalizeNotice("stalled"));
   });
 
   test("a final reply that is only a tool call written as text is not shown as the answer", async () => {
