@@ -33,10 +33,12 @@ import {
   finalizeNotice,
   historyShape,
   isEmptyResult,
+  isToolCallText,
   READ_ONLY_LOOKUPS,
   repeatNotice,
   similarNotice,
   toolPairProblems,
+  unavailableNotice,
   type FinalizeReason,
   type ToolLoopDiagnostic,
 } from "./toolLoop";
@@ -61,6 +63,8 @@ import type {
 export const MAX_TOOL_ROUNDS = 8;
 /** Rounds with malformed tool calls (bad JSON, unknown tool, invalid arguments) the model may retry per turn. */
 export const MAX_TOOL_REPAIRS = 2;
+/** Rounds in a row that learn nothing (every call empty, failed or skipped) before the turn is finished. */
+export const MAX_STALLED_ROUNDS = 3;
 
 /** Transient per-stream state for the UI (never persisted). */
 export interface LiveState {
@@ -425,9 +429,13 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const usedIds = new Set<string>();
   /** A round in which every call repeated an earlier lookup was answered with a warning. */
   let warnedRepeat = false;
+  /** Rounds in a row in which every call came back empty, failed or was skipped. */
+  let stalled = 0;
   const diag = (d: Omit<ToolLoopDiagnostic, "turnId" | "model">) => deps.onDiagnostic?.({ turnId: assistant.id, model: deps.conv.modelId, ...d });
 
-  type Streamed = { end: Message } | { calls: CompletedToolCall[]; text: string; finishReason: string; ignoredCalls: number };
+  type Streamed =
+    | { end: Message }
+    | { calls: CompletedToolCall[]; text: string; textPart?: Extract<Part, { type: "text" }>; finishReason: string; ignoredCalls: number };
 
   /**
    * One inference request: streams its text/reasoning into the assistant message and collects its tool
@@ -571,7 +579,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
 
     if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
     if (errored) return { end: await finish({ finishReason: "error" }) };
-    return { calls: sawToolCall ? acc.finish() : [], text: textPart?.text ?? "", finishReason, ignoredCalls };
+    return { calls: sawToolCall ? acc.finish() : [], text: textPart?.text ?? "", textPart, finishReason, ignoredCalls };
   };
 
   /** Runs one round's calls (repeated lookups are answered from earlier results, never run again). */
@@ -593,6 +601,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         const d = guard.check(c.name, c.args);
         if (d.kind === "repeat") return { content: repeatNotice(c.name, d.content), isError: d.isError, skipped: true, decision: "repeat" };
         if (d.kind === "similar") return { content: similarNotice(d.earlier), isError: false, skipped: true, decision: "similar" };
+        if (d.kind === "unavailable") return { content: unavailableNotice(c.name, d.content), isError: true, skipped: true, decision: "unavailable" };
         const t0 = now();
         const tool = tools.find((t) => t.definition.name === c.name);
         const r = await executeTool(tool, c.name, c.args, { settings: deps.settings });
@@ -635,14 +644,20 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       diag({ round, event: "finalize_result", reason, outcome: r.end.meta?.finishReason === "aborted" ? "aborted" : "error" });
       return r.end;
     }
-    const answered = !!r.text.trim();
-    diag({ round, event: "finalize_result", reason, outcome: answered ? "answer" : "no_answer", ...(r.ignoredCalls ? { ignoredCalls: r.ignoredCalls } : {}) });
+    // A tool call written out as text is not an answer (and not worth keeping in the reply).
+    const callText = isToolCallText(r.text);
+    if (callText && r.textPart) assistant.parts.splice(assistant.parts.indexOf(r.textPart), 1);
+    const answered = !!r.text.trim() && !callText;
+    const ignoredCalls = r.ignoredCalls + (callText ? 1 : 0);
+    diag({ round, event: "finalize_result", reason, outcome: answered ? "answer" : "no_answer", ...(ignoredCalls ? { ignoredCalls } : {}) });
     if (answered) return finish({ finishReason: r.finishReason });
     return finish({
       error:
         (reason === "budget"
           ? `Tool loop limit reached (${MAX_TOOL_ROUNDS} rounds) and the model didn't write an answer from what it found.`
-          : "The model kept repeating the same lookups and didn't write an answer from what it found.") +
+          : reason === "stalled"
+            ? "The last lookups found nothing and the model didn't write an answer from what it found."
+            : "The model kept repeating the same lookups and didn't write an answer from what it found.") +
         " The lookups it completed are shown above.",
       finishReason: "tool_loop_limit",
     });
@@ -718,6 +733,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       if (warnedRepeat) return finalize("repetition", round + 1);
       warnedRepeat = true;
     }
+    // Nothing learned for several rounds in a row (searches finding nothing, failures, skipped repeats).
+    stalled = valid.length && valid.every((res) => res.skipped || res.isError || isEmptyResult(res.content)) ? stalled + 1 : 0;
+    if (stalled >= MAX_STALLED_ROUNDS) return finalize("stalled", round + 1);
   }
 
   return finalize("budget", MAX_TOOL_ROUNDS + 1);
@@ -728,6 +746,6 @@ interface CallOutcome {
   isError: boolean;
   /** Not run: answered from an earlier lookup (or a notice that it repeats one). */
   skipped?: true;
-  decision: "run" | "retry" | "repeat" | "similar" | "duplicate_in_batch" | "invalid";
+  decision: "run" | "retry" | "repeat" | "similar" | "unavailable" | "duplicate_in_batch" | "invalid";
   ms?: number;
 }

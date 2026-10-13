@@ -81,7 +81,10 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
     stream_options: { include_usage: true },
     messages,
   };
-  if (req.tools?.length) {
+  // llama.cpp and LM Studio don't stop a model from writing a tool call when tool_choice is "none" (it is
+  // only left unparsed), and a prompt that still lists the tools invites one: leave them out instead.
+  const noToolsInPrompt = req.toolChoice === "none" && (isLlamaServer(flavor) || flavor === "lmstudio");
+  if (req.tools?.length && !noToolsInPrompt) {
     body.tools = req.tools.map((t) => ({
       type: "function",
       function: { name: t.name, description: t.description, parameters: t.parameters },

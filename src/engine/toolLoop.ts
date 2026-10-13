@@ -14,6 +14,9 @@ export const MAX_LOOKUP_RETRIES = 1;
 /** Stable identity of a call: tool name + arguments as JSON with object keys sorted. */
 export const callKey = (name: string, args: Record<string, unknown> | undefined) => `${name} ${JSON.stringify(sortKeysDeep(args ?? {}))}`;
 
+/** A tool failure that won't clear up within the turn (a rate-limited search engine): don't call the tool again. */
+export const isUnavailable = (content: string) => /^Error: search unavailable\b/.test(content);
+
 /** A lookup that found nothing (a repeat would find nothing again; a broader one may find something). */
 export const isEmptyResult = (content: string) => !content.trim() || /^No results found\b/.test(content);
 
@@ -45,7 +48,9 @@ export type RepeatDecision =
   /** The identical lookup already ran this turn: answer with its result. */
   | { kind: "repeat"; content: string; isError: boolean }
   /** A search whose meaningful words were all in this earlier, answered search. */
-  | { kind: "similar"; earlier: string };
+  | { kind: "similar"; earlier: string }
+  /** The tool reported itself unavailable earlier in the turn (`content`: that error). */
+  | { kind: "unavailable"; content: string };
 
 interface Done {
   content: string;
@@ -57,10 +62,14 @@ export function createRepeatGuard() {
   const done = new Map<string, Done>();
   /** Searches of this turn that returned results. */
   const answered: Array<{ query: string; terms: Set<string> }> = [];
+  /** Tools that reported themselves unavailable, with that error. */
+  const unavailable = new Map<string, string>();
 
   return {
     check(name: string, args: Record<string, unknown>): RepeatDecision {
       if (!READ_ONLY_LOOKUPS.has(name)) return { kind: "run" };
+      const down = unavailable.get(name);
+      if (down) return { kind: "unavailable", content: down };
       const prev = done.get(callKey(name, args));
       if (prev) {
         if (prev.isError && prev.attempts <= MAX_LOOKUP_RETRIES) return { kind: "run", retry: true };
@@ -80,6 +89,7 @@ export function createRepeatGuard() {
       if (!READ_ONLY_LOOKUPS.has(name)) return;
       const key = callKey(name, args);
       done.set(key, { ...result, attempts: (done.get(key)?.attempts ?? 0) + 1 });
+      if (result.isError && isUnavailable(result.content)) unavailable.set(name, result.content);
       if (name === "web_search" && typeof args.query === "string" && !result.isError && !isEmptyResult(result.content)) {
         answered.push({ query: args.query, terms: queryTerms(args.query) });
       }
@@ -99,19 +109,44 @@ export const similarNotice = (earlier: string) =>
   "Don't repeat lookups: answer with the information you have, or search for something substantively different " +
   "(a new source, place, date or detail).";
 
+/** Tool result for a call to a tool that reported itself unavailable earlier in the turn. */
+export const unavailableNotice = (name: string, error: string) =>
+  `Not run: ${name} is unavailable for the rest of this reply (${error.replace(/^Error: /, "")}). ` +
+  "Don't call it again: answer with the information you have and say what you couldn't look up.";
+
+/**
+ * A reply that is only tool-call markup written as text (local servers don't enforce "no tools", so a model
+ * may still "call" one in the final request): not an answer.
+ */
+export function isToolCallText(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (/^(<tool_call>|<\|tool_call|<\|python_tag\|>|\[TOOL_CALLS\]|<function[=>]|<tools>)/i.test(t)) return true;
+  // A bare JSON call: {"name": "...", "arguments": {...}} (optionally fenced).
+  const json = t.replace(/^```(?:json)?\s*|\s*```$/g, "");
+  try {
+    const v = JSON.parse(json);
+    return !!v && typeof v === "object" && typeof v.name === "string" && ("arguments" in v || "parameters" in v);
+  } catch {
+    return false;
+  }
+}
+
 /** Internal instruction for the final, tools-disabled request of a turn (never persisted). */
 export const FINALIZE_INSTRUCTION =
   "Tool use has ended for this request. Answer the user's original question using the information already available. " +
   "Do not request more tools. State any important uncertainty or missing information. If the task cannot be completed, " +
   "provide the best supported partial answer and explain what is missing.";
 
-export type FinalizeReason = "budget" | "repetition";
+export type FinalizeReason = "budget" | "repetition" | "stalled";
 
 /** What the user sees above a reply that was finished without further tools. */
 export const finalizeNotice = (reason: FinalizeReason) =>
   reason === "budget"
     ? "Search limit reached; finished with the information collected."
-    : "The model kept repeating the same lookups; finished with the information collected.";
+    : reason === "stalled"
+      ? "The last lookups found nothing; finished with the information collected."
+      : "The model kept repeating the same lookups; finished with the information collected.";
 
 /** One tool-loop event, for logs: shapes, decisions, sizes and timings only (no tool results, no keys). */
 export interface ToolLoopDiagnostic {
