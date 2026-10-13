@@ -600,6 +600,13 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
 
     if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
     if (errored) return { end: await finish({ finishReason: "error" }) };
+    // Whitespace-only text (e.g. the "\n\n" a template leaves after a closed think block) is not part of the
+    // reply: kept, it adds blank lines between tool rounds and at the top of a copied reply.
+    if (textPart && textPart !== prefillPart && !textPart.text.trim()) {
+      assistant.parts.splice(assistant.parts.indexOf(textPart), 1);
+      textPart = undefined;
+      deps.onAssistant(assistant);
+    }
     // Think set to Off: did the model follow it? Checked once, on the turn's first complete request.
     if (round === 1 && params.reasoning === false && req.reasoning === false) {
       const ignored = !!reasoningPart;
