@@ -3,7 +3,8 @@
 
 import { sortKeysDeep } from "./prompt";
 import { toolCallsOf, toolResultsOf } from "./providers/common";
-import type { Message } from "./types";
+import { NO_READABLE_TEXT } from "./tools/fetchUrl";
+import type { Message, Part } from "./types";
 
 /** Built-in tools that only read: a repeat can be answered from the earlier result instead of running again. */
 export const READ_ONLY_LOOKUPS: ReadonlySet<string> = new Set(["web_search", "fetch_url"]);
@@ -18,7 +19,8 @@ export const callKey = (name: string, args: Record<string, unknown> | undefined)
 export const isUnavailable = (content: string) => /^Error: search unavailable\b/.test(content);
 
 /** A lookup that found nothing (a repeat would find nothing again; a broader one may find something). */
-export const isEmptyResult = (content: string) => !content.trim() || /^No results found\b/.test(content);
+export const isEmptyResult = (content: string) =>
+  !content.trim() || /^No results found\b/.test(content) || content.includes(`\n\n${NO_READABLE_TEXT} `);
 
 /**
  * Words that don't change what a search is about (articles, question words, "documentation", "api"…).
@@ -137,6 +139,40 @@ export const FINALIZE_INSTRUCTION =
   "Tool use has ended for this request. Answer the user's original question using the information already available. " +
   "Do not request more tools. State any important uncertainty or missing information. If the task cannot be completed, " +
   "provide the best supported partial answer and explain what is missing.";
+
+const describeCall = (c: Extract<Part, { type: "tool_call" }>) =>
+  c.name === "web_search"
+    ? `Web search: "${String(c.args.query ?? "")}"`
+    : c.name === "fetch_url"
+      ? `Page: ${String(c.args.url ?? "")}`
+      : `${c.name} ${JSON.stringify(c.args ?? {})}`;
+
+/**
+ * The final request for local servers: this turn's tool rounds as plain text in the user's message, followed by
+ * `instruction`. Local servers don't enforce "no tools", and a model shown a tool-calling exchange keeps calling
+ * (Mellum on llama.cpp did with no tools offered, thinking off and an instruction not to); as plain chat it
+ * answers. Only the request changes: the chat keeps every call and result. Skipped repeats are left out.
+ */
+export function collapseToolRounds(messages: Message[], instruction: string): Message[] {
+  const lastUser = messages.map((m) => m.role).lastIndexOf("user");
+  if (lastUser === -1) return messages;
+  const results = new Map<string, { content: string; isError?: boolean }>();
+  for (const m of messages.slice(lastUser + 1)) for (const r of toolResultsOf(m)) results.set(r.toolCallId, r);
+  const found: string[] = [];
+  for (const m of messages.slice(lastUser + 1)) {
+    if (m.role !== "assistant") continue;
+    for (const c of toolCallsOf(m)) {
+      const r = results.get(c.id);
+      if (!r || c.status === "skipped") continue;
+      found.push(`[${describeCall(c)}${r.isError ? " (failed)" : ""}]\n${r.content}`);
+    }
+  }
+  const text = found.length
+    ? `Information collected for this request:\n\n${found.join("\n\n")}\n\n${instruction}`
+    : instruction;
+  const user = messages[lastUser];
+  return [...messages.slice(0, lastUser), { ...user, parts: [...user.parts, { type: "text", text }] }];
+}
 
 export type FinalizeReason = "budget" | "repetition" | "stalled";
 

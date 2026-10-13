@@ -58,6 +58,11 @@ export interface ModelInfo {
   thinkLevels?: string[];
   /** Size of the weights on disk, when the server reports it. */
   sizeBytes?: number;
+  /**
+   * Seen in a reply: with thinking switched off the model still thought (true) or didn't (false). Learned by
+   * ZeeChat, not reported by the server; undefined = not seen yet.
+   */
+  ignoresThinkOff?: boolean;
   /** User's per-model generation overrides (Model settings dialog). */
   params?: GenParams;
 }

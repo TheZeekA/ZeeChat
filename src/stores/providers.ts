@@ -47,6 +47,8 @@ interface ProvidersState {
   testConnection(p: ProviderConfig, apiKey?: string): Promise<{ ok: boolean; message: string; flavor?: ProviderFlavor }>;
   /** Stores per-model generation overrides (undefined/empty clears them). */
   setModelParams(providerId: string, modelId: string, params: GenParams | undefined): Promise<void>;
+  /** Records whether the model ignored "thinking off" in a reply (stored only when it changes). */
+  noteThinkOff(providerId: string, modelId: string, ignored: boolean): Promise<void>;
   /**
    * Fire-and-forget, once per provider per session: detects the flavor of a local OpenAI-compatible
    * provider stored without one or as "generic" (refreshModels stores it) so later turns get
@@ -65,6 +67,9 @@ const USER_MODEL_KEYS = ["label", "vision", "tools", "params"] as const;
 /** Server facts kept from the stored list when the fresh one lacks them (llama-swap only reports n_ctx while loaded). */
 const STICKY_MODEL_KEYS = ["contextLength"] as const;
 
+/** What ZeeChat learned from replies (the server never reports it): always kept. */
+const LEARNED_MODEL_KEYS = ["ignoresThinkOff"] as const;
+
 /**
  * Fresh listing merged with user overrides (vision/tools/label/params) kept from the stored list, and the
  * last known context length kept when the server doesn't report one this time.
@@ -80,6 +85,9 @@ export function mergeModelLists(stored: ModelInfo[], fresh: ModelInfo[]): ModelI
     }
     for (const k of STICKY_MODEL_KEYS) {
       if (out[k] === undefined && o[k] !== undefined) out[k] = o[k];
+    }
+    for (const k of LEARNED_MODEL_KEYS) {
+      if (o[k] !== undefined) out[k] = o[k];
     }
     return out as unknown as ModelInfo;
   });
@@ -195,6 +203,15 @@ export const useProviders = create<ProvidersState>((set, get) => ({
       return clean ? { ...rest, params: clean } : rest;
     });
     const next = { ...p, models };
+    await db.upsertProvider(next);
+    set((s) => ({ providers: s.providers.map((x) => (x.id === providerId ? next : x)) }));
+  },
+
+  async noteThinkOff(providerId, modelId, ignored) {
+    const p = get().find(providerId);
+    const model = p?.models.find((m) => m.id === modelId);
+    if (!p || !model || model.ignoresThinkOff === ignored) return;
+    const next = { ...p, models: p.models.map((m) => (m.id === modelId ? { ...m, ignoresThinkOff: ignored } : m)) };
     await db.upsertProvider(next);
     set((s) => ({ providers: s.providers.map((x) => (x.id === providerId ? next : x)) }));
   },

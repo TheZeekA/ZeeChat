@@ -402,6 +402,7 @@ export const useChat = create<ChatState>((set, get) => {
         retrieve: retriever,
         // Shapes, decisions and timings only (DevTools, "Verbose" level); tool results are never logged.
         onDiagnostic: (d) => console.debug("[zeechat:tools]", d),
+        onThinkOff: (ignored) => void useProviders.getState().noteThinkOff(cfg.id, modelId, ignored).catch(() => {}),
         onLive: (l) => {
           if (!runs.has(run)) return;
           // A new completion id (next tool round) re-enables "Answer now".

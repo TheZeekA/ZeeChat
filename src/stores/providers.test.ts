@@ -250,3 +250,20 @@ test("refreshModels keeps per-model params edited while the listing was in fligh
   expect(models[0].params).toEqual({ temperature: 0.5 });
   expect(useProviders.getState().find("p1")?.models[0].params).toEqual({ temperature: 0.5 });
 });
+
+test("noteThinkOff records what a reply showed, only writes on a change, and survives a model refresh", async () => {
+  useProviders.setState({ providers: [{ ...p1, models: [{ id: "a" }, { id: "b" }] }] });
+  await useProviders.getState().noteThinkOff("p1", "a", true);
+  expect(useProviders.getState().providers[0].models).toEqual([{ id: "a", ignoresThinkOff: true }, { id: "b" }]);
+  expect(db.upsertProvider).toHaveBeenCalledTimes(1);
+  await useProviders.getState().noteThinkOff("p1", "a", true);
+  expect(db.upsertProvider).toHaveBeenCalledTimes(1);
+
+  const listModels = vi.fn().mockResolvedValue([{ id: "a" }, { id: "b" }]);
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn() });
+  expect(await useProviders.getState().refreshModels("p1")).toEqual([{ id: "a", ignoresThinkOff: true }, { id: "b" }]);
+
+  // A later reply that followed the setting (e.g. a fixed chat template) clears the warning.
+  await useProviders.getState().noteThinkOff("p1", "a", false);
+  expect(useProviders.getState().providers[0].models[0]).toEqual({ id: "a", ignoresThinkOff: false });
+});
