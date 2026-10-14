@@ -24,7 +24,7 @@ vi.mock("../engine/tools/mcp", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 
 import { db, secrets } from "../engine/ipc";
-import { useProviders } from "./providers";
+import { headersSecretKeyFor, useProviders } from "./providers";
 import { useSettings } from "./settings";
 import { useMcp } from "./mcp";
 import { buildJsonBundle } from "../engine/export";
@@ -66,6 +66,28 @@ test("saving a provider sends the API key only to Credential Manager, never to t
   expect(db.upsertProvider).toHaveBeenCalled();
   expect(persisted()).not.toContain(KEY);
   expect(JSON.stringify(useProviders.getState().providers)).not.toContain(KEY);
+});
+
+test("extra-header values (Authorization etc.) go to Credential Manager; the row keeps only the names", async () => {
+  await useProviders.getState().save({ ...p1, headers: { Authorization: `Bearer ${KEY}`, "HTTP-Referer": "https://x.example" } });
+  expect(persisted()).not.toContain(KEY);
+  expect(persisted()).toContain("Authorization");
+  expect(await secrets.get(headersSecretKeyFor("p1"))).toContain(KEY);
+  // requests still get the real value
+  expect(useProviders.getState().find("p1")?.headers?.Authorization).toBe(`Bearer ${KEY}`);
+});
+
+test("extra-header values are restored on load, and plain-text ones from older versions are moved", async () => {
+  await secrets.set(headersSecretKeyFor("p1"), JSON.stringify({ Authorization: `Bearer ${KEY}` }));
+  vi.mocked(db.listProviders).mockResolvedValue([
+    { ...p1, headers: { Authorization: "" } },
+    { ...p1, id: "p2", headers: { "x-api-key": KEY } },
+  ]);
+  await useProviders.getState().load();
+  expect(useProviders.getState().find("p1")?.headers?.Authorization).toBe(`Bearer ${KEY}`);
+  expect(useProviders.getState().find("p2")?.headers?.["x-api-key"]).toBe(KEY);
+  expect(persisted()).not.toContain(KEY);
+  expect(await secrets.get(headersSecretKeyFor("p2"))).toContain(KEY);
 });
 
 test("removing a provider also deletes its stored key", async () => {

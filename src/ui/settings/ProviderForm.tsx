@@ -228,6 +228,7 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
             placeholder={'{ "HTTP-Referer": "https://…" }'}
             className={cn(inputClass, "mt-2 h-auto w-full py-2 font-mono text-xs")}
           />
+          <p className="mt-1 text-xs text-secondary">Header values are kept in Windows Credential Manager, like the API key.</p>
         </details>
       </div>
 

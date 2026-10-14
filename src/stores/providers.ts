@@ -6,6 +6,53 @@ import type { GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind
 
 export const secretKeyFor = (providerId: string) => `provider:${providerId}`;
 
+/** Credential Manager entry holding a provider's "Extra headers" values (often auth tokens). */
+export const headersSecretKeyFor = (providerId: string) => `provider-headers:${providerId}`;
+
+const hasHeaderValues = (h: Record<string, string> | undefined) => Object.values(h ?? {}).some((v) => v !== "");
+
+/**
+ * Writes the provider row with only the extra-header *names*; the values go to Credential Manager,
+ * because headers commonly carry Authorization / x-api-key tokens and the row is plain SQLite.
+ * Headers with no values (names only, as loaded from an older row) leave the stored values alone.
+ */
+async function persistProvider(p: ProviderConfig): Promise<void> {
+  const headers = p.headers ?? {};
+  const json = JSON.stringify(headers);
+  if (hasHeaderValues(headers)) {
+    if (vaultHeaders.get(p.id) !== json) {
+      await secrets.set(headersSecretKeyFor(p.id), json);
+      vaultHeaders.set(p.id, json);
+    }
+  } else if (Object.keys(headers).length === 0 && vaultHeaders.has(p.id)) {
+    vaultHeaders.delete(p.id);
+    await secrets.delete(headersSecretKeyFor(p.id)).catch(() => {});
+  }
+  await db.upsertProvider({ ...p, headers: Object.fromEntries(Object.keys(headers).map((k) => [k, ""])) });
+}
+
+/** Header JSON currently in Credential Manager per provider (this session), to skip redundant writes. */
+const vaultHeaders = new Map<string, string>();
+
+/** Fills extra-header values back in from Credential Manager; moves plain-text values stored by older versions. */
+async function withHeadersFromVault(p: ProviderConfig): Promise<ProviderConfig> {
+  if (!p.headers || Object.keys(p.headers).length === 0) return p;
+  if (hasHeaderValues(p.headers)) {
+    // stored in plain text by an older version: move it to Credential Manager now
+    await persistProvider(p).catch((e) => console.error(`Failed to move ${p.name} headers to Credential Manager`, e));
+    return p;
+  }
+  try {
+    const raw = await secrets.get(headersSecretKeyFor(p.id));
+    if (!raw) return p;
+    const headers = { ...p.headers, ...(JSON.parse(raw) as Record<string, string>) };
+    vaultHeaders.set(p.id, JSON.stringify(headers));
+    return { ...p, headers };
+  } catch {
+    return p;
+  }
+}
+
 /**
  * Makes each provider's `hasApiKey` match Credential Manager, persisting any correction. Repairs providers saved
  * with a key but the flag off (first-setup bug before 2.0.1), which made chats go out without the key.
@@ -22,7 +69,7 @@ export async function reconcileKeys(providers: ProviderConfig[]): Promise<Provid
       }
       if (stored === p.hasApiKey) return p;
       const next = { ...p, hasApiKey: stored };
-      await db.upsertProvider(next).catch(() => {});
+      await persistProvider(next).catch(() => {});
       return next;
     }),
   );
@@ -123,7 +170,7 @@ export const useProviders = create<ProvidersState>((set, get) => ({
 
   async load() {
     try {
-      const providers = await reconcileKeys(await db.listProviders());
+      const providers = await reconcileKeys(await Promise.all((await db.listProviders()).map(withHeadersFromVault)));
       set({ providers, loaded: true });
       // Local servers stored without a recognised type (pre-v2, or llama-swap before it was supported):
       // one cheap detection pass per session, in the background.
@@ -152,7 +199,7 @@ export const useProviders = create<ProvidersState>((set, get) => ({
       hasApiKey = !!(await secrets.get(secretKeyFor(p.id)).catch(() => (p.hasApiKey ? "kept" : null)));
     }
     const next: ProviderConfig = { ...p, hasApiKey, baseUrl: p.baseUrl.trim().replace(/\/+$/, "") };
-    await db.upsertProvider(next);
+    await persistProvider(next);
     set((s) => {
       const exists = s.providers.some((x) => x.id === next.id);
       return { providers: exists ? s.providers.map((x) => (x.id === next.id ? next : x)) : [...s.providers, next] };
@@ -162,6 +209,8 @@ export const useProviders = create<ProvidersState>((set, get) => ({
   async remove(id) {
     await db.deleteProvider(id);
     await secrets.delete(secretKeyFor(id));
+    vaultHeaders.delete(id);
+    await secrets.delete(headersSecretKeyFor(id)).catch(() => {});
     set((s) => ({ providers: s.providers.filter((p) => p.id !== id) }));
   },
 
@@ -173,7 +222,7 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     // Merged onto the provider as it is now: per-model edits made while listing are kept.
     const merge = (cur: ProviderConfig): ProviderConfig => ({ ...cur, ...(cfg.flavor ? { flavor: cfg.flavor } : {}), models: mergeModelLists(cur.models, fresh) });
     const next = merge(get().find(id) ?? p);
-    await db.upsertProvider(next);
+    await persistProvider(next);
     set((s) => ({ providers: s.providers.map((x) => (x.id === id ? merge(x) : x)) }));
     return get().find(id)?.models ?? next.models;
   },
@@ -203,7 +252,7 @@ export const useProviders = create<ProvidersState>((set, get) => ({
       return clean ? { ...rest, params: clean } : rest;
     });
     const next = { ...p, models };
-    await db.upsertProvider(next);
+    await persistProvider(next);
     set((s) => ({ providers: s.providers.map((x) => (x.id === providerId ? next : x)) }));
   },
 
@@ -212,7 +261,7 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     const model = p?.models.find((m) => m.id === modelId);
     if (!p || !model || model.ignoresThinkOff === ignored) return;
     const next = { ...p, models: p.models.map((m) => (m.id === modelId ? { ...m, ignoresThinkOff: ignored } : m)) };
-    await db.upsertProvider(next);
+    await persistProvider(next);
     set((s) => ({ providers: s.providers.map((x) => (x.id === providerId ? next : x)) }));
   },
 
