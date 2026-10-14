@@ -253,7 +253,13 @@ export interface McpServerConfig {
   name: string;
   command: string;
   args: string[];
+  /**
+   * Environment for the process. Persisted settings keep this empty: the values (often tokens)
+   * live in Credential Manager under `mcp-env:<id>` and are filled in when the server starts.
+   */
   env: Record<string, string>;
+  /** Names of the variables stored in Credential Manager (for display; values are not here). */
+  envKeys?: string[];
   cwd?: string;
   enabled: boolean;
 }
