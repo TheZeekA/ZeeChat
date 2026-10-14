@@ -214,15 +214,16 @@ describe.each(CASES)("$label adapter", (c) => {
       );
       const [err] = errorsOf(await runChat(c));
       expect(err.message).toMatch(new RegExp(`^Can't reach ${c.cfg.name} at ${c.cfg.baseUrl.replace(/[.]/g, "\\.")}`));
-      expect(err.message).toMatch(/refused/);
-      expect(err.message).not.toMatch(/error sending request/);
+      expect(err.message).toMatch(/is the server running\?/);
+      expect(err.message).not.toMatch(/error sending request|os error|tcp connect/);
     });
 
     test("DNS failure names the provider", async () => {
       fakeHttpFailure(`error sending request for url (${c.cfg.baseUrl}/x): client error (Connect): dns error: No such host is known. (os error 11001)`);
       const [err] = errorsOf(await runChat(c));
       expect(err.message).toMatch(new RegExp(`^Can't reach ${c.cfg.name}`));
-      expect(err.message).toMatch(/No such host/);
+      expect(err.message).toMatch(/couldn't be found; check the URL/);
+      expect(err.message).not.toMatch(/os error|dns error/);
     });
 
     test("mid-stream drop keeps the text so far, then surfaces an error", async () => {
