@@ -2,7 +2,7 @@
 
 import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, StreamEvent } from "../types";
 import { createSseParser } from "../sse";
-import { fetchJson, fileAsText, joinUrl, openStream } from "./common";
+import { createStreamCheck, fetchJson, fileAsText, joinUrl, openStream } from "./common";
 
 const API_VERSION = "2023-06-01";
 const DEFAULT_MAX_TOKENS = 8192;
@@ -191,14 +191,27 @@ export async function* parseAnthropicStream(body: AsyncIterable<Uint8Array>): As
     }
   };
 
+  const check = createStreamCheck();
   for await (const bytes of body) {
+    check.bytes(bytes);
     for (const msg of sse.push(bytes)) {
+      check.message();
       yield* handle(msg.data);
       if (stop) break;
     }
     if (stop) break;
   }
-  if (!stop) for (const msg of sse.flush()) yield* handle(msg.data);
+  if (!stop) {
+    for (const msg of sse.flush()) {
+      check.message();
+      yield* handle(msg.data);
+    }
+  }
+  const unfinished = check.end(stop || stopReason !== undefined);
+  if (unfinished) {
+    yield unfinished;
+    return;
+  }
   yield { type: "done", finishReason: stopReason ?? "end_turn" };
 }
 

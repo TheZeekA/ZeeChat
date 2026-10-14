@@ -23,6 +23,7 @@ import { contextLimitFor, requestParams, toolRoundTemperature } from "./params";
 import { findPreset } from "./presets";
 import { isLlamaServerProvider } from "./flavor";
 import { isLocalProvider } from "./providers";
+import { EMPTY_REPLY_MESSAGE } from "./providers/common";
 import { buildSystemPrompt, stableToolDefinitions, TOOL_GUIDANCE } from "./prompt";
 import { retrievalCap, userQueryText, withRetrievedContext, type Retrieval } from "./rag";
 import { createToolCallAccumulator, newCallId, type CompletedToolCall } from "./toolArgs";
@@ -616,6 +617,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         deps.onAssistant(assistant);
       }
       deps.onThinkOff?.(ignored);
+    }
+    // Nothing at all (no text, reasoning or calls) would leave a blank reply. Finalization explains its own.
+    if (!finalizing && !sawToolCall && !textPart && !reasoningPart) {
+      return { end: await finish({ error: EMPTY_REPLY_MESSAGE, finishReason: "error" }) };
     }
     return { calls: sawToolCall ? acc.finish() : [], text: textPart?.text ?? "", textPart, finishReason, ignoredCalls };
   };
