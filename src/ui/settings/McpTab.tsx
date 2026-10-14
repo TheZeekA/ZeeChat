@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, Pencil, Play, Plus, Square, Trash2 } from "lucide-react";
 import type { McpServerConfig } from "../../engine/types";
-import { useMcp, type McpStatus } from "../../stores/mcp";
+import { toAppError } from "../../engine/ipc";
+import { loadMcpEnv, useMcp, type McpStatus } from "../../stores/mcp";
 import { useSettings } from "../../stores/settings";
 import { cn } from "../../lib/cn";
 import { Button } from "../common/Button";
@@ -39,6 +40,17 @@ function ServerForm({ initial, onDone }: FormProps) {
   const [name, setName] = useState(initial?.name ?? "");
   const [commandLine, setCommandLine] = useState(initial ? [initial.command, ...initial.args].join(" ") : "");
   const [env, setEnv] = useState(initial && Object.keys(initial.env).length ? JSON.stringify(initial.env, null, 2) : "");
+  // Values are kept in Credential Manager; fetch them for editing.
+  useEffect(() => {
+    if (!initial?.envKeys?.length) return;
+    let cancelled = false;
+    void loadMcpEnv(initial).then((e) => {
+      if (!cancelled && Object.keys(e).length) setEnv(JSON.stringify(e, null, 2));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initial]);
   const [cwd, setCwd] = useState(initial?.cwd ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,6 +77,8 @@ function ServerForm({ initial, onDone }: FormProps) {
       if (initial) await mcp.updateServer({ ...cfg, id: initial.id });
       else await mcp.addServer(cfg);
       onDone();
+    } catch (e) {
+      setError(`Could not save: ${toAppError(e).message}`);
     } finally {
       setBusy(false);
     }
@@ -100,6 +114,7 @@ function ServerForm({ initial, onDone }: FormProps) {
       </div>
       <details className="text-sm">
         <summary className="cursor-pointer text-secondary">Environment variables (JSON) and working directory</summary>
+        <p className="mt-1 text-xs text-tertiary">Values are stored in Windows Credential Manager, not in ZeeChat's settings.</p>
         <textarea
           aria-label="Environment variables"
           value={env}
