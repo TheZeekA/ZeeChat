@@ -21,6 +21,9 @@ function extractText(node: unknown): string {
   return "";
 }
 
+/** Model output is untrusted: only web and mail links may leave the app. */
+const isOpenableUrl = (href: string) => /^(https?:\/\/|mailto:)/i.test(href);
+
 const components: ComponentProps<typeof ReactMarkdown>["components"] = {
   a({ href, children }) {
     return (
@@ -28,11 +31,31 @@ const components: ComponentProps<typeof ReactMarkdown>["components"] = {
         href={href}
         onClick={(e) => {
           e.preventDefault();
-          if (href) void openUrl(href);
+          if (href && isOpenableUrl(href)) void openUrl(href);
         }}
         title={href}
       >
         {children}
+      </a>
+    );
+  },
+  img({ src, alt }) {
+    // Remote images in model output can leak chat content through the URL (and the CSP blocks
+    // them anyway), so they become plain links the user can choose to open.
+    const url = typeof src === "string" ? src : "";
+    if (url.startsWith("data:image/")) return <img src={url} alt={alt ?? ""} />;
+    const label = alt || url || "image";
+    if (!isOpenableUrl(url)) return <span>[{label}]</span>;
+    return (
+      <a
+        href={url}
+        onClick={(e) => {
+          e.preventDefault();
+          void openUrl(url);
+        }}
+        title={url}
+      >
+        [image: {label}]
       </a>
     );
   },
