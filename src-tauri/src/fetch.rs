@@ -91,7 +91,16 @@ fn collapse_ws(s: &str) -> String {
 fn is_private_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
-            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.octets()[0] == 0
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10 (Tailscale)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // benchmarking 198.18.0.0/15
         }
         std::net::IpAddr::V6(v6) => {
             v6.is_loopback()
@@ -105,7 +114,8 @@ fn is_private_ip(ip: std::net::IpAddr) -> bool {
 
 /// Only public http(s) hosts may be fetched by the model-driven `fetch_url` tool:
 /// loopback, private, link-local and unspecified addresses are refused (SSRF guard).
-/// Names that resolve to private addresses are not detected; this blocks the obvious cases.
+/// This checks the URL text; names that resolve to private addresses are caught by
+/// [`PublicOnlyResolver`] at connect time.
 pub fn is_allowed_url(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else { return false };
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -116,9 +126,36 @@ pub fn is_allowed_url(url: &str) -> bool {
         Some(url::Host::Ipv4(ip)) => !is_private_ip(std::net::IpAddr::V4(ip)),
         Some(url::Host::Ipv6(ip)) => !is_private_ip(std::net::IpAddr::V6(ip)),
         Some(url::Host::Domain(d)) => {
-            let d = d.to_ascii_lowercase();
-            !(d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || d.ends_with(".internal") || d.ends_with(".home.arpa"))
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            !(d.is_empty()
+                || d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local") || d.ends_with(".internal") || d.ends_with(".home.arpa"))
         }
+    }
+}
+
+const BLOCKED_MESSAGE: &str = "Only public http(s) URLs can be fetched; local and private network addresses are blocked.";
+
+/// Resolves a host and drops private addresses; errors if nothing public is left.
+async fn resolve_public(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addrs: Vec<_> = tokio::net::lookup_host((host, port)).await.map_err(|e| e.to_string())?.collect();
+    let public: Vec<_> = addrs.iter().copied().filter(|a| !is_private_ip(a.ip())).collect();
+    if public.is_empty() {
+        return Err(if addrs.is_empty() { format!("{host} did not resolve") } else { BLOCKED_MESSAGE.to_string() });
+    }
+    Ok(public)
+}
+
+/// DNS resolver for the fetch client that never hands back a private address, so names that
+/// point at the local network (localtest.me, nip.io, DNS rebinding, redirects) can't be reached.
+struct PublicOnlyResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = resolve_public(&host, 0).await?;
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
     }
 }
 
@@ -134,12 +171,21 @@ pub fn cap_body(bytes: Vec<u8>) -> (String, bool) {
 pub async fn fetch_page(url: &str) -> AppResult<ReadablePage> {
     use futures_util::StreamExt;
     if !is_allowed_url(url) {
-        return Err(crate::error::AppError::auth(
-            "Only public http(s) URLs can be fetched; local and private network addresses are blocked.",
-        ));
+        return Err(crate::error::AppError::auth(BLOCKED_MESSAGE));
+    }
+    // Check the name up front for a clear error; the resolver below re-checks at connect time.
+    if let Some(url::Host::Domain(host)) = reqwest::Url::parse(url).ok().as_ref().and_then(|u| u.host()) {
+        if let Err(e) = resolve_public(host, 0).await {
+            return Err(if e == BLOCKED_MESSAGE {
+                crate::error::AppError::auth(BLOCKED_MESSAGE)
+            } else {
+                crate::error::AppError::network(format!("Fetch failed: {e}"))
+            });
+        }
     }
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZeeChat/0.1")
+        .dns_resolver(std::sync::Arc::new(PublicOnlyResolver))
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             // redirects must obey the same rule
@@ -229,6 +275,40 @@ mod tests {
         for u in ["https://example.com/", "http://rust-lang.org/", "https://8.8.8.8/"] {
             assert!(is_allowed_url(u), "{u} should be allowed");
         }
+    }
+
+    #[test]
+    fn obfuscated_private_ip_forms_are_blocked() {
+        // The URL parser normalises these to 127.0.0.1 / 10.0.0.1 / ::ffff:127.0.0.1.
+        for u in ["http://2130706433/", "http://0x7f.0.0.1/", "http://017700000001/", "http://127.1/", "http://10.1/", "http://[::ffff:127.0.0.1]/", "http://foo.LocalHost/"] {
+            assert!(!is_allowed_url(u), "{u} should be blocked");
+        }
+    }
+
+    #[test]
+    fn trailing_dot_hostnames_are_blocked() {
+        for u in ["http://localhost./", "http://printer.local./", "http://router.home.arpa./"] {
+            assert!(!is_allowed_url(u), "{u} should be blocked");
+        }
+    }
+
+    #[test]
+    fn cgnat_range_is_blocked() {
+        assert!(!is_allowed_url("http://100.100.100.100/"));
+        assert!(!is_allowed_url("http://100.64.0.1/"));
+        assert!(is_allowed_url("http://100.128.0.1/"));
+    }
+
+    #[tokio::test]
+    async fn resolver_drops_private_addresses() {
+        assert!(resolve_public("localhost", 0).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs network: localtest.me resolves to 127.0.0.1 via public DNS"]
+    async fn hostname_resolving_to_loopback_is_refused() {
+        let r = fetch_page("http://localtest.me:1/").await;
+        assert!(matches!(r, Err(crate::error::AppError::Auth { .. })), "{r:?}");
     }
 
     #[tokio::test]
