@@ -30,13 +30,13 @@ export interface StreamRequestOptions {
 }
 
 /** The server went quiet for longer than `idleTimeoutMs`; the request has been cancelled. */
-export class StreamIdleError extends AppError {
-  idleMs: number;
-  constructor(idleMs: number) {
-    super("network", `No data from the server for ${Math.round(idleMs / 1000)} s`);
-    this.idleMs = idleMs;
-  }
-}
+export type StreamIdleError = AppError & { idleMs: number };
+
+const streamIdleError = (idleMs: number): StreamIdleError =>
+  Object.assign(new AppError("network", `No data from the server for ${Math.round(idleMs / 1000)} s`), { idleMs });
+
+export const isStreamIdleError = (e: unknown): e is StreamIdleError =>
+  e instanceof Error && typeof (e as Partial<StreamIdleError>).idleMs === "number";
 
 interface ChannelLike {
   onmessage: (e: HttpEvent) => void;
@@ -116,7 +116,7 @@ export function streamRequest(opts: StreamRequestOptions): Promise<HttpResponse>
     const idle = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         // Reject before closing the queue: closing settles the pending next() too, and must lose the race.
-        reject(new StreamIdleError(ms));
+        reject(streamIdleError(ms));
         opts.signal?.removeEventListener("abort", onAbort);
         onAbort();
         queue.close();

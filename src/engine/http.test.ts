@@ -1,4 +1,4 @@
-import { streamRequest, readAllText, StreamIdleError, __transport, type HttpEvent } from "./http";
+import { streamRequest, readAllText, __transport, type HttpEvent } from "./http";
 
 interface Call {
   cmd: string;
@@ -82,7 +82,7 @@ describe("idle timeout", () => {
     const res = await streamRequest({ url: "http://x", idleTimeoutMs: 1000 });
     const it = res.body[Symbol.asyncIterator]();
     expect((await it.next()).done).toBe(false);
-    const assertion = expect(it.next()).rejects.toBeInstanceOf(StreamIdleError);
+    const assertion = expect(it.next()).rejects.toMatchObject({ kind: "network", idleMs: 1000 });
     await vi.advanceTimersByTimeAsync(1000);
     await assertion;
     expect(calls.some((c) => c.cmd === "cancel_request")).toBe(true);
