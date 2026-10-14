@@ -1,7 +1,7 @@
 // Helpers shared by every provider adapter.
 
 import type { Message, ModelInfo, Part, StreamEvent } from "../types";
-import { readAllText, streamRequest, StreamIdleError, type HttpResponse, type StreamRequestOptions } from "../http";
+import { isStreamIdleError, readAllText, streamRequest, type HttpResponse, type StreamIdleError, type StreamRequestOptions } from "../http";
 import { AppError, toAppError } from "../ipc";
 
 /** Renders a file part the way every provider receives it: as tagged text. */
@@ -138,7 +138,7 @@ function friendlyBody(body: AsyncIterable<Uint8Array>, ctx: ProviderCtx | undefi
             return await it.next();
           } catch (e) {
             const err = toAppError(e);
-            if (err instanceof StreamIdleError) throw new AppError("network", idleMessage(ctx, err));
+            if (isStreamIdleError(err)) throw new AppError("network", idleMessage(ctx, err));
             if (err.kind !== "network") throw err;
             throw new AppError("network", midReplyError(ctx, err.message));
           }
@@ -194,7 +194,7 @@ export async function openStream(opts: StreamRequestOptions, ctx?: ProviderCtx):
   } catch (e) {
     const err = toAppError(e);
     if (err.kind === "cancelled") return { ok: false, event: { type: "error", message: "cancelled" } };
-    if (err instanceof StreamIdleError) return { ok: false, event: { type: "error", message: idleMessage(ctx, err) } };
+    if (isStreamIdleError(err)) return { ok: false, event: { type: "error", message: idleMessage(ctx, err) } };
     return { ok: false, event: { type: "error", message: friendlyError(ctx, undefined, err.message) } };
   }
   if (res.status < 200 || res.status >= 300) {
