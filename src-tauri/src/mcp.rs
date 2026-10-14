@@ -111,9 +111,15 @@ impl StdoutStats {
     }
 }
 
+/// How a server is named in error messages: the name the user gave it, else its command.
+fn display_name(cfg: &McpServerConfig) -> String {
+    if cfg.name.trim().is_empty() { cfg.command.clone() } else { cfg.name.trim().to_string() }
+}
+
 /// One running server. Cheap to clone (all shared handles).
 #[derive(Clone)]
 struct Server {
+    /// Display name for messages (see `display_name`).
     command: String,
     child: Arc<Mutex<tokio::process::Child>>,
     pid: Option<u32>,
@@ -478,7 +484,7 @@ impl McpState {
         let child = Arc::new(Mutex::new(child));
 
         let server = Server {
-            command: cfg.command.clone(),
+            command: display_name(&cfg),
             child: child.clone(),
             pid,
             stdin: Arc::new(Mutex::new(stdin)),
@@ -502,7 +508,7 @@ impl McpState {
             let stats = server.stdout_stats.clone();
             let weak_child = Arc::downgrade(&child);
             let id = cfg.id.clone();
-            let command = cfg.command.clone();
+            let command = display_name(&cfg);
             tokio::spawn(async move {
                 use tokio::io::{AsyncBufReadExt, BufReader};
                 let mut lines = BufReader::new(stdout).lines();

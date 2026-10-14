@@ -91,12 +91,23 @@ export interface ProviderCtx {
 
 const CONNECT_RE = /connect|dns|resolve|refused|unreachable|timed? ?out|os error 10061|no route|network is unreachable|failed to lookup/i;
 
+/** Plain-English reason for the common connection failures; anything else is passed through. */
+function connectHint(detail: string): string {
+  if (/refused|10061/i.test(detail)) return "nothing is answering at that address; is the server running?";
+  if (/dns|resolve|lookup|11001|name or service not known/i.test(detail)) {
+    return "that address couldn't be found; check the URL and your internet connection";
+  }
+  if (/timed? ?out|10060/i.test(detail)) return "the server didn't respond in time";
+  if (/unreachable|no route|10051|10065/i.test(detail)) return "the network can't reach that address; check your connection";
+  return detail;
+}
+
 /** Turns transport/HTTP failures into the wording spec §6 asks for. */
 export function friendlyError(ctx: ProviderCtx | undefined, status: number | undefined, message: string): string {
   if (!ctx) return message;
   if (status === undefined && CONNECT_RE.test(message)) {
     const detail = message.replace(/^error sending request( for url \([^)]*\))?:?\s*/i, "").trim();
-    return `Can't reach ${ctx.name} at ${ctx.baseUrl}${detail ? ` (${detail})` : ""}`;
+    return `Can't reach ${ctx.name} at ${ctx.baseUrl}${detail ? ` (${connectHint(detail)})` : ""}`;
   }
   if (status === 401 || status === 403) return `API key rejected by ${ctx.name}: ${message}`;
   if (status === 404 && /not found/i.test(message) && !/model/i.test(message)) {
