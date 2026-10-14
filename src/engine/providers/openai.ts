@@ -11,6 +11,7 @@ import { markSlotsUnknown } from "../slots";
 import { createSseParser } from "../sse";
 import { createThinkSplitter, thinkEvents } from "../think";
 import {
+  createStreamCheck,
   fetchJson,
   guessCapabilities,
   imagesOf,
@@ -279,17 +280,29 @@ export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>, opts: 
     usage = mergeUsage(usage, chunk);
   };
 
+  const check = createStreamCheck();
   for await (const bytes of body) {
+    check.bytes(bytes);
     for (const msg of sse.push(bytes)) {
+      check.message();
       yield* handle(msg.data);
       if (done) break;
     }
     if (done) break;
   }
   if (!done) {
-    for (const msg of sse.flush()) yield* handle(msg.data);
+    for (const msg of sse.flush()) {
+      check.message();
+      yield* handle(msg.data);
+    }
   }
   yield* thinkEvents(think.flush());
+  // Servers that omit [DONE] still send a finish_reason; neither means the reply was cut off.
+  const unfinished = check.end(done || finish !== undefined);
+  if (unfinished) {
+    yield unfinished;
+    return;
+  }
   if (usage) yield usage;
   yield { type: "done", finishReason: finish ?? "stop" };
 }

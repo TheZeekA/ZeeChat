@@ -25,6 +25,17 @@ export interface StreamRequestOptions {
   bodyBase64?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Give up (cancelling the request) when no event arrives for this long, before or after the status. */
+  idleTimeoutMs?: number;
+}
+
+/** The server went quiet for longer than `idleTimeoutMs`; the request has been cancelled. */
+export class StreamIdleError extends AppError {
+  idleMs: number;
+  constructor(idleMs: number) {
+    super("network", `No data from the server for ${Math.round(idleMs / 1000)} s`);
+    this.idleMs = idleMs;
+  }
 }
 
 interface ChannelLike {
@@ -97,12 +108,29 @@ export function streamRequest(opts: StreamRequestOptions): Promise<HttpResponse>
     queue.close();
   });
 
+  /** The next event, or a StreamIdleError (after cancelling the request) when the server stays silent. */
+  const next = (): Promise<IteratorResult<HttpEvent>> => {
+    const ms = opts.idleTimeoutMs;
+    if (!ms) return queue.next();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const idle = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        // Reject before closing the queue: closing settles the pending next() too, and must lose the race.
+        reject(new StreamIdleError(ms));
+        opts.signal?.removeEventListener("abort", onAbort);
+        onAbort();
+        queue.close();
+      }, ms);
+    });
+    return Promise.race([queue.next(), idle]).finally(() => clearTimeout(timer));
+  };
+
   const body: AsyncIterable<Uint8Array> = {
     [Symbol.asyncIterator]() {
       return {
         async next(): Promise<IteratorResult<Uint8Array>> {
           for (;;) {
-            const r = await queue.next();
+            const r = await next();
             if (r.done) {
               opts.signal?.removeEventListener("abort", onAbort);
               return { value: undefined as unknown as Uint8Array, done: true };
@@ -131,7 +159,13 @@ export function streamRequest(opts: StreamRequestOptions): Promise<HttpResponse>
 
   return new Promise<HttpResponse>((resolve, reject) => {
     void (async () => {
-      const first = await queue.next();
+      let first: IteratorResult<HttpEvent>;
+      try {
+        first = await next();
+      } catch (e) {
+        reject(e);
+        return;
+      }
       if (first.done) {
         await invocation;
         reject(new AppError("network", "stream ended before a status was received"));

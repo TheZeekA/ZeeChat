@@ -1,4 +1,4 @@
-import { streamRequest, readAllText, __transport, type HttpEvent } from "./http";
+import { streamRequest, readAllText, StreamIdleError, __transport, type HttpEvent } from "./http";
 
 interface Call {
   cmd: string;
@@ -71,4 +71,50 @@ test("abort invokes cancel_request with the same id and passes method/headers/bo
   expect(req.headers).toEqual({ a: "b" });
   expect(req.body).toBe("{}");
   expect(calls.find((c) => c.cmd === "cancel_request")?.args.id).toBe(req.id);
+});
+
+describe("idle timeout", () => {
+  afterEach(() => vi.useRealTimers());
+
+  test("a server that goes silent mid-stream is cancelled and reported", async () => {
+    vi.useFakeTimers();
+    const calls = installFakeTransport([{ type: "status", code: 200, headers: {} }, { type: "chunk", data: [104, 105] }]);
+    const res = await streamRequest({ url: "http://x", idleTimeoutMs: 1000 });
+    const it = res.body[Symbol.asyncIterator]();
+    expect((await it.next()).done).toBe(false);
+    const assertion = expect(it.next()).rejects.toBeInstanceOf(StreamIdleError);
+    await vi.advanceTimersByTimeAsync(1000);
+    await assertion;
+    expect(calls.some((c) => c.cmd === "cancel_request")).toBe(true);
+  });
+
+  test("a server that never sends a status is cancelled and reported", async () => {
+    vi.useFakeTimers();
+    const calls = installFakeTransport([]);
+    const assertion = expect(streamRequest({ url: "http://x", idleTimeoutMs: 1000 })).rejects.toMatchObject({ kind: "network", idleMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await assertion;
+    expect(calls.some((c) => c.cmd === "cancel_request")).toBe(true);
+  });
+
+  test("steady chunks keep the stream alive past the idle limit", async () => {
+    vi.useFakeTimers();
+    let channel: { onmessage: (e: HttpEvent) => void } | undefined;
+    __transport.createChannel = () => ({ onmessage: () => {} });
+    __transport.invoke = async (cmd, args) => {
+      if (cmd === "stream_request") {
+        channel = args.onEvent as { onmessage: (e: HttpEvent) => void };
+        channel.onmessage({ type: "status", code: 200, headers: {} });
+      }
+      return undefined;
+    };
+    const res = await streamRequest({ url: "http://x", idleTimeoutMs: 1000 });
+    const text = readAllText(res.body);
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(900);
+      channel!.onmessage({ type: "chunk", data: [97] });
+    }
+    channel!.onmessage({ type: "done" });
+    await expect(text).resolves.toBe("aaaaa");
+  });
 });

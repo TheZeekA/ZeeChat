@@ -1,5 +1,6 @@
 import { __resetReasoningControl, buildOpenAIBody, detectFlavor, endReasoning, parseOpenAIStream, openaiAdapter, reasoningControlSupported, serverRoot } from "./openai";
 import { __transport, type HttpEvent } from "../http";
+import { CUT_OFF_MESSAGE } from "./common";
 import type { ChatRequest, ProviderConfig } from "../types";
 import { bodyOf, chunkedBody, collect, fakeHttp, fixture } from "../../test/helpers";
 
@@ -159,11 +160,20 @@ test("reasoning_content and <think> both map to reasoning", async () => {
   ]);
 });
 
-test("stream that ends without [DONE] still yields done", async () => {
+test("stream that ends without [DONE] or a finish_reason keeps the text and reports the cut-off", async () => {
   const s = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
   const evs = await collect(parseOpenAIStream(bodyOf(s)));
   expect(evs).toEqual([
     { type: "text", delta: "partial" },
+    { type: "error", message: CUT_OFF_MESSAGE },
+  ]);
+});
+
+test("stream with a finish_reason but no [DONE] still yields done", async () => {
+  const s = 'data: {"choices":[{"delta":{"content":"whole"},"finish_reason":"stop"}]}\n\n';
+  const evs = await collect(parseOpenAIStream(bodyOf(s)));
+  expect(evs).toEqual([
+    { type: "text", delta: "whole" },
     { type: "done", finishReason: "stop" },
   ]);
 });
