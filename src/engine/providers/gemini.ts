@@ -2,7 +2,7 @@
 
 import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, StreamEvent } from "../types";
 import { createSseParser } from "../sse";
-import { fetchJson, fileAsText, joinUrl, openStream } from "./common";
+import { createStreamCheck, fetchJson, fileAsText, joinUrl, openStream } from "./common";
 
 type GPart = Record<string, unknown>;
 interface GContent {
@@ -207,15 +207,25 @@ export async function* parseGeminiStream(body: AsyncIterable<Uint8Array>): Async
     }
   };
 
+  const check = createStreamCheck();
   for await (const bytes of body) {
+    check.bytes(bytes);
     for (const msg of sse.push(bytes)) {
+      check.message();
       yield* handle(msg.data);
       if (stop) return;
     }
   }
   for (const msg of sse.flush()) {
+    check.message();
     yield* handle(msg.data);
     if (stop) return;
+  }
+  // Gemini ends every complete reply with a finishReason.
+  const unfinished = check.end(finish !== undefined);
+  if (unfinished) {
+    yield unfinished;
+    return;
   }
   if (usage) yield usage;
   yield { type: "done", finishReason: sawToolCall ? "tool_calls" : (finish ?? "stop") };
