@@ -542,7 +542,7 @@ impl Db {
     /// Renames / changes the embedding model. A different provider or model invalidates every stored
     /// vector: embeddings are cleared and the documents go back to "indexing" (the caller re-embeds).
     pub fn kb_update(&self, id: &str, name: &str, embed_provider_id: &str, embed_model: &str) -> AppResult<KnowledgeBase> {
-        self.with(|c| {
+        self.tx(|c| {
             let old = get_kb(c, id)?;
             c.execute(
                 "UPDATE knowledge_bases SET name = ?2, embed_provider_id = ?3, embed_model = ?4, updated_at = ?5 WHERE id = ?1",
@@ -557,7 +557,7 @@ impl Db {
 
     /// "Re-index all": clears every vector (and the recorded size) so the caller re-embeds all chunks.
     pub fn kb_reset_embeddings(&self, id: &str) -> AppResult<KnowledgeBase> {
-        self.with(|c| {
+        self.tx(|c| {
             reset_embeddings(c, id)?;
             get_kb(c, id)
         })

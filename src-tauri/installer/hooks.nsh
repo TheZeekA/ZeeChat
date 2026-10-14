@@ -188,3 +188,58 @@ FunctionEnd
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.ZeeGuiInit
 ; Picked up by the next MUI_PAGE_* Tauri declares, which is MUI_PAGE_WELCOME.
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ZeeWelcomeShow
+
+; Credential Manager cleanup
+; --------------------------
+; API keys, extra-header values and MCP environment variables live in Windows
+; Credential Manager as generic credentials named "<key>.ZeeChat" (keyring
+; crate: "<user>.<service>"). When the user ticks Tauri's "Delete the
+; application data" box, remove them together with the data folder, so no
+; tokens are left behind after an uninstall. Updates never reach this branch.
+;
+;   Push "<CredEnumerateW filter, e.g. *.ZeeChat>"
+;   Call un.ZeeDeleteCredentials
+Function un.ZeeDeleteCredentials
+  Exch $R0            ; filter
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+
+  ; CredEnumerateW(filter, 0, &count, &PCREDENTIALW*) -> BOOL
+  System::Call 'advapi32::CredEnumerateW(w R0, i 0, *i .r0, *p .r1) i .r2'
+  ${If} $2 <> 0
+    StrCpy $3 0
+    ${While} $3 < $0
+      IntOp $4 $3 * ${NSIS_PTR_SIZE}
+      IntPtrOp $4 $1 + $4
+      System::Call '*$4(p .r5)'              ; PCREDENTIALW
+      System::Call '*$5(i, i .r6, w .r7)'    ; Flags, Type, TargetName
+      System::Call 'advapi32::CredDeleteW(w r7, i r6, i 0)'
+      IntOp $3 $3 + 1
+    ${EndWhile}
+    System::Call 'advapi32::CredFree(p r1)'
+  ${EndIf}
+
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+  Pop $R0
+FunctionEnd
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    Push "*.ZeeChat"
+    Call un.ZeeDeleteCredentials
+  ${EndIf}
+!macroend
