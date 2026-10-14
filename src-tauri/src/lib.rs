@@ -39,6 +39,29 @@ fn app_data_dir(app: tauri::AppHandle) -> AppResult<String> {
     Ok(dir.to_string_lossy().to_string())
 }
 
+/// Startup prompt when the chat database can't be opened. Runs before the event loop, so it uses a
+/// plain Win32 message box (the dialog plugin's blocking calls need a running loop).
+fn ask_start_fresh(path: &std::path::Path, err: &error::AppError) -> bool {
+    let text = format!(
+        "ZeeChat couldn't open its chat database:\n\n{err}\n\n{}\n\n\
+         Choose Yes to set this file aside (it is renamed, not deleted, so it can still be recovered) and start with an empty chat history.\n\
+         Choose No to quit without changing anything.",
+        path.display()
+    );
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONERROR, MB_YESNO};
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (text, title) = (wide(&text), wide("ZeeChat - chat history can't be opened"));
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONERROR) == IDYES }
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("{text}");
+        false
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -54,7 +77,12 @@ pub fn run() {
         .setup(|app| {
             let dir = data_dir(app.handle())?;
             logs::install_panic_hook(dir.join("logs"));
-            let db = db::Db::open(&dir.join("zeechat.db"))?;
+            let db_path = dir.join("zeechat.db");
+            // An unreadable database must not make the app vanish: explain, and offer a fresh start
+            // that keeps the old file next to the new one.
+            let Some(db) = db::Db::open_with_recovery(&db_path, |e| ask_start_fresh(&db_path, e))? else {
+                std::process::exit(1);
+            };
             let _ = db.kb_cleanup_ephemeral();
             app.manage(db);
             app.manage(http::HttpState::new());
@@ -69,6 +97,7 @@ pub fn run() {
             db::update_conversation,
             db::delete_conversation,
             db::delete_all_conversations,
+            db::import_conversations,
             db::list_messages,
             db::append_message,
             db::update_message,
