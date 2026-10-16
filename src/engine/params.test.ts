@@ -6,6 +6,7 @@ import {
   effectiveThink,
   mergeParams,
   normalizeThink,
+  rejectedEffortLevels,
   requestParams,
   resolveParams,
   supportedParams,
@@ -108,6 +109,9 @@ test("think levels and normalisation", () => {
   expect(canThink("ollama", undefined, { id: "llama3", reasoning: false }, "llama3")).toBe(false);
   expect(normalizeThink("high", "ollama", { id: "qwen3", reasoning: true })).toBe(true);
   expect(normalizeThink("high", "openai", { id: "qwen3.8", thinkLevels: ["low", "medium", "xhigh"] })).toBe(true);
+  expect(rejectedEffortLevels("Jinja Exception: Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.")).toEqual(["low", "medium", "xhigh"]);
+  expect(rejectedEffortLevels("Invalid reasoning effort 'max'. Supported values: 'low', 'high'")).toEqual(["low", "high"]);
+  expect(rejectedEffortLevels("HTTP 500: out of memory")).toBeUndefined();
   expect(normalizeThink("xhigh", "openai", { id: "qwen3.8", thinkLevels: ["low", "medium", "xhigh"] })).toBe("xhigh");
   expect(normalizeThink("high", "ollama", { id: "gpt-oss", thinkLevels: ["low", "high"] })).toBe("high");
   expect(normalizeThink("high", "openai", undefined)).toBe("high");

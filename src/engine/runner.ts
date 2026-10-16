@@ -19,7 +19,7 @@ import {
   type TokenCounter,
 } from "./context";
 import { appendTokens, countTokens, finalizeTokens, supportsLogprobs } from "./logprobs";
-import { contextLimitFor, requestParams, toolRoundTemperature } from "./params";
+import { contextLimitFor, rejectedEffortLevels, requestParams, toolRoundTemperature } from "./params";
 import { findPreset } from "./presets";
 import { isLlamaServerProvider } from "./flavor";
 import { isLocalProvider } from "./providers";
@@ -125,6 +125,8 @@ export interface RunnerDeps {
    * whether it thought anyway. The reply also gets a notice when it did.
    */
   onThinkOff?(ignored: boolean): void;
+  /** The chat template rejected the requested effort and listed these instead (the turn is resent with thinking on). */
+  onThinkLevels?(levels: string[]): void;
   /** Tool-loop diagnostics (rounds, call decisions and timings, finalization); never tool results or keys. */
   onDiagnostic?(d: ToolLoopDiagnostic): void;
   /** Extra meta for the new assistant message (compare mode: its compare group). */
@@ -500,10 +502,23 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     let finishReason = "stop";
     let reasoningStart: number | undefined;
     let errored = false;
+    let errorMessage = "";
 
     // Text/reasoning parts for this round are appended after any earlier tool_call parts.
     let textPart: Extract<Part, { type: "text" }> | undefined = round === 1 ? prefillPart : undefined;
     let reasoningPart: Extract<Part, { type: "reasoning" }> | undefined;
+    /**
+     * The template rejected the requested effort before any output ("Supported types are xhigh, medium, and
+     * low"): remember its levels and resend once with thinking on, which uses the template's default effort.
+     */
+    const effortRejected = (msg: string) => {
+      if (typeof req.reasoning !== "string" || reasoningPart || (textPart && textPart !== prefillPart) || sawToolCall) return false;
+      const levels = rejectedEffortLevels(msg);
+      if (!levels) return false;
+      params.reasoning = true;
+      deps.onThinkLevels?.(levels);
+      return true;
+    };
     awaitingToken = true;
     if (live.progress || live.completionId) setLive({});
 
@@ -587,6 +602,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
             break;
           case "error":
             errored = true;
+            errorMessage = ev.message;
             setMeta({ error: failed(ev.message) });
             break;
         }
@@ -596,10 +612,15 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
+      if (effortRejected(msg)) return streamRound(round, finalizing);
       return { end: await finish({ error: failed(msg), finishReason: "error" }) };
     }
 
     if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
+    if (errored && effortRejected(errorMessage)) {
+      setMeta({ error: undefined });
+      return streamRound(round, finalizing);
+    }
     if (errored) return { end: await finish({ finishReason: "error" }) };
     // Whitespace-only text (e.g. the "\n\n" a template leaves after a closed think block) is not part of the
     // reply: kept, it adds blank lines between tool rounds and at the top of a copied reply.
