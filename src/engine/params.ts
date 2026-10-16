@@ -171,9 +171,12 @@ export function canThink(kind: ProviderKind, flavor: ProviderFlavor | undefined,
   return model?.reasoning === true || thinkLevelsFor(kind, flavor, model, modelId).length > 0 || isLlamaServer(flavor);
 }
 
-/** Ollama only accepts the level strings a model declares; anything else degrades to plain "on". */
+/**
+ * Ollama, and any model whose levels are known (a llama.cpp chat template's own list), only accept the
+ * level strings declared; anything else degrades to plain "on" (the model's default effort).
+ */
 export function normalizeThink(think: ThinkSetting | undefined, kind: ProviderKind, model: ModelInfo | undefined): ThinkSetting | undefined {
-  if (typeof think !== "string" || kind !== "ollama") return think;
+  if (typeof think !== "string" || (kind !== "ollama" && !model?.thinkLevels?.length)) return think;
   return model?.thinkLevels?.includes(think) ? think : true;
 }
 

@@ -111,8 +111,8 @@ const flavorChecked = new Set<string>();
 /** Fields the user edits; everything else (context length, think levels, size…) comes from the server. */
 const USER_MODEL_KEYS = ["label", "vision", "tools", "params"] as const;
 
-/** Server facts kept from the stored list when the fresh one lacks them (llama-swap only reports n_ctx while loaded). */
-const STICKY_MODEL_KEYS = ["contextLength"] as const;
+/** Server facts kept from the stored list when the fresh one lacks them (llama-swap only reports n_ctx and the chat template while loaded). */
+const STICKY_MODEL_KEYS = ["contextLength", "thinkLevels"] as const;
 
 /** What ZeeChat learned from replies (the server never reports it): always kept. */
 const LEARNED_MODEL_KEYS = ["ignoresThinkOff"] as const;

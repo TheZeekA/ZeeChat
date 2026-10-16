@@ -1,4 +1,4 @@
-import { __resetReasoningControl, buildOpenAIBody, detectFlavor, endReasoning, parseOpenAIStream, openaiAdapter, reasoningControlSupported, serverRoot } from "./openai";
+import { __resetReasoningControl, buildOpenAIBody, detectFlavor, endReasoning, parseOpenAIStream, openaiAdapter, reasoningControlSupported, serverRoot, thinkLevelsFromTemplate } from "./openai";
 import { __transport, type HttpEvent } from "../http";
 import { CUT_OFF_MESSAGE } from "./common";
 import type { ChatRequest, ProviderConfig } from "../types";
@@ -407,6 +407,25 @@ test("llama.cpp listModels takes context length and vision from /props", async (
   expect(await openaiAdapter.listModels(local("http://localhost:8080/v1", "llamacpp"))).toEqual([
     { id: "gemma-3-12b-it", vision: true, tools: true, contextLength: 8192 },
   ]);
+});
+
+const QWEN_TEMPLATE =
+  "{%- if reasoning_effort not in ('xhigh', 'medium', 'low') %}{{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort ~ '. Supported types are xhigh (default), medium, and low.') }}{%- endif %}";
+
+test("think levels come from the chat template's own reasoning_effort guard, low to high", () => {
+  expect(thinkLevelsFromTemplate(QWEN_TEMPLATE)).toEqual(["low", "medium", "xhigh"]);
+  expect(thinkLevelsFromTemplate('{% if reasoning_effort in ["high", "low"] %}')).toEqual(["low", "high"]);
+  expect(thinkLevelsFromTemplate("{{ messages }}")).toEqual([]);
+  expect(thinkLevelsFromTemplate(undefined)).toEqual([]);
+});
+
+test("llama.cpp listModels reads think levels from the /props chat template", async () => {
+  routeHttp({
+    "http://localhost:8080/v1/models": { status: 200, body: '{"data":[{"id":"qwen3.8"}]}' },
+    "http://localhost:8080/props": { status: 200, body: JSON.stringify({ n_ctx: 8192, chat_template: QWEN_TEMPLATE }) },
+  });
+  const [m] = await openaiAdapter.listModels(local("http://localhost:8080/v1", "llamacpp"));
+  expect(m.thinkLevels).toEqual(["low", "medium", "xhigh"]);
 });
 
 test("llama.cpp listModels survives a missing /props", async () => {
