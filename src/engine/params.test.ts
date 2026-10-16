@@ -107,6 +107,8 @@ test("think levels and normalisation", () => {
   expect(canThink("openai", "llamacpp", { id: "qwen3" }, "qwen3")).toBe(true);
   expect(canThink("ollama", undefined, { id: "llama3", reasoning: false }, "llama3")).toBe(false);
   expect(normalizeThink("high", "ollama", { id: "qwen3", reasoning: true })).toBe(true);
+  expect(normalizeThink("high", "openai", { id: "qwen3.8", thinkLevels: ["low", "medium", "xhigh"] })).toBe(true);
+  expect(normalizeThink("xhigh", "openai", { id: "qwen3.8", thinkLevels: ["low", "medium", "xhigh"] })).toBe("xhigh");
   expect(normalizeThink("high", "ollama", { id: "gpt-oss", thinkLevels: ["low", "high"] })).toBe("high");
   expect(normalizeThink("high", "openai", undefined)).toBe("high");
 });

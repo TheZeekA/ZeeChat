@@ -331,6 +331,33 @@ interface LlamaProps {
   n_ctx?: number;
   default_generation_settings?: { n_ctx?: number };
   modalities?: { vision?: boolean };
+  chat_template?: string;
+}
+
+const EFFORT_RANK = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const effortRank = (l: string) => (EFFORT_RANK.indexOf(l) + 1 || EFFORT_RANK.length + 1);
+
+/**
+ * Effort levels a chat template accepts, from its own guard (`reasoning_effort not in ('xhigh', 'medium',
+ * 'low')`), ordered low → high. Empty when the template doesn't restrict them.
+ */
+export function thinkLevelsFromTemplate(template: string | undefined): string[] {
+  if (typeof template !== "string") return [];
+  const m = /reasoning_effort\s*(?:\|\s*\w+\s*)?(?:not\s+)?in\s*[([]([^)\]]*)[)\]]/.exec(template);
+  if (!m) return [];
+  const levels = [...new Set([...m[1].matchAll(/["']([\w-]+)["']/g)].map((q) => q[1].toLowerCase()))];
+  return levels.sort((a, b) => effortRank(a) - effortRank(b));
+}
+
+/** Context length, vision and think levels from a llama-server /props answer. */
+function propsInfo(props: LlamaProps): Partial<ModelInfo> {
+  const out: Partial<ModelInfo> = {};
+  const ctx = props.default_generation_settings?.n_ctx ?? props.n_ctx;
+  if (typeof ctx === "number" && ctx > 0) out.contextLength = ctx;
+  if (typeof props.modalities?.vision === "boolean") out.vision = props.modalities.vision;
+  const levels = thinkLevelsFromTemplate(props.chat_template);
+  if (levels.length) out.thinkLevels = levels;
+  return out;
 }
 
 interface LmsEntry {
@@ -411,9 +438,9 @@ async function llamaSwapModels(cfg: ProviderConfig, apiKey: string | undefined, 
       const base = await llamaServerBase(cfg, apiKey, id);
       const props = base ? await probeUrl<LlamaProps>(cfg, apiKey, joinUrl(base, "/props")) : undefined;
       if (isLlamaProps(props)) {
-        const n = props!.default_generation_settings?.n_ctx ?? props!.n_ctx;
-        if (!m.contextLength && typeof n === "number" && n > 0) m.contextLength = n;
-        if (typeof props!.modalities?.vision === "boolean") m.vision = props!.modalities.vision;
+        const { contextLength, ...info } = propsInfo(props!);
+        Object.assign(m, info);
+        if (!m.contextLength && contextLength) m.contextLength = contextLength;
       }
     }
     models.push(m);
@@ -426,13 +453,8 @@ async function enrichModels(cfg: ProviderConfig, apiKey: string | undefined, mod
   if (cfg.flavor === "llamacpp") {
     const props = await probe<LlamaProps>(cfg, apiKey, "/props");
     if (!isLlamaProps(props)) return models;
-    const ctx = props!.default_generation_settings?.n_ctx ?? props!.n_ctx;
-    const vision = props!.modalities?.vision;
-    return models.map((m) => ({
-      ...m,
-      ...(typeof ctx === "number" && ctx > 0 ? { contextLength: ctx } : {}),
-      ...(typeof vision === "boolean" ? { vision } : {}),
-    }));
+    const info = propsInfo(props!);
+    return models.map((m) => ({ ...m, ...info }));
   }
   if (cfg.flavor === "lmstudio") {
     const lms = await lmStudioModels(cfg, apiKey);
