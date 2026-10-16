@@ -157,6 +157,25 @@ export function supportedParams(kind: ProviderKind, flavor?: ProviderFlavor): Re
 }
 export const REASONING_SERIES_RE = /^(o[1-9](-|$)|gpt-5)/i;
 
+const EFFORT_RANK = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const effortRank = (l: string) => EFFORT_RANK.indexOf(l) + 1 || EFFORT_RANK.length + 1;
+
+/** Distinct, lower-cased effort levels ordered low → high (unknown names last). */
+export function sortEffortLevels(levels: string[]): string[] {
+  return [...new Set(levels.map((l) => l.toLowerCase()))].sort((a, b) => effortRank(a) - effortRank(b));
+}
+
+/**
+ * The levels a chat template listed when it rejected the requested effort ("Unexpected reasoning effort high.
+ * Supported types are xhigh (default), medium, and low."), or undefined for any other error.
+ */
+export function rejectedEffortLevels(message: string): string[] | undefined {
+  const m = /reasoning effort[\s\S]*?supported (?:types|values|levels|efforts)\s*(?:are\b|:)\s*:?\s*([^.\n]+)/i.exec(message);
+  if (!m) return undefined;
+  const levels = sortEffortLevels(m[1].replace(/\([^)]*\)/g, "").split(/,|\bor\b|\band\b/i).map((l) => l.trim().replace(/^['"]|['"]$/g, "")).filter((l) => /^[\w-]+$/.test(l)));
+  return levels.length ? levels : undefined;
+}
+
 /** Effort levels offered in the think picker (empty = on/off only). */
 export function thinkLevelsFor(kind: ProviderKind, flavor: ProviderFlavor | undefined, model: ModelInfo | undefined, modelId: string): string[] {
   if (model?.thinkLevels?.length) return model.thinkLevels;

@@ -6,7 +6,7 @@ import { readAllText, streamRequest } from "../http";
 import { alignTokens, createTokenDecoder, isLogprobsRejection, LOGPROBS_NOTICE, logprobsRejected, markLogprobsRejected, TOP_LOGPROBS, withoutLogprobs, type RawLogprob } from "../logprobs";
 import { isLlamaServer } from "../flavor";
 import { isLlamaSwapListing, listStatus, llamaServerBase, parseLaunchCmd, runningModels, type SwapListEntry } from "../llamaswap";
-import { REASONING_SERIES_RE } from "../params";
+import { REASONING_SERIES_RE, sortEffortLevels } from "../params";
 import { markSlotsUnknown } from "../slots";
 import { createSseParser } from "../sse";
 import { createThinkSplitter, thinkEvents } from "../think";
@@ -334,9 +334,6 @@ interface LlamaProps {
   chat_template?: string;
 }
 
-const EFFORT_RANK = ["minimal", "low", "medium", "high", "xhigh", "max"];
-const effortRank = (l: string) => (EFFORT_RANK.indexOf(l) + 1 || EFFORT_RANK.length + 1);
-
 /**
  * Effort levels a chat template accepts, from its own guard (`reasoning_effort not in ('xhigh', 'medium',
  * 'low')`), ordered low → high. Empty when the template doesn't restrict them.
@@ -345,8 +342,7 @@ export function thinkLevelsFromTemplate(template: string | undefined): string[] 
   if (typeof template !== "string") return [];
   const m = /reasoning_effort\s*(?:\|\s*\w+\s*)?(?:not\s+)?in\s*[([]([^)\]]*)[)\]]/.exec(template);
   if (!m) return [];
-  const levels = [...new Set([...m[1].matchAll(/["']([\w-]+)["']/g)].map((q) => q[1].toLowerCase()))];
-  return levels.sort((a, b) => effortRank(a) - effortRank(b));
+  return sortEffortLevels([...m[1].matchAll(/["']([\w-]+)["']/g)].map((q) => q[1]));
 }
 
 /** Context length, vision and think levels from a llama-server /props answer. */

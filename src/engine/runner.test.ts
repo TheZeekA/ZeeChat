@@ -223,6 +223,39 @@ describe("Think set to Off", () => {
   });
 });
 
+describe("think: an effort the chat template rejects", () => {
+  const JINJA_REJECTION =
+    "While executing CallExpression at line 49, column 28 in source: ... Error: Jinja Exception: Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.";
+  const highConv = { ...conv, params: { think: "high" } };
+  const thinker = cfg([{ id: "m", reasoning: true }]);
+
+  test("learns the template's levels and resends once with thinking on", async () => {
+    const learned: string[][] = [];
+    const adapter = fakeAdapter([[{ type: "error", message: JINJA_REJECTION }], answer("ok")]);
+    const { deps } = makeDeps(adapter, { cfg: thinker, conv: highConv, onThinkLevels: (l) => learned.push(l) });
+    const final = await runTurn(deps);
+    expect(adapter.requests.map((r) => r.reasoning)).toEqual(["high", true]);
+    expect(learned).toEqual([["low", "medium", "xhigh"]]);
+    expect(final.meta?.error).toBeUndefined();
+    expect(final.parts).toEqual([{ type: "text", text: "ok" }]);
+  });
+
+  test("a thrown rejection is handled the same way; any other error is shown as it is", async () => {
+    const throwing = (message: string) => async function* (): AsyncIterable<StreamEvent> {
+      throw new Error(message);
+    };
+    const adapter = fakeAdapter([throwing(JINJA_REJECTION), answer("ok")]);
+    const { deps } = makeDeps(adapter, { cfg: thinker, conv: highConv });
+    expect((await runTurn(deps)).meta?.error).toBeUndefined();
+    expect(adapter.requests).toHaveLength(2);
+
+    const other = fakeAdapter([[{ type: "error", message: "HTTP 500: out of memory" }], answer("ok")]);
+    const { deps: d2 } = makeDeps(other, { cfg: thinker, conv: highConv });
+    expect((await runTurn(d2)).meta?.error).toContain("out of memory");
+    expect(other.requests).toHaveLength(1);
+  });
+});
+
 describe("tool loop: history, repeats and finalization", () => {
   test("each round's history declares every call once, answered right after it", async () => {
     const adapter = fakeAdapter([search("a", "alpha"), search("b", "beta"), search("c", "gamma"), answer("done")]);

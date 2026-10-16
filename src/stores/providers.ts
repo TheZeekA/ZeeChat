@@ -96,6 +96,8 @@ interface ProvidersState {
   setModelParams(providerId: string, modelId: string, params: GenParams | undefined): Promise<void>;
   /** Records whether the model ignored "thinking off" in a reply (stored only when it changes). */
   noteThinkOff(providerId: string, modelId: string, ignored: boolean): Promise<void>;
+  /** Effort levels a model's chat template listed when it rejected a request (see RunnerDeps.onThinkLevels). */
+  noteThinkLevels(providerId: string, modelId: string, levels: string[]): Promise<void>;
   /**
    * Fire-and-forget, once per provider per session: detects the flavor of a local OpenAI-compatible
    * provider stored without one or as "generic" (refreshModels stores it) so later turns get
@@ -261,6 +263,15 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     const model = p?.models.find((m) => m.id === modelId);
     if (!p || !model || model.ignoresThinkOff === ignored) return;
     const next = { ...p, models: p.models.map((m) => (m.id === modelId ? { ...m, ignoresThinkOff: ignored } : m)) };
+    await persistProvider(next);
+    set((s) => ({ providers: s.providers.map((x) => (x.id === providerId ? next : x)) }));
+  },
+
+  async noteThinkLevels(providerId, modelId, levels) {
+    const p = get().find(providerId);
+    const model = p?.models.find((m) => m.id === modelId);
+    if (!p || !model || model.thinkLevels?.join() === levels.join()) return;
+    const next = { ...p, models: p.models.map((m) => (m.id === modelId ? { ...m, thinkLevels: levels } : m)) };
     await persistProvider(next);
     set((s) => ({ providers: s.providers.map((x) => (x.id === providerId ? next : x)) }));
   },
