@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { db, secrets, toAppError } from "../engine/ipc";
 import { cleanParams } from "../engine/params";
-import { getAdapter, needsFlavorDetection, presetFlavor, shouldDetectFlavor } from "../engine/providers";
+import { getAdapter, isLocalProvider, needsFlavorDetection, presetFlavor, shouldDetectFlavor } from "../engine/providers";
 import type { GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind } from "../engine/types";
 
 export const secretKeyFor = (providerId: string) => `provider:${providerId}`;
@@ -104,11 +104,28 @@ interface ProvidersState {
    * llama.cpp / llama-swap / LM Studio features. Also run for every such provider on load().
    */
   ensureFlavor(id: string): void;
+  /**
+   * Fire-and-forget: re-lists the models of every enabled local provider (Ollama, llama.cpp, llama-swap,
+   * LM Studio) so renamed, added or removed models show without a manual Refresh. Listing never loads a
+   * model. Skips a provider listed less than `minAgeMs` ago or still being listed; failures keep the
+   * stored list. Hosted providers are left alone (a refresh would undo the user's edits to their list).
+   */
+  refreshLocal(minAgeMs?: number): void;
   modelOptions(): ModelOption[];
   find(id: string): ProviderConfig | undefined;
 }
 
 const flavorChecked = new Set<string>();
+/** When refreshLocal last listed each provider (this session), and the ones it is listing now. */
+const lastListed = new Map<string, number>();
+const listing = new Set<string>();
+
+/** Test hook. */
+export function __resetRefreshState() {
+  flavorChecked.clear();
+  lastListed.clear();
+  listing.clear();
+}
 
 /**
  * Fields the user edits; everything else (display name, context length, think levels, size…) comes from the
@@ -177,8 +194,9 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     try {
       const providers = await reconcileKeys(await Promise.all((await db.listProviders()).map(withHeadersFromVault)));
       set({ providers, loaded: true });
-      // Local servers stored without a recognised type (pre-v2, or llama-swap before it was supported):
-      // one cheap detection pass per session, in the background.
+      // Local servers may have changed since the last session (models renamed, added, removed): list them
+      // again in the background. This also identifies ones stored without a recognised type.
+      get().refreshLocal();
       for (const p of providers) if (p.enabled) get().ensureFlavor(p.id);
     } catch (e) {
       console.error("Failed to load providers", e);
@@ -226,7 +244,10 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     const { cfg, models: fresh } = await listWithFlavor(p, apiKey);
     // Merged onto the provider as it is now: per-model edits made while listing are kept.
     const merge = (cur: ProviderConfig): ProviderConfig => ({ ...cur, ...(cfg.flavor ? { flavor: cfg.flavor } : {}), models: mergeModelLists(cur.models, fresh) });
-    const next = merge(get().find(id) ?? p);
+    const cur = get().find(id) ?? p;
+    const next = merge(cur);
+    // Nothing changed (the usual background refresh): no write, no re-render.
+    if (JSON.stringify(next) === JSON.stringify(cur)) return cur.models;
     await persistProvider(next);
     set((s) => ({ providers: s.providers.map((x) => (x.id === id ? merge(x) : x)) }));
     return get().find(id)?.models ?? next.models;
@@ -286,6 +307,23 @@ export const useProviders = create<ProvidersState>((set, get) => ({
     void get()
       .refreshModels(id)
       .catch(() => {});
+  },
+
+  refreshLocal(minAgeMs = 0) {
+    const now = Date.now();
+    for (const p of get().providers) {
+      if (!p.enabled || !isLocalProvider(p) || listing.has(p.id)) continue;
+      const last = lastListed.get(p.id);
+      if (last !== undefined && now - last < minAgeMs) continue;
+      listing.add(p.id);
+      lastListed.set(p.id, now);
+      // A listing also identifies the server type: ensureFlavor needn't run again for it.
+      flavorChecked.add(p.id);
+      void get()
+        .refreshModels(p.id)
+        .catch(() => {})
+        .finally(() => listing.delete(p.id));
+    }
   },
 
   modelOptions() {
