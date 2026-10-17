@@ -72,6 +72,17 @@ test("shows the active model and lists models grouped by provider with capabilit
   expect(screen.getByRole("option", { name: /llava:latest/ })).not.toHaveTextContent(/tools/i);
 });
 
+test("opening the picker re-lists local models (at most every 30 s); closing it doesn't", () => {
+  const refreshLocal = vi.spyOn(useProviders.getState(), "refreshLocal").mockImplementation(() => {});
+  render(<ModelPicker />);
+  const trigger = screen.getByRole("button", { name: /qwen3:8b/ });
+  fireEvent.click(trigger);
+  expect(refreshLocal).toHaveBeenCalledWith(30_000);
+  fireEvent.click(trigger);
+  expect(refreshLocal).toHaveBeenCalledTimes(1);
+  refreshLocal.mockRestore();
+});
+
 test("choosing a model switches the active conversation", async () => {
   render(<ModelPicker />);
   fireEvent.click(screen.getByRole("button", { name: /qwen3:8b/ }));
