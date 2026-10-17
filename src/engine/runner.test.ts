@@ -1,4 +1,4 @@
-import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, THINK_OFF_IGNORED, type LiveState, type RunnerDeps } from "./runner";
+import { foldSystemIntoFirstUser, runTurn, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, THINK_OFF_IGNORED, reasoningBudgetNotice, type LiveState, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import { buildOpenAIBody } from "./providers/openai";
 import { FINALIZE_INSTRUCTION, finalizeNotice, historyShape, toolPairProblems, type ToolLoopDiagnostic } from "./toolLoop";
@@ -188,6 +188,38 @@ test("whitespace-only text between tool rounds is dropped from the reply", async
   const final = await runTurn(deps);
   expect(final.parts.map((p) => p.type)).toEqual(["reasoning", "tool_call", "text"]);
   expect(adapter.requests[1].messages[1].parts.map((p) => p.type)).toEqual(["reasoning", "tool_call"]);
+});
+
+describe("reasoning budget", () => {
+  // 35 characters ≈ 10 tokens per delta (estimate: 3.5 characters a token)
+  const chunk = "x".repeat(35);
+  const long: StreamEvent[] = [
+    { type: "reasoning", delta: chunk },
+    { type: "reasoning", delta: chunk },
+    { type: "reasoning", delta: chunk },
+    { type: "reasoning", delta: chunk },
+    { type: "text", delta: "ok" },
+    { type: "done", finishReason: "stop" },
+  ];
+  const withBudget = (reasoningBudget: number) => cfg([{ id: "m", params: { reasoningBudget } }]);
+
+  test("thinking past the model's budget ends it once, and the reply says why", async () => {
+    let calls = 0;
+    const { deps } = makeDeps(fakeAdapter([long]), { cfg: withBudget(20), onReasoningBudget: () => calls++ });
+    const final = await runTurn(deps);
+    expect(calls).toBe(1);
+    expect(final.meta?.notices).toEqual([reasoningBudgetNotice(20)]);
+  });
+
+  test("thinking within the budget, no (or a negative) budget, or Gemini (enforced by the API) is left alone", async () => {
+    let calls = 0;
+    const onReasoningBudget = () => calls++;
+    for (const c of [withBudget(1000), withBudget(-1), cfg(), { ...withBudget(20), kind: "gemini" as const }]) {
+      const final = await runTurn(makeDeps(fakeAdapter([long]), { cfg: c, onReasoningBudget }).deps);
+      expect(final.meta?.notices).toBeUndefined();
+    }
+    expect(calls).toBe(0);
+  });
 });
 
 describe("Think set to Off", () => {

@@ -36,6 +36,11 @@ export interface GenParams {
   /** Ollama `keep_alive` ("5m", "1h", "-1" = forever, "0" = unload right away). */
   keepAlive?: string;
   think?: ThinkSetting;
+  /**
+   * Most thinking tokens per request. Gemini: `thinkingConfig.thinkingBudget` (0 = no thinking). Local
+   * servers: the runner ends the thinking once it passes this ("Answer now"); see reasoningBudgetSupported.
+   */
+  reasoningBudget?: number;
   // llama.cpp only
   dryMultiplier?: number;
   dryBase?: number;

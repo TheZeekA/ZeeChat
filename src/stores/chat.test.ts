@@ -19,7 +19,7 @@ vi.mock("../engine/ipc", async (orig) => ({
   },
   secrets: { get: vi.fn() },
 }));
-vi.mock("../engine/runner", () => ({ runTurn: vi.fn() }));
+vi.mock("../engine/runner", async (importOriginal) => ({ ...(await importOriginal<typeof import("../engine/runner")>()), runTurn: vi.fn() }));
 vi.mock("../engine/slots", async (orig) => ({ ...(await orig<typeof import("../engine/slots")>()), prepareSlot: vi.fn(), saveSlot: vi.fn() }));
 vi.mock("../engine/title", () => ({ generateTitle: vi.fn() }));
 vi.mock("../engine/summarize", () => ({ summarizeMessages: vi.fn() }));
@@ -27,7 +27,7 @@ vi.mock("../engine/providers/openai", async (orig) => ({ ...(await orig<typeof i
 vi.mock("../engine/providers", async (orig) => ({ ...(await orig<typeof import("../engine/providers")>()), getAdapter: vi.fn() }));
 
 import { db, secrets } from "../engine/ipc";
-import { runTurn, type RunnerDeps } from "../engine/runner";
+import { reasoningBudgetNotice, runTurn, type RunnerDeps } from "../engine/runner";
 import { generateTitle } from "../engine/title";
 import { summarizeMessages } from "../engine/summarize";
 import { endReasoning } from "../engine/providers/openai";
@@ -319,6 +319,30 @@ describe("Phase 3", () => {
     expect(runTurn).toHaveBeenCalledTimes(2);
     expect(vi.mocked(runTurn).mock.calls[1][0]).toMatchObject({ noThink: true, continueFrom: expect.objectContaining({ id: "a1" }) });
     expect(useChat.getState().live).toBeUndefined();
+  });
+
+  test("a passed reasoning budget presses Answer now; the stop-then-continue fallback keeps the budget notice", async () => {
+    const llama: ProviderConfig = { ...provider, id: "p1", flavor: "llamacpp", baseUrl: "http://localhost:8080/v1", hasApiKey: false };
+    useProviders.setState({ providers: [llama] });
+    vi.mocked(endReasoning).mockResolvedValue("unsupported");
+    let call = 0;
+    vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
+      if (++call > 1) {
+        const c: Message = { ...deps.continueFrom!, parts: [...deps.continueFrom!.parts, { type: "text", text: "Answer" }] };
+        deps.onAssistant(c);
+        return c;
+      }
+      const m: Message = { id: "a1", conversationId: deps.conv.id, role: "assistant", parentId: deps.messages.at(-1)?.id, parts: [{ type: "reasoning", text: "hmm" }], createdAt: 5 };
+      deps.onAssistant(m);
+      deps.onLive?.({ completionId: "c-1" });
+      deps.onReasoningBudget?.(500);
+      await new Promise<void>((r) => deps.signal.addEventListener("abort", () => r()));
+      return m;
+    });
+    await useChat.getState().send("hi", []);
+    expect(endReasoning).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }), undefined, "c-1", "m1");
+    expect(runTurn).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(runTurn).mock.calls[1][0]).toMatchObject({ noThink: true, notices: [reasoningBudgetNotice(500)] });
   });
 
   test("a chat switch while the user message is being saved doesn't run on the other chat's messages", async () => {

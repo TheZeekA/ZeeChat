@@ -22,6 +22,7 @@ export const GEN_PARAM_KEYS: readonly ParamKey[] = [
   "numCtx",
   "keepAlive",
   "think",
+  "reasoningBudget",
   "dryMultiplier",
   "dryBase",
   "dryAllowedLength",
@@ -188,6 +189,18 @@ export function canThink(kind: ProviderKind, flavor: ProviderFlavor | undefined,
   if (model?.reasoning === false && !model.thinkLevels?.length) return false;
   if (kind === "anthropic") return false; // extended thinking not wired up yet
   return model?.reasoning === true || thinkLevelsFor(kind, flavor, model, modelId).length > 0 || isLlamaServer(flavor);
+}
+
+/**
+ * Whether a per-model reasoning budget can be honoured: Gemini enforces it itself (thinkingBudget); a thinking
+ * model on a local server has its thinking ended once it passes the budget — llama.cpp / llama-swap through
+ * the reasoning control, Ollama / LM Studio by stopping and continuing without thinking. Hosted
+ * OpenAI-compatible APIs can do neither; Anthropic thinking isn't wired up.
+ */
+export function reasoningBudgetSupported(kind: ProviderKind, flavor: ProviderFlavor | undefined, model: ModelInfo | undefined, modelId: string): boolean {
+  if (kind === "gemini") return true;
+  const endable = kind === "ollama" || (kind === "openai" && (isLlamaServer(flavor) || flavor === "lmstudio"));
+  return endable && canThink(kind, flavor, model, modelId);
 }
 
 /**

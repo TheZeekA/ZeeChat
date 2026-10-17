@@ -9,7 +9,7 @@ import { retrieve } from "../engine/rag";
 import { canContinue, getAdapter, isLocalProvider } from "../engine/providers";
 import { endReasoning, reasoningControlSupported } from "../engine/providers/openai";
 import { requestParams } from "../engine/params";
-import { runTurn, type LiveState, type RunnerDeps } from "../engine/runner";
+import { reasoningBudgetNotice, runTurn, type LiveState, type RunnerDeps } from "../engine/runner";
 import { summarizeMessages, type SummaryTarget } from "../engine/summarize";
 import { utilityTarget } from "../engine/utility";
 import { generateTitle } from "../engine/title";
@@ -109,7 +109,7 @@ interface ChatState {
   /** New sibling user message with `text` (attachments kept), then a reply to it. */
   edit(messageId: string, text: string): Promise<void>;
   /** Continues the partial assistant reply at the end of the visible branch (providers where `canContinue`). */
-  continueMessage(messageId: string, opts?: { noThink?: boolean }): Promise<void>;
+  continueMessage(messageId: string, opts?: { noThink?: boolean; notices?: string[] }): Promise<void>;
   /** Shows a sibling branch of `messageId`: -1/+1 = previous/next, or a sibling id. Lands on its latest leaf. */
   switchBranch(messageId: string, to: -1 | 1 | string): Promise<void>;
   /** Compare mode "Keep this one": shows this reply's branch and ends the side-by-side view for its group. */
@@ -136,6 +136,8 @@ interface Run {
   live: ChatLive;
   /** Set by the Answer-now fallback: once this run has stopped, continue the reply without thinking. */
   answerNowAfter?: boolean;
+  /** Answer now was pressed by the model's reasoning budget: the continued reply keeps saying so. */
+  budgetNotice?: string;
 }
 
 const runs = new Set<Run>();
@@ -256,6 +258,33 @@ export const useChat = create<ChatState>((set, get) => {
   };
 
   /**
+   * "Answer now" for one run: llama.cpp's reasoning control ends the thinking in place; otherwise (or when the
+   * server turns out not to support it) the run is stopped and the reply continued without thinking.
+   */
+  const pressAnswerNow = async (run: Run): Promise<void> => {
+    if (run.live.answerNowSent) return;
+    const live = run.live;
+    if (!live.completionId || !live.reasoningControl) {
+      // Fallback: stop, then continue the same reply without thinking (see the end of runFor).
+      if (!live.canContinue) return;
+      setRunLive(run, { ...live, answerNowSent: true });
+      run.answerNowAfter = true;
+      run.controller.abort();
+      return;
+    }
+    const id = live.completionId;
+    setRunLive(run, { ...live, answerNowSent: true });
+    const { target } = run;
+    const r = await endReasoning(target.cfg, target.apiKey, id, target.modelId);
+    if (!runs.has(run) || run.live.completionId !== id) return;
+    if (r === "unsupported") {
+      // Not available after all: fall back to stop-then-continue.
+      setRunLive(run, { ...run.live, reasoningControl: false, answerNowSent: false });
+      await pressAnswerNow(run);
+    } else if (r === "failed") setRunLive(run, { ...run.live, answerNowSent: false });
+  };
+
+  /**
    * Runs one assistant turn for the active conversation with the given linear history (the visible branch
    * up to the prompting message). New messages hang below the history's last message; those of the
    * primary run (the default) become the leaf, those of a compared run (`primary: false`) don't.
@@ -266,6 +295,7 @@ export const useChat = create<ChatState>((set, get) => {
     opts: ReplyOptions & {
       continueFrom?: Message;
       noThink?: boolean;
+      notices?: string[];
       primary?: boolean;
       /** Compare send: the group id stamped on the reply. */
       compareGroup?: string;
@@ -388,6 +418,7 @@ export const useChat = create<ChatState>((set, get) => {
         prefill: canContinue(cfg, modelId) ? opts.prefill : undefined,
         continueFrom: opts.continueFrom,
         noThink: opts.noThink,
+        ...(opts.notices?.length ? { notices: opts.notices } : {}),
         tools: enabledTools(settings, conv.params?.tools),
         idSlot,
         signal,
@@ -404,6 +435,12 @@ export const useChat = create<ChatState>((set, get) => {
         onDiagnostic: (d) => console.debug("[zeechat:tools]", d),
         onThinkOff: (ignored) => void useProviders.getState().noteThinkOff(cfg.id, modelId, ignored).catch(() => {}),
         onThinkLevels: (levels) => void useProviders.getState().noteThinkLevels(cfg.id, modelId, levels).catch(() => {}),
+        // The thinking passed the model's reasoning budget: press "Answer now" for the user.
+        onReasoningBudget: (budget) => {
+          if (!runs.has(run)) return;
+          run.budgetNotice = reasoningBudgetNotice(budget);
+          void pressAnswerNow(run);
+        },
         onLive: (l) => {
           if (!runs.has(run)) return;
           // A new completion id (next tool round) re-enables "Answer now".
@@ -456,7 +493,9 @@ export const useChat = create<ChatState>((set, get) => {
       });
     }
     // Answer-now fallback: the stream was stopped mid-reasoning; continue the reply without thinking.
-    if (run.answerNowAfter && final && get().activeId === conv.id) await get().continueMessage(final.id, { noThink: true });
+    if (run.answerNowAfter && final && get().activeId === conv.id) {
+      await get().continueMessage(final.id, { noThink: true, ...(run.budgetNotice ? { notices: [run.budgetNotice] } : {}) });
+    }
   };
 
   /**
@@ -623,26 +662,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     async answerNow(messageId) {
       const run = [...runs].find((r) => (messageId ? r.messageId === messageId : r.primary));
-      if (!run || run.live.answerNowSent) return;
-      const live = run.live;
-      if (!live.completionId || !live.reasoningControl) {
-        // Fallback: stop, then continue the same reply without thinking (see the end of runFor).
-        if (!live.canContinue) return;
-        setRunLive(run, { ...live, answerNowSent: true });
-        run.answerNowAfter = true;
-        run.controller.abort();
-        return;
-      }
-      const id = live.completionId;
-      setRunLive(run, { ...live, answerNowSent: true });
-      const { target } = run;
-      const r = await endReasoning(target.cfg, target.apiKey, id, target.modelId);
-      if (!runs.has(run) || run.live.completionId !== id) return;
-      if (r === "unsupported") {
-        // Not available after all: fall back to stop-then-continue.
-        setRunLive(run, { ...run.live, reasoningControl: false, answerNowSent: false });
-        await get().answerNow(messageId);
-      } else if (r === "failed") setRunLive(run, { ...run.live, answerNowSent: false });
+      if (run) await pressAnswerNow(run);
     },
 
     async regenerate(messageId, opts) {
@@ -721,7 +741,7 @@ export const useChat = create<ChatState>((set, get) => {
       if (!m || m.id !== messageId || leafId !== messageId || m.role !== "assistant" || m.parts.some((p) => p.type === "tool_call")) return;
       const target = resolveTarget(conv);
       if (!target || !canContinue(target.cfg, target.modelId)) return;
-      await runFor(conv, messages.slice(0, -1), { continueFrom: m, noThink: opts?.noThink });
+      await runFor(conv, messages.slice(0, -1), { continueFrom: m, noThink: opts?.noThink, notices: opts?.notices });
     },
 
     async switchBranch(messageId, to) {
