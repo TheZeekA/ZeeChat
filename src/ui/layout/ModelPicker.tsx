@@ -11,6 +11,9 @@ import { shouldPreload, warmUp } from "../../engine/models/warmup";
 import { apiKeyFor } from "../models/hooks";
 import { cn } from "../../lib/cn";
 
+/** Opening the picker re-lists local providers listed longer ago than this. */
+const PICKER_REFRESH_MS = 30_000;
+
 /** The provider/model the next message will go to (active conversation, else default, else first). */
 export function useCurrentModel(): ModelOption | undefined {
   const activeId = useChat((s) => s.activeId);
@@ -106,7 +109,11 @@ export function ModelPicker() {
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={streaming}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          // Local servers may have changed (llama-swap restarted with renamed models): list them again.
+          if (!open) useProviders.getState().refreshLocal(PICKER_REFRESH_MS);
+          setOpen(!open);
+        }}
         className="flex max-w-[360px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-base font-medium text-primary hover:bg-hover disabled:opacity-60"
         title={`${current.providerName} · ${current.model.id}`}
       >
