@@ -174,6 +174,18 @@ test("listModels keeps generateContent models and strips the models/ prefix", as
   ]);
 });
 
+test("a reasoning budget becomes thinkingConfig.thinkingBudget (0 turns thinking off)", () => {
+  const req = (reasoningBudget?: number): ChatRequest => ({
+    model: "gemini-2.5-flash",
+    stream: true,
+    messages: [{ id: "u", conversationId: "c", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] }],
+    ...(reasoningBudget !== undefined ? { reasoningBudget } : {}),
+  });
+  expect(buildGeminiBody(req(1024)).generationConfig).toEqual({ thinkingConfig: { thinkingBudget: 1024 } });
+  expect(buildGeminiBody(req(0)).generationConfig).toEqual({ thinkingConfig: { thinkingBudget: 0 } });
+  expect(buildGeminiBody(req()).generationConfig).toBeUndefined();
+});
+
 test("maps samplers, stop, seed and JSON output into generationConfig", () => {
   const body = buildGeminiBody({
     model: "gemini-2.5-flash",

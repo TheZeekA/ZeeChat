@@ -123,6 +123,7 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
   if (req.presencePenalty !== undefined) gen.presencePenalty = req.presencePenalty;
   if (req.frequencyPenalty !== undefined) gen.frequencyPenalty = req.frequencyPenalty;
   if (req.seed !== undefined) gen.seed = req.seed;
+  if (req.reasoningBudget !== undefined) gen.thinkingConfig = { thinkingBudget: req.reasoningBudget };
   if (req.stop?.length) gen.stopSequences = req.stop;
   if (req.responseFormat) {
     gen.responseMimeType = "application/json";
