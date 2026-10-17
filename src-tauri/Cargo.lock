@@ -6215,7 +6215,7 @@ dependencies = [
 
 [[package]]
 name = "zeechat"
-version = "2.0.11"
+version = "2.0.12"
 dependencies = [
  "base64 0.22.1",
  "chrono",
