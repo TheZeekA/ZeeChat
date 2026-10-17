@@ -139,13 +139,22 @@ test("modelOptions flattens enabled providers only", () => {
 
 test("refreshModels keeps user params but takes server facts (context, think levels) from the fresh list", async () => {
   useProviders.setState({
-    providers: [{ ...p1, kind: "ollama", models: [{ id: "q", contextLength: 2048, reasoning: false, params: { topK: 5 }, label: "Mine" }] }],
+    providers: [{ ...p1, kind: "ollama", models: [{ id: "q", contextLength: 2048, reasoning: false, params: { topK: 5 } }] }],
   });
   const listModels = vi.fn().mockResolvedValue([{ id: "q", contextLength: 40960, reasoning: true, thinkLevels: ["low"] }]);
   vi.mocked(getAdapter).mockReturnValue({ kind: "ollama", listModels, chat: vi.fn() });
   expect(await useProviders.getState().refreshModels("p1")).toEqual([
-    { id: "q", contextLength: 40960, reasoning: true, thinkLevels: ["low"], params: { topK: 5 }, label: "Mine" },
+    { id: "q", contextLength: 40960, reasoning: true, thinkLevels: ["low"], params: { topK: 5 } },
   ]);
+});
+
+test("refreshModels takes display names from the server (a renamed llama-swap model shows its new name)", async () => {
+  useProviders.setState({
+    providers: [{ ...p1, models: [{ id: "a", label: "Old A", params: { topK: 5 } }, { id: "b", label: "Old B" }] }],
+  });
+  const listModels = vi.fn().mockResolvedValue([{ id: "a", label: "New A" }, { id: "b" }]);
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn() });
+  expect(await useProviders.getState().refreshModels("p1")).toEqual([{ id: "a", label: "New A", params: { topK: 5 } }, { id: "b" }]);
 });
 
 test("refreshModels detects the flavor of an unknown OpenAI-compatible server and re-lists with it", async () => {

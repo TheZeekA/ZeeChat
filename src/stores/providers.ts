@@ -110,8 +110,11 @@ interface ProvidersState {
 
 const flavorChecked = new Set<string>();
 
-/** Fields the user edits; everything else (context length, think levels, size…) comes from the server. */
-const USER_MODEL_KEYS = ["label", "vision", "tools", "params"] as const;
+/**
+ * Fields the user edits; everything else (display name, context length, think levels, size…) comes from the
+ * server. The display name is never edited in the app, so a model renamed on the server (llama-swap `name`) shows its new name.
+ */
+const USER_MODEL_KEYS = ["vision", "tools", "params"] as const;
 
 /** Server facts kept from the stored list when the fresh one lacks them (llama-swap only reports n_ctx and the chat template while loaded). */
 const STICKY_MODEL_KEYS = ["contextLength", "thinkLevels"] as const;
@@ -120,7 +123,7 @@ const STICKY_MODEL_KEYS = ["contextLength", "thinkLevels"] as const;
 const LEARNED_MODEL_KEYS = ["ignoresThinkOff"] as const;
 
 /**
- * Fresh listing merged with user overrides (vision/tools/label/params) kept from the stored list, and the
+ * Fresh listing merged with user overrides (vision/tools/params) kept from the stored list, and the
  * last known context length kept when the server doesn't report one this time.
  */
 export function mergeModelLists(stored: ModelInfo[], fresh: ModelInfo[]): ModelInfo[] {
