@@ -6,6 +6,7 @@ import {
   effectiveThink,
   mergeParams,
   normalizeThink,
+  reasoningBudgetSupported,
   rejectedEffortLevels,
   requestParams,
   resolveParams,
@@ -115,6 +116,22 @@ test("think levels and normalisation", () => {
   expect(normalizeThink("xhigh", "openai", { id: "qwen3.8", thinkLevels: ["low", "medium", "xhigh"] })).toBe("xhigh");
   expect(normalizeThink("high", "ollama", { id: "gpt-oss", thinkLevels: ["low", "high"] })).toBe("high");
   expect(normalizeThink("high", "openai", undefined)).toBe("high");
+});
+
+test("reasoning budget: Gemini natively, local servers that can end or continue a thinking model", () => {
+  expect(reasoningBudgetSupported("gemini", undefined, { id: "gemini-2.5-flash" }, "gemini-2.5-flash")).toBe(true);
+  expect(reasoningBudgetSupported("openai", "llamaswap", { id: "qwen3" }, "qwen3")).toBe(true);
+  expect(reasoningBudgetSupported("openai", "lmstudio", { id: "qwen3", reasoning: true }, "qwen3")).toBe(true);
+  expect(reasoningBudgetSupported("ollama", undefined, { id: "qwen3", reasoning: true }, "qwen3")).toBe(true);
+  // a model that can't think, a hosted OpenAI-compatible API (can't be ended or continued), Anthropic (thinking not wired up)
+  expect(reasoningBudgetSupported("ollama", undefined, { id: "llama3", reasoning: false }, "llama3")).toBe(false);
+  expect(reasoningBudgetSupported("openai", "generic", undefined, "o3-mini")).toBe(false);
+  expect(reasoningBudgetSupported("anthropic", undefined, { id: "claude" }, "claude")).toBe(false);
+});
+
+test("a per-model reasoning budget reaches the request", () => {
+  const p: ProviderConfig = { id: "p", kind: "openai", flavor: "llamaswap", name: "S", baseUrl: "http://x/v1", hasApiKey: false, enabled: true, models: [{ id: "q", params: { reasoningBudget: 2000 } }] };
+  expect(requestParams(p, "q", settings()).reasoningBudget).toBe(2000);
 });
 
 test("requestParams carries resolved params, pinned numCtx and reasoning", () => {

@@ -9,6 +9,7 @@ import {
   droppedNotice,
   estimateMessageTokens,
   estimateSystemTokens,
+  estimateTokens,
   estimateToolTokens,
   fitToContext,
   overflowPolicyFor,
@@ -94,6 +95,8 @@ export interface RunnerDeps {
    * the prefill and streamed text is appended to it. `messages` must not include it.
    */
   continueFrom?: Message;
+  /** Notices the reply starts with (kept from a stopped run that is continued: Answer-now fallback). */
+  notices?: string[];
   /** Ask the model not to think (Answer-now fallback); implied whenever a prefill is sent. */
   noThink?: boolean;
   tools: Tool[];
@@ -127,6 +130,11 @@ export interface RunnerDeps {
   onThinkOff?(ignored: boolean): void;
   /** The chat template rejected the requested effort and listed these instead (the turn is resent with thinking on). */
   onThinkLevels?(levels: string[]): void;
+  /**
+   * This request's thinking passed the model's reasoning budget: end it now ("Answer now"). At most once per
+   * request; never for Gemini, which enforces the budget itself.
+   */
+  onReasoningBudget?(budget: number): void;
   /** Tool-loop diagnostics (rounds, call decisions and timings, finalization); never tool results or keys. */
   onDiagnostic?(d: ToolLoopDiagnostic): void;
   /** Extra meta for the new assistant message (compare mode: its compare group). */
@@ -147,6 +155,9 @@ const schemaText = (tool: Tool) => JSON.stringify(tool.definition.parameters ?? 
 /** Notice on a reply whose model thought although the chat's Think setting is Off. */
 export const THINK_OFF_IGNORED =
   "Thinking is set to Off, but this model thought anyway: it doesn't follow the setting (ZeeChat asked it not to think).";
+
+export const reasoningBudgetNotice = (budget: number) =>
+  `Thinking was stopped at this model's reasoning budget (about ${budget.toLocaleString()} tokens).`;
 
 export function invalidToolCall(call: CompletedToolCall, tools: Tool[]): string | undefined {
   const tool = tools.find((t) => t.definition.name === call.name);
@@ -219,7 +230,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const supportsTools = modelInfo?.tools !== false;
   const supportsVision = modelInfo?.vision !== false;
   const tools = supportsTools ? deps.tools : [];
-  const notices: string[] = [];
+  const notices: string[] = [...(deps.notices ?? [])];
 
   // Full history (grows with tool rounds); each round sends a context-fitted view of it.
   const history: Message[] = stripUnsupported([...deps.messages], supportsVision, notices);
@@ -507,6 +518,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     // Text/reasoning parts for this round are appended after any earlier tool_call parts.
     let textPart: Extract<Part, { type: "text" }> | undefined = round === 1 ? prefillPart : undefined;
     let reasoningPart: Extract<Part, { type: "reasoning" }> | undefined;
+    // Gemini gets the budget as thinkingBudget; elsewhere thinking is ended once it passes it (estimated tokens).
+    const asked = deps.onReasoningBudget && deps.cfg.kind !== "gemini" && req.reasoning !== false ? req.reasoningBudget : undefined;
+    const budget = asked !== undefined && asked >= 0 ? asked : undefined;
+    let budgetHit = false;
     /**
      * The template rejected the requested effort before any output ("Supported types are xhigh, medium, and
      * low"): remember its levels and resend once with thinking on, which uses the template's default effort.
@@ -544,6 +559,15 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
             }
             reasoningPart.text += ev.delta;
             reasoningPart.durationMs = now() - (reasoningStart ?? now());
+            if (budget !== undefined && !budgetHit && estimateTokens(reasoningPart.text) >= budget) {
+              budgetHit = true;
+              const notice = reasoningBudgetNotice(budget);
+              if (!baseNotices.includes(notice)) {
+                baseNotices.push(notice);
+                setMeta({ notices: [...(assistant.meta?.notices ?? []), notice] });
+              }
+              deps.onReasoningBudget?.(budget);
+            }
             break;
           case "tool_call":
             // Never run during finalization, whatever the model sends (counted for diagnostics).
