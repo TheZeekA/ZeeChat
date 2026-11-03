@@ -147,6 +147,10 @@ interface Run {
 const runs = new Set<Run>();
 /** The compare send in progress: aborting it drops its queued runs. */
 let batch: AbortController | null = null;
+/** A send is between its guard check and its run registering (the awaits while the user message is
+ *  persisted). `streaming` only turns on once the run registers, so this flag closes that window
+ *  for the send guard — a double-click on Send must not start two replies. */
+let pendingSend = false;
 /** Last chat that ran on a llama.cpp server with slot persistence: its cache is saved when the user leaves it. */
 let slotRun: { cfg: ProviderConfig; apiKey?: string; convId: string; modelId?: string } | null = null;
 
@@ -636,56 +640,63 @@ export const useChat = create<ChatState>((set, get) => {
     async send(text, attachments, opts) {
       const trimmed = text.trim();
       if (!trimmed && attachments.length === 0) return false;
-      if (get().streaming) return false;
-
-      let conv = get().activeId ? useConversations.getState().find(get().activeId!) : undefined;
-      if (!conv) {
-        const target = resolveTarget(undefined);
-        if (!target) {
-          set({ error: "No provider or model is configured. Add one in Settings → Providers." });
-          return false;
-        }
-        try {
-          conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
-          // Knowledge bases picked for the new chat (and attachments indexed into it) are attached now.
-          await useKnowledge.getState().adoptDraft(conv.id);
-        } catch (e) {
-          set({ error: toAppError(e).message });
-          return false;
-        }
-        set({ activeId: conv.id, ...view([], undefined), draft: {} });
-      }
-
-      const parts: Part[] = [];
-      if (trimmed) parts.push({ type: "text", text: trimmed });
-      parts.push(...attachments);
-      const parentId = get().leafId;
-      const user: Message = { id: nanoid(), conversationId: conv.id, role: "user", parts, createdAt: Date.now(), ...(parentId ? { parentId } : {}) };
-      set((s) => ({ ...view([...s.nodes, user], user.id), error: undefined }));
-      // Read now: after the awaits below another chat may be showing.
-      const history = get().messages;
-      const isFirst = history.filter((m) => m.role === "user").length === 1;
+      if (get().streaming || pendingSend) return false;
+      // The run registers (and `streaming` turns on) only after the user message is persisted; the
+      // flag spans the awaits in between so a second send cannot slip through that window.
+      pendingSend = true;
       try {
-        await db.appendMessage(user);
-        await saveLeaf(conv.id, user.id);
-      } catch (e) {
-        // The optimistic user bubble never reached the database: remove it so the restored draft
-        // is not duplicated.
-        const error = toAppError(e).message;
-        set((s) => (get().activeId === conv.id ? { ...view(s.nodes.filter((n) => n.id !== user.id), parentId), error } : { error }));
-        return false;
-      }
-      if (get().activeId !== conv.id) return true;
+        let conv = get().activeId ? useConversations.getState().find(get().activeId!) : undefined;
+        if (!conv) {
+          const target = resolveTarget(undefined);
+          if (!target) {
+            set({ error: "No provider or model is configured. Add one in Settings → Providers." });
+            return false;
+          }
+          try {
+            conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
+            // Knowledge bases picked for the new chat (and attachments indexed into it) are attached now.
+            await useKnowledge.getState().adoptDraft(conv.id);
+          } catch (e) {
+            set({ error: toAppError(e).message });
+            return false;
+          }
+          set({ activeId: conv.id, ...view([], undefined), draft: {} });
+        }
 
-      const primary = resolveTarget(conv);
-      const others = primary
-        ? compareTargets(conv.params?.compare, { providerId: primary.cfg.id, modelId: primary.modelId }, useProviders.getState().providers)
-        : [];
-      if (primary && others.length) await runCompare(conv, history, primary, others, opts?.prefill);
-      else await runFor(conv, history, { prefill: opts?.prefill });
-      // Background tasks start only after every reply finished (a local server would otherwise interleave them).
-      if (isFirst) maybeTitle(conv, trimmed);
-      return true;
+        const parts: Part[] = [];
+        if (trimmed) parts.push({ type: "text", text: trimmed });
+        parts.push(...attachments);
+        const parentId = get().leafId;
+        const user: Message = { id: nanoid(), conversationId: conv.id, role: "user", parts, createdAt: Date.now(), ...(parentId ? { parentId } : {}) };
+        set((s) => ({ ...view([...s.nodes, user], user.id), error: undefined }));
+        // Read now: after the awaits below another chat may be showing.
+        const history = get().messages;
+        const isFirst = history.filter((m) => m.role === "user").length === 1;
+        try {
+          await db.appendMessage(user);
+          await saveLeaf(conv.id, user.id);
+        } catch (e) {
+          // The optimistic user bubble never reached the database: remove it so the restored draft
+          // is not duplicated.
+          const error = toAppError(e).message;
+          set((s) => (get().activeId === conv.id ? { ...view(s.nodes.filter((n) => n.id !== user.id), parentId), error } : { error }));
+          return false;
+        }
+        if (get().activeId !== conv.id) return true;
+
+        const primary = resolveTarget(conv);
+        const others = primary
+          ? compareTargets(conv.params?.compare, { providerId: primary.cfg.id, modelId: primary.modelId }, useProviders.getState().providers)
+          : [];
+        if (primary && others.length) await runCompare(conv, history, primary, others, opts?.prefill);
+        else await runFor(conv, history, { prefill: opts?.prefill });
+        // Background tasks start only after every reply finished (a local server would otherwise interleave them).
+        if (isFirst) maybeTitle(conv, trimmed);
+        return true;
+      } finally {
+        pendingSend = false;
+        set({ streaming: busy() });
+      }
     },
 
     stop() {
