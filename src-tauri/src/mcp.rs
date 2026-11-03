@@ -225,6 +225,19 @@ fn quote_win(s: &str) -> String {
     }
 }
 
+/// The first command/argument containing a double quote, if any. The shell path runs the server
+/// through `cmd /S /C`, and cmd.exe cannot carry a literal `"` through its own parsing: the quote
+/// closes the quoted region early, so a later `&` or `|` would act as a command separator (the
+/// BatBadBut parsing trap). No encoding preserves both the quotes and the metacharacters, so such
+/// arguments are refused with an explanation instead of running the wrong line.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quoted_element(cfg: &McpServerConfig) -> Option<String> {
+    std::iter::once(&cfg.command)
+        .chain(cfg.args.iter())
+        .find(|s| s.contains('"'))
+        .cloned()
+}
+
 fn not_found(command: &str) -> AppError {
     AppError::io(format!(
         "Command `{command}` was not found. Check that it is installed and on your PATH, or enter its full path."
@@ -267,6 +280,15 @@ fn spawn(cfg: &McpServerConfig) -> AppResult<tokio::process::Child> {
             // `npx`, `uvx` etc. are .cmd shims on Windows: retry through the shell if the name resolves.
             #[cfg(windows)]
             if command_exists(cfg) {
+                // cmd.exe re-parses the line we hand it, and a `"` in it would expose any `&`/`|`
+                // that follows (see `quoted_element`): refuse rather than run something else.
+                if let Some(bad) = quoted_element(cfg) {
+                    return Err(AppError::io(format!(
+                        "The command or argument \"{bad}\" contains a double quote, which cannot be passed safely through cmd.exe \
+                         (the shell is needed to run `{}`). Put the value in the server's environment variables, or wrap it in a script.",
+                        cfg.command
+                    )));
+                }
                 return build_command(cfg, true)
                     .spawn()
                     .map_err(|e| AppError::io(format!("Could not start `{}`: {e}", cfg.command)));
@@ -680,6 +702,34 @@ mod tests {
         assert_eq!(quote_win("a&b"), "\"a&b\"");
         assert_eq!(quote_win("a|b"), "\"a|b\"");
         assert_eq!(quote_win("plain"), "plain");
+    }
+
+    #[test]
+    fn embedded_quotes_are_detected_in_command_and_args() {
+        assert_eq!(quoted_element(&echo_config("q0")), None);
+        let mut args = echo_config("q0");
+        args.args.push("a\"b&calc".into());
+        assert_eq!(quoted_element(&args).as_deref(), Some("a\"b&calc"));
+        let mut cmd = echo_config("q0b");
+        cmd.command = "we\"ird".into();
+        assert_eq!(quoted_element(&cmd).as_deref(), Some("we\"ird"));
+    }
+
+    /// The npx-style shell path must refuse quotes instead of letting cmd.exe parse a later `&` as
+    /// a command separator. `fake-mcp` has no `.exe`, so the direct spawn fails and `command_exists`
+    /// resolves it to the `.cmd` file (which stands in for an npx-style shim).
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn shell_path_refuses_embedded_quotes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("fake-mcp.cmd"), "@echo off\r\n").unwrap();
+        let mut cfg = echo_config("q1");
+        cfg.command = "fake-mcp".into();
+        cfg.cwd = Some(dir.path().to_string_lossy().to_string());
+        cfg.args = vec!["a\"b&calc".into()];
+        let err = McpState::default().start(cfg).await.unwrap_err();
+        assert!(matches!(err, AppError::Io { .. }), "{err:?}");
+        assert!(err.to_string().contains("double quote"), "{err}");
     }
 
     #[test]

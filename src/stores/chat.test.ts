@@ -217,6 +217,28 @@ test("stop aborts the in-flight turn", async () => {
   expect(useChat.getState().streaming).toBe(false);
 });
 
+test("a second send while the first user message is still being saved is refused", async () => {
+  useConversations.setState({ items: [conv("c1")], loaded: true });
+  useChat.setState({ activeId: "c1", messages: [], nodes: [], leafId: undefined, streaming: false, error: undefined });
+  let saved!: () => void;
+  vi.mocked(db.appendMessage).mockImplementationOnce(() => new Promise<void>((r) => (saved = r)));
+  scriptedRunTurn("ok");
+  const first = useChat.getState().send("hi", []);
+  // `streaming` is still false here (the run has not registered), so this is the window the guard must close.
+  const second = await useChat.getState().send("again", []);
+  expect(second).toBe(false);
+  expect(runTurn).not.toHaveBeenCalled();
+  saved();
+  await first;
+  expect(runTurn).toHaveBeenCalledTimes(1);
+  const sentTexts = vi.mocked(db.appendMessage).mock.calls
+    .map((c) => c[0])
+    .filter((m) => m.role === "user")
+    .map((m) => (m.parts[0] as { text: string }).text);
+  expect(sentTexts).toEqual(["hi"]);
+  expect(useChat.getState().streaming).toBe(false);
+});
+
 test("open loads messages for a conversation", async () => {
   useConversations.setState({ items: [conv("c1")], loaded: true });
   vi.mocked(db.listMessages).mockResolvedValue([
