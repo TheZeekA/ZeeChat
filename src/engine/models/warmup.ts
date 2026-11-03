@@ -5,12 +5,13 @@
 import { requestParams } from "../params";
 import type { Conversation, ProviderConfig, Settings } from "../types";
 import { invalidateRunning, modelPath, runningModels } from "../llamaswap";
+import { isOllamaCloud } from "../providers";
 import { serverRoot } from "../providers/common";
 import { headersFor, send } from "./common";
 import { ollamaManager } from "./ollama";
 
-export const shouldPreload = (cfg: Pick<ProviderConfig, "kind" | "flavor">, settings: Pick<Settings, "preloadOnSelect">) =>
-  (cfg.kind === "ollama" || (cfg.kind === "openai" && cfg.flavor === "llamaswap")) && settings.preloadOnSelect !== false;
+export const shouldPreload = (cfg: Pick<ProviderConfig, "kind" | "flavor"> & { baseUrl?: string }, settings: Pick<Settings, "preloadOnSelect">) =>
+  ((cfg.kind === "ollama" && !isOllamaCloud(cfg)) || (cfg.kind === "openai" && cfg.flavor === "llamaswap")) && settings.preloadOnSelect !== false;
 
 /**
  * Loads `modelId` with the same num_ctx and keep_alive the chat will send (a different num_ctx would

@@ -32,6 +32,7 @@ describe("isManagedProvider", () => {
     expect(isManagedProvider({ kind: "openai", flavor: "lmstudio" })).toBe(true);
     expect(isManagedProvider({ kind: "openai", flavor: "generic" })).toBe(false);
     expect(isManagedProvider({ kind: "anthropic" })).toBe(false);
+    expect(isManagedProvider({ kind: "ollama", baseUrl: "https://ollama.com" })).toBe(false);
   });
 });
 

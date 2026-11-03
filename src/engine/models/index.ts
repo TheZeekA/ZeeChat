@@ -1,5 +1,6 @@
 // Picks the model manager for a local provider, feature-detecting what its server supports.
 
+import { isOllamaCloud } from "../providers";
 import { serverRoot } from "../providers/openai";
 import type { ProviderConfig } from "../types";
 import { headersFor, tryGetJson, type Endpoint } from "./common";
@@ -13,8 +14,8 @@ export * from "./types";
 export { ollamaManager, DEFAULT_KEEP_ALIVE } from "./ollama";
 
 /** Providers the Models tab manages: Ollama, llama.cpp, llama-swap and LM Studio. */
-export const isManagedProvider = (p: Pick<ProviderConfig, "kind" | "flavor">) =>
-  p.kind === "ollama" || (p.kind === "openai" && (p.flavor === "llamacpp" || p.flavor === "llamaswap" || p.flavor === "lmstudio"));
+export const isManagedProvider = (p: Pick<ProviderConfig, "kind" | "flavor"> & { baseUrl?: string }) =>
+  (p.kind === "ollama" && !isOllamaCloud(p)) || (p.kind === "openai" && (p.flavor === "llamacpp" || p.flavor === "llamaswap" || p.flavor === "lmstudio"));
 
 export const BACKEND_LABEL: Record<ModelManager["backend"], string> = {
   ollama: "Ollama",
@@ -31,7 +32,7 @@ export const BACKEND_LABEL: Record<ModelManager["backend"], string> = {
  * read-only v0 listing when /api/v1/models isn't there.
  */
 export async function createManager(cfg: ProviderConfig, apiKey?: string): Promise<ModelManager | undefined> {
-  if (cfg.kind === "ollama") return ollamaManager(cfg, apiKey);
+  if (cfg.kind === "ollama") return isOllamaCloud(cfg) ? undefined : ollamaManager(cfg, apiKey);
   if (cfg.kind !== "openai") return undefined;
   const ep: Endpoint = { root: serverRoot(cfg.baseUrl), headers: headersFor(cfg, apiKey) };
   if (cfg.flavor === "llamacpp") {

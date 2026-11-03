@@ -58,6 +58,7 @@ export interface ProviderPreset {
 
 export const PRESETS: ProviderPreset[] = [
   { id: "ollama", name: "Ollama", kind: "ollama", baseUrl: "http://localhost:11434", needsKey: false },
+  { id: "ollamacloud", name: "Ollama Cloud", kind: "ollama", baseUrl: "https://ollama.com", needsKey: true, keyUrl: "https://ollama.com/settings/keys" },
   { id: "llamacpp", name: "llama.cpp server", kind: "openai", baseUrl: "http://localhost:8080/v1", needsKey: false, flavor: "llamacpp" },
   { id: "llamaswap", name: "llama-swap", kind: "openai", baseUrl: "http://localhost:8080/v1", needsKey: false, flavor: "llamaswap" },
   { id: "lmstudio", name: "LM Studio", kind: "openai", baseUrl: "http://localhost:1234/v1", needsKey: false, flavor: "lmstudio" },
@@ -107,6 +108,17 @@ export const needsFlavorDetection = (p: Pick<ProviderConfig, "kind" | "flavor" |
 export const shouldDetectFlavor = (p: Pick<ProviderConfig, "kind" | "flavor" | "baseUrl">) =>
   p.kind === "openai" && (p.flavor === undefined || isLocalUrl(p.baseUrl));
 
+/** Ollama's hosted API (ollama.com): the Ollama API, but no local models to pull, load or fit in VRAM. */
+export function isOllamaCloud(cfg: Pick<ProviderConfig, "kind"> & { baseUrl?: string }): boolean {
+  if (cfg.kind !== "ollama" || !cfg.baseUrl) return false;
+  try {
+    const host = new URL(cfg.baseUrl.trim()).hostname.toLowerCase();
+    return host === "ollama.com" || host.endsWith(".ollama.com");
+  } catch {
+    return false;
+  }
+}
+
 /** A server on this machine or the LAN: Ollama, llama.cpp / llama-swap / LM Studio, or any provider on a local URL. */
 export const isLocalProvider = (cfg: Pick<ProviderConfig, "kind" | "flavor" | "baseUrl">) =>
-  cfg.kind === "ollama" || (cfg.kind === "openai" && (isLlamaServer(cfg.flavor) || cfg.flavor === "lmstudio")) || isLocalUrl(cfg.baseUrl);
+  (cfg.kind === "ollama" && !isOllamaCloud(cfg)) || (cfg.kind === "openai" && (isLlamaServer(cfg.flavor) || cfg.flavor === "lmstudio")) || isLocalUrl(cfg.baseUrl);
