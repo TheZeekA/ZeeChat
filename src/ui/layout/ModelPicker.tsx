@@ -82,8 +82,13 @@ export function ModelPicker() {
   const choose = async (providerId: string, modelId: string) => {
     setOpen(false);
     const changed = current?.providerId !== providerId || current?.model.id !== modelId;
-    if (activeId) await useConversations.getState().setModel(activeId, providerId, modelId);
-    else await useSettings.getState().update({ defaultProviderId: providerId, defaultModelId: modelId });
+    try {
+      if (activeId) await useConversations.getState().setModel(activeId, providerId, modelId);
+      else await useSettings.getState().update({ defaultProviderId: providerId, defaultModelId: modelId });
+    } catch (e) {
+      useUi.getState().setNotice(`Couldn't switch models: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
     if (changed) preload(providerId, modelId, activeId);
   };
 

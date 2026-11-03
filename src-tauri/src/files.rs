@@ -4,6 +4,21 @@ use crate::error::{AppError, AppResult};
 use serde::Serialize;
 
 pub const MAX_TEXT_CHARS: usize = 200_000;
+/// Hard cap for one attachment / indexed file. Larger files are rejected before being read into memory.
+pub const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
+/// A DOCX's XML can expand far beyond its compressed size; never read more than this.
+const MAX_DOCX_XML_BYTES: u64 = 64 * 1024 * 1024;
+
+pub fn ensure_attachment_size(size: u64) -> AppResult<()> {
+    if size > MAX_ATTACHMENT_BYTES {
+        return Err(AppError::io(format!(
+            "This file is too large ({} MB). The limit is {} MB.",
+            (size as f64 / (1024.0 * 1024.0)).round() as u64,
+            MAX_ATTACHMENT_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -14,6 +29,7 @@ pub enum Extracted {
 
 /// Extracts an attachment from a path on disk.
 pub fn extract(path: &str) -> AppResult<Extracted> {
+    ensure_attachment_size(std::fs::metadata(path)?.len())?;
     let bytes = std::fs::read(path)?;
     let name = std::path::Path::new(path)
         .file_name()
@@ -30,6 +46,7 @@ pub fn extract_from_bytes(name: &str, bytes: &[u8], mime_hint: Option<&str>) -> 
 
 /// Like `extract_from_bytes` with a custom text limit (knowledge bases index far more than a chat inlines).
 pub fn extract_from_bytes_limited(name: &str, bytes: &[u8], mime_hint: Option<&str>, limit: usize) -> AppResult<Extracted> {
+    ensure_attachment_size(bytes.len() as u64)?;
     use base64::Engine;
     let truncate = |text: String| truncate_to(text, limit);
     let size = bytes.len() as u64;
@@ -127,8 +144,13 @@ fn docx_text(bytes: &[u8]) -> AppResult<Option<String>> {
     };
     let mut xml = String::new();
     match archive.by_name("word/document.xml") {
-        Ok(mut f) => {
-            f.read_to_string(&mut xml).map_err(|e| AppError::parse(e.to_string()))?;
+        Ok(f) => {
+            f.take(MAX_DOCX_XML_BYTES + 1)
+                .read_to_string(&mut xml)
+                .map_err(|e| AppError::parse(e.to_string()))?;
+            if xml.len() as u64 > MAX_DOCX_XML_BYTES {
+                return Err(AppError::parse("This Word document is too large to read."));
+            }
         }
         Err(_) => return Ok(None),
     }
@@ -174,19 +196,26 @@ fn mime_for_name(name: &str) -> String {
     }
 }
 
-#[tauri::command(async)]
-pub fn extract_file(path: String) -> AppResult<Extracted> {
-    extract(&path)
+#[tauri::command]
+pub async fn extract_file(path: String) -> AppResult<Extracted> {
+    // PDF/DOCX parsing is CPU-bound: keep it off the async runtime (and the UI).
+    tauri::async_runtime::spawn_blocking(move || extract(&path))
+        .await
+        .map_err(|e| AppError::io(e.to_string()))?
 }
 
-#[tauri::command(async)]
-pub fn extract_bytes(name: String, mime: String, data: String) -> AppResult<Extracted> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.as_bytes())
-        .map_err(|e| AppError::parse(format!("bad base64: {e}")))?;
-    let hint = if mime.is_empty() { None } else { Some(mime.as_str()) };
-    extract_from_bytes(&name, &bytes, hint)
+#[tauri::command]
+pub async fn extract_bytes(name: String, mime: String, data: String) -> AppResult<Extracted> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.as_bytes())
+            .map_err(|e| AppError::parse(format!("bad base64: {e}")))?;
+        let hint = if mime.is_empty() { None } else { Some(mime.as_str()) };
+        extract_from_bytes(&name, &bytes, hint)
+    })
+    .await
+    .map_err(|e| AppError::io(e.to_string()))?
 }
 
 #[cfg(test)]
@@ -265,6 +294,13 @@ mod tests {
     #[test]
     fn binary_blob_is_rejected() {
         assert!(matches!(extract(&fx("blob.bin")), Err(AppError::Io { .. })));
+    }
+
+    #[test]
+    fn oversized_attachments_are_rejected() {
+        assert!(ensure_attachment_size(MAX_ATTACHMENT_BYTES).is_ok());
+        let err = ensure_attachment_size(MAX_ATTACHMENT_BYTES + 1).unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
     }
 
     #[test]

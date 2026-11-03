@@ -327,6 +327,11 @@ impl Db {
             crate::kb::drop_chat_ephemeral(c, Some(id))?;
             c.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
             Ok(())
+        })?;
+        // secure_delete zeroes the pages; truncating the WAL also removes old copies of them.
+        self.with(|c| {
+            c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
         })
     }
 
@@ -510,6 +515,11 @@ impl Db {
                 )?;
                 c.execute("INSERT INTO conversations_fts (conversation_id, title) VALUES (?1, ?2)", params![conversation.id, conversation.title])?;
                 for m in messages.iter_mut() {
+                    if !m.parts.is_array() {
+                        return Err(AppError::Db {
+                            message: format!("Message {} in the import has invalid content.", m.id),
+                        });
+                    }
                     m.id = ids[&m.id].clone();
                     m.parent_id = m.parent_id.as_ref().and_then(|p| ids.get(p).cloned());
                     m.conversation_id = conversation.id.clone();
@@ -692,7 +702,10 @@ fn row_to_message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         id: r.get(0)?,
         conversation_id: r.get(1)?,
         role: r.get(2)?,
-        parts: serde_json::from_str(&parts).unwrap_or(Value::Array(vec![])),
+        parts: serde_json::from_str::<Value>(&parts)
+            .ok()
+            .filter(Value::is_array)
+            .unwrap_or_else(|| Value::Array(vec![])),
         created_at: r.get(4)?,
         parent_id: r.get(5)?,
         meta: meta.and_then(|m| serde_json::from_str(&m).ok()),
@@ -806,9 +819,13 @@ pub fn delete_all_conversations(db: State<'_, Db>) -> AppResult<()> {
     db.delete_all_conversations()
 }
 /// Imports a JSON chat export chosen in the open dialog; returns how many chats were added.
-#[tauri::command(async)]
-pub fn import_conversations(db: State<'_, Db>, path: String) -> AppResult<usize> {
-    db.import_bundle(&std::fs::read_to_string(&path)?)
+#[tauri::command]
+pub async fn import_conversations(db: State<'_, Db>, path: String) -> AppResult<usize> {
+    // Read off the async runtime; parsing and the transactional insert stay on this task.
+    let json = tauri::async_runtime::spawn_blocking(move || std::fs::read_to_string(&path))
+        .await
+        .map_err(|e| AppError::io(e.to_string()))??;
+    db.import_bundle(&json)
 }
 #[tauri::command]
 pub fn search_conversations(db: State<'_, Db>, q: String) -> AppResult<Vec<SearchHit>> {
@@ -906,6 +923,14 @@ mod tests {
         }
         let ids: Vec<String> = db.list_conversations(false).unwrap().into_iter().map(|c| c.id).collect();
         assert_eq!(ids, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn import_rejects_messages_whose_parts_are_not_an_array() {
+        let db = Db::open_in_memory().unwrap();
+        let json = r#"{"app":"ZeeChat","version":1,"conversations":[{"conversation":{"id":"c","title":"t","createdAt":1,"updatedAt":1,"providerId":"p","modelId":"m","pinned":false,"archived":false},"messages":[{"id":"m1","conversationId":"c","role":"user","parts":"oops","createdAt":1}]}]}"#;
+        assert!(db.import_bundle(json).is_err());
+        assert!(db.list_conversations(true).unwrap().is_empty());
     }
 
     #[test]

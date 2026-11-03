@@ -15,11 +15,32 @@ pub mod secrets;
 use error::AppResult;
 use tauri::Manager;
 
+/// The only pages the main webview may navigate to: the bundled app, or the Vite dev server.
+fn is_app_url(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri"
+        || url.host_str() == Some("tauri.localhost")
+        || (cfg!(debug_assertions)
+            && matches!(url.host_str(), Some("localhost") | Some("127.0.0.1"))
+            && url.port() == Some(1420))
+        || url.as_str() == "about:blank"
+}
+
+/// Cancel top-level navigation to anything that is not the app itself (model output is untrusted).
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|_webview, url| is_app_url(url))
+        .build()
+}
+
 /// Writes UTF-8 text to `path` (used for chat exports chosen through the save dialog).
-#[tauri::command(async)]
-fn write_text_file(path: String, contents: String) -> AppResult<()> {
-    std::fs::write(&path, contents)?;
-    Ok(())
+#[tauri::command]
+async fn write_text_file(path: String, contents: String) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || -> AppResult<()> {
+        std::fs::write(&path, contents)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| error::AppError::io(e.to_string()))?
 }
 
 /// The app's data folder (database, logs, app icon). Debug builds honour `ZEECHAT_DATA_DIR` so smoke
@@ -67,11 +88,16 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(navigation_guard())
         // Voice input: WebView2 would otherwise show its own permission prompt for getUserMedia. The
         // webview only ever hosts our own UI, so the microphone is granted (Windows' privacy setting
         // "Let desktop apps access your microphone" still applies); everything else keeps the default.
-        .on_permission_request(|_, kind| match kind {
-            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+        .on_permission_request(|webview, kind| match kind {
+            tauri::webview::PermissionKind::Microphone
+                if webview.url().map(|url| is_app_url(&url)).unwrap_or(false) =>
+            {
+                tauri::webview::PermissionResponse::Allow
+            }
             _ => tauri::webview::PermissionResponse::Default,
         })
         .setup(|app| {

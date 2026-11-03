@@ -217,7 +217,8 @@ fn build_command(cfg: &McpServerConfig, via_shell: bool) -> tokio::process::Comm
 }
 
 fn quote_win(s: &str) -> String {
-    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c == '"') {
+    // cmd.exe treats these as syntax unless they are inside quotes.
+    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '(' | ')')) {
         format!("\"{}\"", s.replace('"', "\\\""))
     } else {
         s.to_string()
@@ -672,6 +673,13 @@ mod tests {
         assert_eq!(defs[0].parameters["type"], "object");
         assert_eq!(defs[1].description, "");
         assert_eq!(defs[1].parameters, json!({ "type": "object", "properties": {} }));
+    }
+
+    #[test]
+    fn quotes_cmd_metacharacters() {
+        assert_eq!(quote_win("a&b"), "\"a&b\"");
+        assert_eq!(quote_win("a|b"), "\"a|b\"");
+        assert_eq!(quote_win("plain"), "plain");
     }
 
     #[test]

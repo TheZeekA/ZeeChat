@@ -38,28 +38,34 @@ pub fn readable_from_html(html: &str, url: &str) -> ReadablePage {
         "blockquote", "pre", "table", "hr", "dt", "dd", "figcaption",
     ];
 
-    fn walk(node: ego_tree::NodeRef<Node>, out: &mut String) {
-        match node.value() {
-            Node::Text(t) => out.push_str(t),
-            Node::Element(el) => {
-                let name = el.name();
-                if SKIP.contains(&name) {
-                    return;
-                }
-                let block = BLOCK.contains(&name);
-                if block {
-                    out.push('\n');
-                }
-                for child in node.children() {
-                    walk(child, out);
-                }
-                if block {
-                    out.push('\n');
-                }
+    // Iterative pre-order walk: a deeply nested page must not overflow the stack.
+    fn walk(root: ego_tree::NodeRef<Node>, out: &mut String) {
+        let mut stack: Vec<(ego_tree::NodeRef<Node>, bool)> = vec![(root, false)];
+        while let Some((node, exiting)) = stack.pop() {
+            if exiting {
+                out.push('\n');
+                continue;
             }
-            _ => {
-                for child in node.children() {
-                    walk(child, out);
+            match node.value() {
+                Node::Text(t) => out.push_str(t),
+                Node::Element(el) => {
+                    let name = el.name();
+                    if SKIP.contains(&name) {
+                        continue;
+                    }
+                    let block = BLOCK.contains(&name);
+                    if block {
+                        out.push('\n');
+                        stack.push((node, true));
+                    }
+                    for child in node.children().collect::<Vec<_>>().into_iter().rev() {
+                        stack.push((child, false));
+                    }
+                }
+                _ => {
+                    for child in node.children().collect::<Vec<_>>().into_iter().rev() {
+                        stack.push((child, false));
+                    }
                 }
             }
         }
@@ -101,6 +107,11 @@ fn is_private_ip(ip: std::net::IpAddr) -> bool {
                 || o[0] == 0
                 || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10 (Tailscale)
                 || (o[0] == 198 && (o[1] & 0xfe) == 18) // benchmarking 198.18.0.0/15
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF 192.0.0.0/24
+                || (o[0] == 192 && o[1] == 0 && o[2] == 2) // TEST-NET-1
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100) // TEST-NET-2
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113) // TEST-NET-3
+                || o[0] >= 240 // reserved 240.0.0.0/4
         }
         std::net::IpAddr::V6(v6) => {
             v6.is_loopback()
@@ -204,6 +215,11 @@ pub async fn fetch_page(url: &str) -> AppResult<ReadablePage> {
         .await?
         .error_for_status()
         .map_err(|e| crate::error::AppError::network(format!("Fetch failed: {e}")))?;
+    if resp.status().is_redirection() {
+        return Err(crate::error::AppError::network(
+            "Fetch failed: the page redirected too many times or to a blocked address.",
+        ));
+    }
     let final_url = resp.url().to_string();
     let content_type = resp
         .headers()
@@ -268,6 +284,13 @@ mod tests {
     }
 
     #[test]
+    fn deeply_nested_html_is_walked_without_recursion() {
+        let html = format!("{}{}{}", "<div>".repeat(5_000), "deep text", "</div>".repeat(5_000));
+        let page = readable_from_html(&html, "u");
+        assert!(page.text.contains("deep text"), "got: {:?}", &page.text[..page.text.len().min(80)]);
+    }
+
+    #[test]
     fn private_and_loopback_hosts_are_blocked() {
         for u in ["http://localhost/x", "http://127.0.0.1:11434/api/tags", "http://[::1]/", "http://10.0.0.5/", "http://192.168.1.1/admin", "http://172.16.0.9/", "http://169.254.169.254/latest", "http://0.0.0.0/", "file:///etc/passwd", "ftp://example.com/"] {
             assert!(!is_allowed_url(u), "{u} should be blocked");
@@ -288,6 +311,13 @@ mod tests {
     #[test]
     fn trailing_dot_hostnames_are_blocked() {
         for u in ["http://localhost./", "http://printer.local./", "http://router.home.arpa./"] {
+            assert!(!is_allowed_url(u), "{u} should be blocked");
+        }
+    }
+
+    #[test]
+    fn reserved_and_documentation_ranges_are_blocked() {
+        for u in ["http://192.0.0.1/", "http://192.0.2.1/", "http://198.51.100.1/", "http://203.0.113.1/", "http://240.0.0.1/"] {
             assert!(!is_allowed_url(u), "{u} should be blocked");
         }
     }

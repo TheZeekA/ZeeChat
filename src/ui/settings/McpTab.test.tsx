@@ -5,6 +5,11 @@ vi.mock("../../engine/ipc", async (orig) => ({
   ...(await orig<typeof import("../../engine/ipc")>()),
   db: { setSettings: vi.fn().mockResolvedValue(undefined) },
   mcp: { start: vi.fn(), stop: vi.fn().mockResolvedValue(undefined), callTool: vi.fn(), listTools: vi.fn() },
+  secrets: {
+    get: vi.fn().mockResolvedValue(JSON.stringify({ TOKEN: "stored-secret" })),
+    set: vi.fn().mockResolvedValue(undefined),
+    delete: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 
 import { McpTab } from "./McpTab";
@@ -44,6 +49,21 @@ test("a failed start shows the error and the server can be removed", async () =>
   expect(await screen.findByText(/spawn failed/)).toBeInTheDocument();
   fireEvent.click(within(row).getByRole("button", { name: /remove/i }));
   await waitFor(() => expect(useSettings.getState().settings.mcpServers).toHaveLength(0));
+});
+
+test("stored environment values are not shown when editing", () => {
+  useSettings.setState({
+    settings: {
+      ...structuredClone(DEFAULT_SETTINGS),
+      mcpServers: [{ id: "x1", name: "GH", command: "npx", args: [], env: {}, envKeys: ["TOKEN"], enabled: false }],
+    },
+    loaded: true,
+  });
+  render(<McpTab />);
+  fireEvent.click(screen.getByRole("button", { name: /edit gh/i }));
+  const textarea = screen.getByLabelText(/environment variables/i) as HTMLTextAreaElement;
+  expect(textarea.value).toContain("TOKEN");
+  expect(textarea.value).not.toContain("stored-secret");
 });
 
 test("disabling a server stops it and persists the flag", async () => {

@@ -60,6 +60,7 @@ export function ChatSettingsDialog() {
   const [mode, setMode] = useState<FormatMode>("text");
   const [schemaText, setSchemaText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
 
   // (Re)load the form whenever the dialog opens.
   useEffect(() => {
@@ -69,6 +70,7 @@ export function ChatSettingsDialog() {
     setParams(rest);
     setMode(responseFormat?.type ?? "text");
     setSchemaText(responseFormat?.type === "json_schema" ? JSON.stringify(responseFormat.schema, null, 2) : "");
+    setError(undefined);
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- only on open, not while editing
 
   const model = current?.model;
@@ -91,6 +93,7 @@ export function ChatSettingsDialog() {
     const storedSummary = conv ? useConversations.getState().find(conv.id)?.params?.contextSummary : undefined;
     const next = cleanParams<ConversationParams>({ ...edited, responseFormat, contextSummary: storedSummary });
     setSaving(true);
+    setError(undefined);
     try {
       if (conv) {
         const store = useConversations.getState();
@@ -100,6 +103,8 @@ export function ChatSettingsDialog() {
         useChat.getState().setDraft({ systemPrompt: systemPrompt.trim() || undefined, params: next });
       }
       close();
+    } catch (e) {
+      setError(`Couldn't save these settings: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSaving(false);
     }
@@ -216,6 +221,11 @@ export function ChatSettingsDialog() {
           <p className="text-xs text-tertiary">Add a provider to change generation settings.</p>
         )}
       </div>
+      {error && (
+        <p role="alert" className="px-5 pb-2 text-xs text-danger">
+          {error}
+        </p>
+      )}
       <div className="flex items-center justify-between gap-2 border-t border-line px-5 py-3">
         <Button variant="ghost" size="sm" onClick={resetAll}>
           Reset all

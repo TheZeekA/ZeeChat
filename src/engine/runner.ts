@@ -20,7 +20,7 @@ import {
   type TokenCounter,
 } from "./context";
 import { appendTokens, countTokens, finalizeTokens, supportsLogprobs } from "./logprobs";
-import { contextLimitFor, rejectedEffortLevels, requestParams, toolRoundTemperature } from "./params";
+import { contextLimitFor, reasoningBudgetSupported, rejectedEffortLevels, requestParams, toolRoundTemperature } from "./params";
 import { findPreset } from "./presets";
 import { isLlamaServerProvider } from "./flavor";
 import { isLocalProvider } from "./providers";
@@ -343,7 +343,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const toolTemperature = tools.length ? toolRoundTemperature(isLocalProvider(deps.cfg), deps.settings, deps.conv, params.temperature) : undefined;
   /** Rounds of this turn that had malformed tool calls (capped at MAX_TOOL_REPAIRS retries). */
   let repairRounds = 0;
-  const foldSystem = deps.settings.generation.usePresets && !!findPreset(deps.conv.modelId)?.foldSystemPrompt;
+  // Folding is a structural requirement of some model cards (DeepSeek R1), not a sampler preset.
+  const foldSystem = !!findPreset(deps.conv.modelId)?.foldSystemPrompt;
   const limit = contextLimitFor(deps.cfg, deps.conv.modelId, deps.settings, deps.conv);
   const policy = overflowPolicyFor(deps.conv, deps.settings);
   let summary = deps.conv.params?.contextSummary;
@@ -519,7 +520,13 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     let textPart: Extract<Part, { type: "text" }> | undefined = round === 1 ? prefillPart : undefined;
     let reasoningPart: Extract<Part, { type: "reasoning" }> | undefined;
     // Gemini gets the budget as thinkingBudget; elsewhere thinking is ended once it passes it (estimated tokens).
-    const asked = deps.onReasoningBudget && deps.cfg.kind !== "gemini" && req.reasoning !== false ? req.reasoningBudget : undefined;
+    const asked =
+      deps.onReasoningBudget &&
+      deps.cfg.kind !== "gemini" &&
+      req.reasoning !== false &&
+      reasoningBudgetSupported(deps.cfg.kind, deps.cfg.flavor, modelInfo, deps.conv.modelId)
+        ? req.reasoningBudget
+        : undefined;
     const budget = asked !== undefined && asked >= 0 ? asked : undefined;
     let budgetHit = false;
     /**

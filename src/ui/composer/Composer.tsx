@@ -150,9 +150,21 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
     if (prefill) {
       setReplyStart("");
       setReplyStartOn(false);
-      await useChat.getState().send(t, a, { prefill });
-    } else {
-      await useChat.getState().send(t, a);
+    }
+    let sent = false;
+    try {
+      sent = prefill ? await useChat.getState().send(t, a, { prefill }) : await useChat.getState().send(t, a);
+    } catch (e) {
+      setErrors([e instanceof Error ? e.message : String(e)]);
+    }
+    // Nothing was sent (no provider, DB failure, …): put the draft back rather than losing it.
+    if (!sent) {
+      setText((cur) => cur || t);
+      setAttachments((cur) => (cur.length ? cur : a));
+      if (prefill) {
+        setReplyStart(prefill);
+        setReplyStartOn(true);
+      }
     }
     textarea.current?.focus();
   };

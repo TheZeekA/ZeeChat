@@ -82,6 +82,20 @@ export async function embedTexts(
   return vectors;
 }
 
+/** Runs `fn` over `items` with at most `limit` in flight (keeps local servers responsive). */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 /** Ollama `/api/show` capability lookups, cached for the session (provider::model → embedding?). */
 const ollamaCaps = new Map<string, boolean>();
 
@@ -98,34 +112,28 @@ export async function listEmbeddingModels(cfg: ProviderConfig, apiKey?: string):
       timeoutMs: 15_000,
     });
     const names = (tags.models ?? []).map((m) => m.name).filter((n) => typeof n === "string");
-    const out: string[] = [];
-    await Promise.all(
-      names.map(async (name) => {
-        if (isEmbeddingModelId(name)) {
-          out.push(name);
-          return;
+    const found = await mapLimit(names, 4, async (name): Promise<string | undefined> => {
+      if (isEmbeddingModelId(name)) return name;
+      const key = `${cfg.id}::${name}`;
+      let embedding = ollamaCaps.get(key);
+      if (embedding === undefined) {
+        try {
+          const show = await fetchJson<{ capabilities?: string[] }>({
+            url: joinUrl(cfg.baseUrl, "/api/show"),
+            method: "POST",
+            headers: headersFor(cfg, apiKey),
+            body: JSON.stringify({ model: name }),
+            timeoutMs: 5_000,
+          });
+          embedding = !!show.capabilities?.includes("embedding");
+          ollamaCaps.set(key, embedding);
+        } catch {
+          embedding = false;
         }
-        const key = `${cfg.id}::${name}`;
-        let embedding = ollamaCaps.get(key);
-        if (embedding === undefined) {
-          try {
-            const show = await fetchJson<{ capabilities?: string[] }>({
-              url: joinUrl(cfg.baseUrl, "/api/show"),
-              method: "POST",
-              headers: headersFor(cfg, apiKey),
-              body: JSON.stringify({ model: name }),
-              timeoutMs: 5_000,
-            });
-            embedding = !!show.capabilities?.includes("embedding");
-            ollamaCaps.set(key, embedding);
-          } catch {
-            embedding = false;
-          }
-        }
-        if (embedding) out.push(name);
-      }),
-    );
-    return out.sort();
+      }
+      return embedding ? name : undefined;
+    });
+    return found.filter((n): n is string => !!n).sort();
   }
   if (cfg.kind === "openai") {
     const data = await fetchJson<{ data?: Array<{ id: string }> }>({

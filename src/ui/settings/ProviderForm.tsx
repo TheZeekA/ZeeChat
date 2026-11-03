@@ -30,6 +30,10 @@ function presetFor(p: ProviderConfig | undefined): ProviderPreset {
   return PRESETS.find((x) => x.kind === p.kind && x.baseUrl === p.baseUrl) ?? PRESETS.find((x) => x.kind === p.kind) ?? PRESETS[0];
 }
 
+/** Header names for the edit form; stored values stay in Credential Manager and are never rendered. */
+const headersForDisplay = (h: Record<string, string> | undefined) =>
+  h && Object.keys(h).length ? JSON.stringify(Object.fromEntries(Object.keys(h).map((k) => [k, ""])), null, 2) : "";
+
 export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
   const store = useProviders();
   const existing = providerId ? store.providers.find((p) => p.id === providerId) : undefined;
@@ -40,7 +44,7 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
   const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? preset.baseUrl);
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
-  const [headers, setHeaders] = useState(existing?.headers && Object.keys(existing.headers).length ? JSON.stringify(existing.headers, null, 2) : "");
+  const [headers, setHeaders] = useState(headersForDisplay(existing?.headers));
   const [models, setModels] = useState<ModelInfo[]>(existing?.models ?? []);
   const [flavor, setFlavor] = useState<ProviderFlavor | undefined>(existing ? existing.flavor : presetFor(undefined).flavor);
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
@@ -68,7 +72,12 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
   const parseHeaders = (): Record<string, string> | undefined => {
     if (!headers.trim()) return undefined;
     const parsed = JSON.parse(headers) as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
+    const out = Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
+    // Blank values mean "keep the stored value" (the form only shows names). Typing a value replaces it.
+    for (const [k, v] of Object.entries(out)) {
+      if (v === "" && existing?.headers?.[k]) out[k] = existing.headers[k];
+    }
+    return out;
   };
 
   const draft = (withHeaders = true): ProviderConfig => ({
@@ -229,7 +238,10 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
             placeholder={'{ "HTTP-Referer": "https://…" }'}
             className={cn(inputClass, "mt-2 h-auto w-full py-2 font-mono text-xs")}
           />
-          <p className="mt-1 text-xs text-secondary">Header values are kept in Windows Credential Manager, like the API key.</p>
+          <p className="mt-1 text-xs text-secondary">
+            Values are kept in Windows Credential Manager, like the API key, and are not shown here. Leave a value empty to keep the
+            stored one, or type a new value to replace it.
+          </p>
         </details>
       </div>
 

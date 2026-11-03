@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Loader2, Pencil, Play, Plus, Square, Trash2 } from "lucide-react";
 import type { McpServerConfig } from "../../engine/types";
 import { toAppError } from "../../engine/ipc";
@@ -36,21 +36,16 @@ interface FormProps {
   onDone(): void;
 }
 
+/** Variable names for the edit form; stored values stay in Credential Manager and are never rendered. */
+const envForDisplay = (cfg: McpServerConfig | undefined) => {
+  const keys = cfg?.envKeys?.length ? cfg.envKeys : Object.keys(cfg?.env ?? {});
+  return keys.length ? JSON.stringify(Object.fromEntries(keys.map((k) => [k, ""])), null, 2) : "";
+};
+
 function ServerForm({ initial, onDone }: FormProps) {
   const [name, setName] = useState(initial?.name ?? "");
   const [commandLine, setCommandLine] = useState(initial ? [initial.command, ...initial.args].join(" ") : "");
-  const [env, setEnv] = useState(initial && Object.keys(initial.env).length ? JSON.stringify(initial.env, null, 2) : "");
-  // Values are kept in Credential Manager; fetch them for editing.
-  useEffect(() => {
-    if (!initial?.envKeys?.length) return;
-    let cancelled = false;
-    void loadMcpEnv(initial).then((e) => {
-      if (!cancelled && Object.keys(e).length) setEnv(JSON.stringify(e, null, 2));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [initial]);
+  const [env, setEnv] = useState(envForDisplay(initial));
   const [cwd, setCwd] = useState(initial?.cwd ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -73,6 +68,13 @@ function ServerForm({ initial, onDone }: FormProps) {
     }
     setBusy(true);
     try {
+      // Blank values mean "keep the stored value" (the form only shows variable names).
+      if (initial) {
+        const stored = await loadMcpEnv(initial);
+        for (const [k, v] of Object.entries(envObj)) {
+          if (v === "" && stored[k]) envObj[k] = stored[k];
+        }
+      }
       const cfg = { name: name.trim() || parts[0], command: parts[0], args: parts.slice(1), env: envObj, cwd: cwd.trim() || undefined, enabled: initial?.enabled ?? true };
       if (initial) await mcp.updateServer({ ...cfg, id: initial.id });
       else await mcp.addServer(cfg);
@@ -114,7 +116,10 @@ function ServerForm({ initial, onDone }: FormProps) {
       </div>
       <details className="text-sm">
         <summary className="cursor-pointer text-secondary">Environment variables (JSON) and working directory</summary>
-        <p className="mt-1 text-xs text-tertiary">Values are stored in Windows Credential Manager, not in ZeeChat's settings.</p>
+        <p className="mt-1 text-xs text-tertiary">
+          Values are stored in Windows Credential Manager, not in ZeeChat's settings, and are not shown here. Leave a value empty to
+          keep the stored one, or type a new value to replace it.
+        </p>
         <textarea
           aria-label="Environment variables"
           value={env}

@@ -452,8 +452,10 @@ export function ModelsTab() {
   useEffect(() => {
     if (!manager) return;
     let live = true;
+    let running = false;
     const tick = async () => {
-      if (document.visibilityState !== "visible") return;
+      if (running || document.visibilityState !== "visible") return;
+      running = true;
       void loadGpuInfo(true).then((g) => live && setGpu(g));
       try {
         if (manager.backend === "ollama") {
@@ -465,6 +467,8 @@ export function ModelsTab() {
         }
       } catch {
         // keep the last state; the next tick retries
+      } finally {
+        running = false;
       }
     };
     const t = setInterval(() => void tick(), POLL_MS);

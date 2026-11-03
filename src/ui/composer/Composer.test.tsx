@@ -40,7 +40,7 @@ beforeEach(() => {
   useSettings.setState({ settings: { ...structuredClone(DEFAULT_SETTINGS), defaultProviderId: "p1", defaultModelId: "m-tools" }, loaded: true });
   useProviders.setState({ providers: [provider], loaded: true });
   useConversations.setState({ items: [], loaded: true });
-  useChat.setState({ activeId: null, messages: [], streaming: false, send: vi.fn().mockResolvedValue(undefined), stop: vi.fn() } as never);
+  useChat.setState({ activeId: null, messages: [], streaming: false, send: vi.fn().mockResolvedValue(true), stop: vi.fn() } as never);
 });
 
 test("Enter sends and Shift+Enter inserts a newline; the reverse when sendWithEnter is off", async () => {
@@ -59,6 +59,17 @@ test("Enter sends and Shift+Enter inserts a newline; the reverse when sendWithEn
   expect(useChat.getState().send).toHaveBeenCalledTimes(1);
   fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(useChat.getState().send).toHaveBeenCalledTimes(2));
+});
+
+test("a send that was not accepted keeps the draft", async () => {
+  const send = vi.fn().mockResolvedValue(false);
+  useChat.setState({ send } as never);
+  render(<Composer />);
+  const box = screen.getByRole("textbox", { name: /message/i }) as HTMLTextAreaElement;
+  fireEvent.change(box, { target: { value: "keep this" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  await waitFor(() => expect(send).toHaveBeenCalledWith("keep this", []));
+  await waitFor(() => expect(box.value).toBe("keep this"));
 });
 
 test("Send is disabled when empty and becomes Stop while streaming", async () => {
