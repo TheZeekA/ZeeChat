@@ -189,34 +189,35 @@ export function ProviderForm({ providerId, onDone }: ProviderFormProps) {
             <span className="text-xs text-tertiary">Extra sampler settings (top-k, min-p, DRY…) are only sent to llama.cpp, llama-swap and LM Studio.</span>
           </div>
         )}
-        {needsKey && (
-          <div className="col-span-2 flex flex-col gap-1 text-sm">
-            <span className="flex items-center justify-between font-medium">
-              <label htmlFor="pf-key">API key</label>
-              {preset.keyUrl && (
-                <button type="button" onClick={() => void openUrl(preset.keyUrl!)} className="flex items-center gap-1 text-xs font-normal text-link">
-                  Get a key <ExternalLink className="h-3 w-3" />
-                </button>
-              )}
-            </span>
-            <Input
-              id="pf-key"
-              type="password"
-              autoComplete="off"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder={hasStoredKey ? "•••••••• (stored — enter a new key to replace)" : "sk-…"}
-            />
-            <span className="flex items-center justify-between text-xs text-tertiary">
-              <span>Stored in Windows Credential Manager, never in plain text.</span>
-              {hasStoredKey && (
-                <button type="button" className="underline" onClick={() => setClearKey(true)}>
-                  Remove stored key
-                </button>
-              )}
-            </span>
-          </div>
-        )}
+        {/* Always offered: local servers can be started with a key too (llama-server --api-key, LM Studio, vLLM…). */}
+        <div className="col-span-2 flex flex-col gap-1 text-sm">
+          <span className="flex items-center justify-between font-medium">
+            <label htmlFor="pf-key">
+              API key{!needsKey && <span className="font-normal text-tertiary"> (optional)</span>}
+            </label>
+            {preset.keyUrl && (
+              <button type="button" onClick={() => void openUrl(preset.keyUrl!)} className="flex items-center gap-1 text-xs font-normal text-link">
+                Get a key <ExternalLink className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+          <Input
+            id="pf-key"
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={hasStoredKey ? "•••••••• (stored — enter a new key to replace)" : needsKey ? "sk-…" : "Only if your server requires one"}
+          />
+          <span className="flex items-center justify-between text-xs text-tertiary">
+            <span>Stored in Windows Credential Manager, never in plain text.</span>
+            {hasStoredKey && (
+              <button type="button" className="underline" onClick={() => setClearKey(true)}>
+                Remove stored key
+              </button>
+            )}
+          </span>
+        </div>
         <details className="col-span-2 text-sm">
           <summary className="cursor-pointer text-secondary">Extra headers (JSON)</summary>
           <textarea

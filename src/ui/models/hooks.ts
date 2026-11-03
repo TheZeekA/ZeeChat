@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { secrets, system } from "../../engine/ipc";
 import { ollamaManager, type LoadedState, type ModelDetails } from "../../engine/models";
+import { isOllamaCloud } from "../../engine/providers";
 import type { ProviderConfig } from "../../engine/types";
 import { archFromModelInfo, estimateFit, primaryAdapter, usableVram, type FitEstimate, type GpuInfo } from "../../engine/vram";
 import { secretKeyFor } from "../../stores/providers";
@@ -65,7 +66,7 @@ export function useOllamaFit(provider: ProviderConfig, modelId: string, sizeByte
   const kvType = useSettings((s) => s.settings.kvCacheType);
   const gpu = useGpuInfo();
   const [data, setData] = useState<{ details?: ModelDetails; loaded: number }>();
-  const enabled = provider.kind === "ollama";
+  const enabled = provider.kind === "ollama" && !isOllamaCloud(provider);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
