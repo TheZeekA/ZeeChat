@@ -29,12 +29,36 @@ beforeEach(() => {
   vi.mocked(secrets.get).mockImplementation(async (k: string) => vault.get(k) ?? null);
 });
 
-test("choosing the Ollama preset fills the base URL and hides the key field", () => {
+test("choosing the Ollama preset fills the base URL and offers the key as optional", () => {
   render(<ProviderForm onDone={() => {}} />);
   fireEvent.change(screen.getByLabelText(/preset/i), { target: { value: "ollama" } });
   expect(screen.getByLabelText(/base url/i)).toHaveValue("http://localhost:11434");
   expect(screen.getByLabelText(/^name/i)).toHaveValue("Ollama");
-  expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+  expect(screen.getByLabelText(/api key \(optional\)/i)).toBeInTheDocument();
+});
+
+test("every preset offers an API key field, required for hosted ones", () => {
+  render(<ProviderForm onDone={() => {}} />);
+  for (const id of ["ollama", "ollamacloud", "llamacpp", "llamaswap", "lmstudio", "openai", "anthropic", "gemini", "openrouter", "groq", "mistral", "deepseek", "xai", "together", "custom"]) {
+    fireEvent.change(screen.getByLabelText(/preset/i), { target: { value: id } });
+    const label = (screen.getByLabelText(/api key/i) as HTMLInputElement).labels![0].textContent!;
+    const hosted = !["ollama", "llamacpp", "llamaswap", "lmstudio", "custom"].includes(id);
+    expect(label.includes("optional"), id).toBe(!hosted);
+  }
+});
+
+test("the Ollama Cloud preset points at ollama.com and saves the key", async () => {
+  const onDone = vi.fn();
+  render(<ProviderForm onDone={onDone} />);
+  fireEvent.change(screen.getByLabelText(/preset/i), { target: { value: "ollamacloud" } });
+  expect(screen.getByLabelText(/base url/i)).toHaveValue("https://ollama.com");
+  expect(screen.getByLabelText(/api type/i)).toHaveValue("ollama");
+  expect(screen.getByRole("button", { name: /get a key/i })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(/api key/i), { target: { value: "oc-key" } });
+  fireEvent.click(screen.getByRole("button", { name: /^save/i }));
+  await waitFor(() => expect(onDone).toHaveBeenCalled());
+  expect(secrets.set).toHaveBeenCalledWith(expect.stringMatching(/^provider:/), "oc-key");
+  expect(useProviders.getState().providers[0]).toMatchObject({ kind: "ollama", name: "Ollama Cloud", baseUrl: "https://ollama.com", hasApiKey: true });
 });
 
 test("choosing OpenAI shows the key field and Save stores the key", async () => {

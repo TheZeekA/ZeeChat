@@ -1,4 +1,4 @@
-import { canContinue, isLocalProvider, isLocalUrl, needsFlavorDetection, shouldDetectFlavor } from "./index";
+import { canContinue, isLocalProvider, isLocalUrl, isOllamaCloud, needsFlavorDetection, shouldDetectFlavor } from "./index";
 
 test("isLocalUrl: loopback, private LAN and .local hosts", () => {
   for (const u of ["http://localhost:8080/v1", "http://127.0.0.1:1234/v1", "http://[::1]:8080", "http://10.0.0.5/v1", "http://192.168.1.20:8080", "http://172.20.1.1", "http://gpu-box.local:8080/v1"]) {
@@ -30,4 +30,13 @@ test("llama-swap continues a prefill and counts as local like llama.cpp", () => 
   expect(canContinue({ kind: "openai", flavor: "llamaswap" }, "qwen")).toBe(true);
   expect(canContinue({ kind: "openai", flavor: "generic" }, "qwen")).toBe(false);
   expect(isLocalProvider({ kind: "openai", flavor: "llamaswap", baseUrl: "http://gpu.example.com:8080/v1" })).toBe(true);
+});
+
+test("Ollama Cloud is the Ollama API but not a local server", () => {
+  expect(isOllamaCloud({ kind: "ollama", baseUrl: "https://ollama.com" })).toBe(true);
+  expect(isOllamaCloud({ kind: "ollama", baseUrl: "https://ollama.com/" })).toBe(true);
+  expect(isOllamaCloud({ kind: "ollama", baseUrl: "http://localhost:11434" })).toBe(false);
+  expect(isOllamaCloud({ kind: "openai", baseUrl: "https://ollama.com/v1" })).toBe(false);
+  expect(isLocalProvider({ kind: "ollama", baseUrl: "https://ollama.com" })).toBe(false);
+  expect(isLocalProvider({ kind: "ollama", baseUrl: "http://gpu-box:11434" })).toBe(true);
 });
