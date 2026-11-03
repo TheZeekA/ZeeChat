@@ -18,7 +18,10 @@ export default function App() {
   const [prefill, setPrefill] = useState<{ text: string; nonce: number }>();
   const composer = <Composer prefill={prefill} />;
   const onExport = (conv: Conversation, format: "md" | "json") => {
-    void exportConversation(conv, format).catch((e) => console.error("export failed", e));
+    void exportConversation(conv, format).catch((e) => {
+      console.error("export failed", e);
+      useUi.getState().setNotice(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+    });
   };
   return (
     <AppShell onExport={onExport}>

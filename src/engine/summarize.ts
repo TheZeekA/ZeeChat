@@ -28,12 +28,20 @@ const ROLE_LABEL: Record<Message["role"], string> = { user: "User", assistant: "
 
 /** Renders messages as a plain transcript, shortening each one evenly when the whole would exceed `maxChars`. */
 export function transcriptOf(messages: Message[], maxChars: number): string {
+  if (maxChars <= 0) return "";
   const entries = messages
     .map((m) => ({ role: ROLE_LABEL[m.role], text: promptTextOf(m).trim() }))
     .filter((e) => e.text);
   const total = entries.reduce((n, e) => n + e.text.length, 0);
-  const per = total > maxChars && entries.length ? Math.max(200, Math.floor(maxChars / entries.length)) : Infinity;
-  return entries.map((e) => `${e.role}: ${e.text.length > per ? `${e.text.slice(0, per)} […]` : e.text}`).join("\n\n");
+  // Labels and separators add overhead, so trim each message to a share and then cap the result:
+  // with many dropped messages a per-message floor would otherwise blow past the context budget.
+  const per = total > maxChars && entries.length ? Math.max(1, Math.floor(maxChars / entries.length)) : Infinity;
+  let out = entries.map((e) => `${e.role}: ${e.text.length > per ? `${e.text.slice(0, per)} […]` : e.text}`).join("\n\n");
+  if (out.length > maxChars) {
+    out = `${out.slice(0, Math.max(0, maxChars - 3)).trimEnd()} […]`;
+    if (out.length > maxChars) out = out.slice(0, maxChars);
+  }
+  return out;
 }
 
 /**

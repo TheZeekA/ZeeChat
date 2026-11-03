@@ -55,6 +55,8 @@ interface KnowledgeState {
 }
 
 const controllers = new Map<string, AbortController>();
+/** Bumped when a KB gets a fresh controller (reindex/update), so queued old jobs can bail out. */
+const generations = new Map<string, number>();
 /** Indexing runs one job at a time (a local server embeds faster without contention). */
 let chain: Promise<void> = Promise.resolve();
 const enqueue = (job: () => Promise<void>) => {
@@ -100,8 +102,10 @@ export const useKnowledge = create<KnowledgeState>((set, get) => {
     });
 
   /** Embeds the chunks of `kbId` (optionally one document) that have no vector yet. */
-  const embedPending = (kbId: string, docId?: string, prepared?: KbChunkText[]) =>
-    enqueue(async () => {
+  const embedPending = (kbId: string, docId?: string, prepared?: KbChunkText[]) => {
+    const gen = generations.get(kbId) ?? 0;
+    return enqueue(async () => {
+      if ((generations.get(kbId) ?? 0) !== gen) return; // a reindex/update superseded this job
       const ctl = controllers.get(kbId) ?? new AbortController();
       controllers.set(kbId, ctl);
       if (ctl.signal.aborted) return;
@@ -162,11 +166,15 @@ export const useKnowledge = create<KnowledgeState>((set, get) => {
         await refresh(kbId);
       }
     });
+  };
 
   /** Fresh controller for new work on `kbId` (a cancelled one stays cancelled for queued jobs only). */
   const freshController = (kbId: string) => {
     const old = controllers.get(kbId);
-    if (!old || old.signal.aborted) controllers.set(kbId, new AbortController());
+    if (!old || old.signal.aborted) {
+      controllers.set(kbId, new AbortController());
+      generations.set(kbId, (generations.get(kbId) ?? 0) + 1);
+    }
   };
 
   const prepareAndEmbed = async (kbId: string, prepare: () => Promise<{ document: KbDocument; chunks: KbChunkText[] }>) => {
@@ -248,6 +256,7 @@ export const useKnowledge = create<KnowledgeState>((set, get) => {
 
     async remove(id) {
       get().cancel(id);
+      generations.delete(id);
       try {
         await kb.delete(id);
       } catch (e) {

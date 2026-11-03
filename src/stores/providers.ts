@@ -24,11 +24,46 @@ async function persistProvider(p: ProviderConfig): Promise<void> {
       await secrets.set(headersSecretKeyFor(p.id), json);
       vaultHeaders.set(p.id, json);
     }
-  } else if (Object.keys(headers).length === 0 && vaultHeaders.has(p.id)) {
-    vaultHeaders.delete(p.id);
-    await secrets.delete(headersSecretKeyFor(p.id)).catch(() => {});
+  } else if (Object.keys(headers).length === 0) {
+    if (vaultHeaders.has(p.id)) {
+      vaultHeaders.delete(p.id);
+      await secrets.delete(headersSecretKeyFor(p.id)).catch(() => {});
+    }
+  } else {
+    // Names only (the form shows names, never values): keep the stored values of headers that
+    // still exist, and drop the values of headers the user removed.
+    const stored = await storedHeaderValues(p.id);
+    if (stored) {
+      const kept = Object.fromEntries(Object.entries(stored).filter(([k]) => k in headers));
+      const next = JSON.stringify(kept);
+      if (next !== JSON.stringify(stored)) {
+        await secrets.set(headersSecretKeyFor(p.id), next);
+        vaultHeaders.set(p.id, next);
+      }
+    }
   }
   await db.upsertProvider({ ...p, headers: Object.fromEntries(Object.keys(headers).map((k) => [k, ""])) });
+}
+
+/** Full stored header values (Credential Manager), or undefined when there are none. */
+async function storedHeaderValues(providerId: string): Promise<Record<string, string> | undefined> {
+  const cached = vaultHeaders.get(providerId);
+  if (cached) {
+    try {
+      return JSON.parse(cached) as Record<string, string>;
+    } catch {
+      return undefined;
+    }
+  }
+  const raw = await secrets.get(headersSecretKeyFor(providerId)).catch(() => null);
+  if (!raw) return undefined;
+  try {
+    const values = JSON.parse(raw) as Record<string, string>;
+    vaultHeaders.set(providerId, raw);
+    return values;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Header JSON currently in Credential Manager per provider (this session), to skip redundant writes. */

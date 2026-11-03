@@ -92,8 +92,12 @@ interface ChatState {
   draft: ChatDraft;
   open(id: string): Promise<void>;
   newChat(): void;
-  /** Sends a user message; with compare models set for the chat, every model answers it (siblings). */
-  send(text: string, attachments: Part[], opts?: Pick<ReplyOptions, "prefill">): Promise<void>;
+  /**
+   * Sends a user message; with compare models set for the chat, every model answers it (siblings).
+   * Returns false when nothing was sent (no text, already streaming, no provider, or the message
+   * could not be saved), so the composer can restore the draft.
+   */
+  send(text: string, attachments: Part[], opts?: Pick<ReplyOptions, "prefill">): Promise<boolean>;
   /** Stops every streaming reply (and drops queued compare runs). */
   stop(): void;
   /**
@@ -213,7 +217,9 @@ function resolveTarget(conv: Conversation | undefined): { cfg: ProviderConfig; m
   const cfg = byId(conv?.providerId) ?? byId(settings.defaultProviderId) ?? providers.find((p) => p.models.length) ?? providers[0];
   if (!cfg) return undefined;
   const wanted = conv?.providerId === cfg.id ? conv.modelId : cfg.id === settings.defaultProviderId ? settings.defaultModelId : undefined;
-  const modelId = wanted || cfg.models[0]?.id;
+  // A model can disappear (renamed, deleted, provider refresh). Never keep sending its stale id:
+  // fall back to one the provider still lists and let runFor persist the correction.
+  const modelId = wanted && cfg.models.some((m) => m.id === wanted) ? wanted : cfg.models[0]?.id;
   if (!modelId) return undefined;
   return { cfg, modelId };
 }
@@ -369,7 +375,9 @@ export const useChat = create<ChatState>((set, get) => {
       const upsert = (m: Message) => {
         set((s) => {
           const copy = clone(m);
-          const idx = s.nodes.findIndex((x) => x.id === m.id);
+          // Streaming updates usually touch the last node; avoid scanning the whole history for it.
+          const last = s.nodes.length - 1;
+          const idx = last >= 0 && s.nodes[last].id === m.id ? last : s.nodes.findIndex((x) => x.id === m.id);
           if (idx === -1) return view([...s.nodes, copy], primary ? copy.id : s.leafId);
           const nodes = s.nodes.slice();
           nodes[idx] = copy;
@@ -478,6 +486,22 @@ export const useChat = create<ChatState>((set, get) => {
           await persistMessage(m);
         },
       });
+      // Stopping before the first token leaves nothing worth keeping: remove the empty bubble.
+      const empty = final;
+      if (empty && empty.parts.length === 0 && empty.meta?.finishReason === "aborted" && !empty.meta?.error) {
+        await db.deleteSubtree(conv.id, empty.id).catch(() => {});
+        if (get().activeId === conv.id) {
+          set((s) =>
+            primary
+              ? view(
+                  s.nodes.filter((n) => n.id !== empty.id),
+                  empty.parentId ?? undefined,
+                )
+              : { nodes: s.nodes.filter((n) => n.id !== empty.id) },
+          );
+          if (primary) await saveLeaf(conv.id, empty.parentId ?? undefined);
+        }
+      }
       // A summary request earlier in the turn may have marked the slot unknown; the reply refilled it.
       if (idSlot !== undefined) claimSlot(cfg, conv.id, idSlot, modelId);
       void useConversations.getState().touch(conv.id);
@@ -611,19 +635,24 @@ export const useChat = create<ChatState>((set, get) => {
 
     async send(text, attachments, opts) {
       const trimmed = text.trim();
-      if (!trimmed && attachments.length === 0) return;
-      if (get().streaming) return;
+      if (!trimmed && attachments.length === 0) return false;
+      if (get().streaming) return false;
 
       let conv = get().activeId ? useConversations.getState().find(get().activeId!) : undefined;
       if (!conv) {
         const target = resolveTarget(undefined);
         if (!target) {
           set({ error: "No provider or model is configured. Add one in Settings → Providers." });
-          return;
+          return false;
         }
-        conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
-        // Knowledge bases picked for the new chat (and attachments indexed into it) are attached now.
-        await useKnowledge.getState().adoptDraft(conv.id);
+        try {
+          conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
+          // Knowledge bases picked for the new chat (and attachments indexed into it) are attached now.
+          await useKnowledge.getState().adoptDraft(conv.id);
+        } catch (e) {
+          set({ error: toAppError(e).message });
+          return false;
+        }
         set({ activeId: conv.id, ...view([], undefined), draft: {} });
       }
 
@@ -640,10 +669,13 @@ export const useChat = create<ChatState>((set, get) => {
         await db.appendMessage(user);
         await saveLeaf(conv.id, user.id);
       } catch (e) {
-        set({ error: toAppError(e).message });
-        return;
+        // The optimistic user bubble never reached the database: remove it so the restored draft
+        // is not duplicated.
+        const error = toAppError(e).message;
+        set((s) => (get().activeId === conv.id ? { ...view(s.nodes.filter((n) => n.id !== user.id), parentId), error } : { error }));
+        return false;
       }
-      if (get().activeId !== conv.id) return;
+      if (get().activeId !== conv.id) return true;
 
       const primary = resolveTarget(conv);
       const others = primary
@@ -653,6 +685,7 @@ export const useChat = create<ChatState>((set, get) => {
       else await runFor(conv, history, { prefill: opts?.prefill });
       // Background tasks start only after every reply finished (a local server would otherwise interleave them).
       if (isFirst) maybeTitle(conv, trimmed);
+      return true;
     },
 
     stop() {

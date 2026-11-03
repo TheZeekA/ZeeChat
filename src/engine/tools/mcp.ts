@@ -11,9 +11,21 @@ const MAX_NAME = 64;
 
 const clean = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, "_");
 
+/** Stable short suffix so two long names that share a prefix do not collide. */
+const nameHash = (s: string) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36).slice(-6);
+};
+
 export function mcpToolName(serverId: string, tool: string): string {
   const full = `${PREFIX}${clean(serverId)}${SEP}${clean(tool)}`;
-  return full.length <= MAX_NAME ? full : full.slice(0, MAX_NAME);
+  if (full.length <= MAX_NAME) return full;
+  const suffix = `${SEP}${nameHash(full)}`;
+  return `${full.slice(0, MAX_NAME - suffix.length)}${suffix}`;
 }
 
 export function splitMcpToolName(name: string): { serverId: string; tool: string } | null {
