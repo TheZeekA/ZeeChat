@@ -503,6 +503,11 @@ impl Db {
                 }
                 let mut ids = std::collections::HashMap::new();
                 for m in &messages {
+                    if ids.contains_key(&m.id) {
+                        return Err(AppError::Db {
+                            message: format!("Message {} appears more than once in the import; message ids must be unique.", m.id),
+                        });
+                    }
                     let new_id = if remap_all || taken("messages", &m.id)? { fresh_id() } else { m.id.clone() };
                     ids.insert(m.id.clone(), new_id);
                 }
@@ -930,6 +935,15 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let json = r#"{"app":"ZeeChat","version":1,"conversations":[{"conversation":{"id":"c","title":"t","createdAt":1,"updatedAt":1,"providerId":"p","modelId":"m","pinned":false,"archived":false},"messages":[{"id":"m1","conversationId":"c","role":"user","parts":"oops","createdAt":1}]}]}"#;
         assert!(db.import_bundle(json).is_err());
+        assert!(db.list_conversations(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn import_rejects_duplicate_message_ids() {
+        let db = Db::open_in_memory().unwrap();
+        let json = r#"{"app":"ZeeChat","version":1,"conversations":[{"conversation":{"id":"c","title":"t","createdAt":1,"updatedAt":1,"providerId":"p","modelId":"m","pinned":false,"archived":false},"messages":[{"id":"m1","conversationId":"c","role":"user","parts":[],"createdAt":1},{"id":"m1","conversationId":"c","role":"user","parts":[],"createdAt":2}]}]}"#;
+        let err = db.import_bundle(json).unwrap_err().to_string();
+        assert!(err.contains("more than once"), "{err}");
         assert!(db.list_conversations(true).unwrap().is_empty());
     }
 
