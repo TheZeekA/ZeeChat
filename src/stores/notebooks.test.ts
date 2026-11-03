@@ -56,6 +56,15 @@ describe("notebooks store", () => {
     }
   });
 
+  it("surfaces a failed background save instead of losing it silently", async () => {
+    vi.mocked(api.update).mockRejectedValueOnce(new Error("disk full"));
+    useNotebooks.getState().setContent("AB");
+    await useNotebooks.getState().flush();
+    expect(useNotebooks.getState().saveError).toMatch(/disk full/);
+    useNotebooks.getState().clearSaveError();
+    expect(useNotebooks.getState().saveError).toBeUndefined();
+  });
+
   it("generates at the cursor, saves, and undo restores the text", async () => {
     const reqs = fakeHttpRoutes((r) => (r.url.endsWith("/api/generate") ? ndjson(" there", " was") : undefined));
     await useNotebooks.getState().generate(9); // after "Once upon"

@@ -32,6 +32,15 @@ test("tool names are namespaced per server, valid for OpenAI, and reversible", (
   expect(mcpToolName("a b", "tool.name/with:odd")).toMatch(/^[a-zA-Z0-9_-]+$/);
 });
 
+test("long tool names stay distinct after truncation", () => {
+  const a = mcpToolName("s", "x".repeat(100));
+  const b = mcpToolName("s", `${"x".repeat(99)}y`);
+  expect(a.length).toBeLessThanOrEqual(64);
+  expect(b.length).toBeLessThanOrEqual(64);
+  expect(a).not.toBe(b);
+  expect(a).toMatch(/^[a-zA-Z0-9_-]+$/);
+});
+
 test("startMcpServer registers one Tool per server tool and runs calls through IPC", async () => {
   const tools = await startMcpServer(cfg);
   expect(mcp.start).toHaveBeenCalledWith(expect.objectContaining({ id: "fs1", command: "npx" }));

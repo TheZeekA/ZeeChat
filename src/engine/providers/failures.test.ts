@@ -9,7 +9,13 @@ import { geminiAdapter } from "./gemini";
 import { ollamaAdapter } from "./ollama";
 import type { ChatRequest, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "../types";
 import { collect, fakeHttp, fakeHttpFailure, type RecordedCall } from "../../test/helpers";
-import { CUT_OFF_MESSAGE, EMPTY_REPLY_MESSAGE } from "./common";
+import { CUT_OFF_MESSAGE, EMPTY_REPLY_MESSAGE, errorMessageFrom } from "./common";
+
+test("an invalid HTML entity in a provider error page is not a crash", () => {
+  const body = "<html><title>&#99999999; Bad gateway</title></html>";
+  expect(() => errorMessageFrom(500, body)).not.toThrow();
+  expect(errorMessageFrom(500, body)).toContain("Bad gateway");
+});
 
 interface Case {
   label: string;

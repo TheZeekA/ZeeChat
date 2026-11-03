@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 
-vi.mock("../engine/ipc", () => ({
+vi.mock("../engine/ipc", async (orig) => ({
+  ...(await orig<typeof import("../engine/ipc")>()),
   db: { getSettings: vi.fn(), setSettings: vi.fn() },
 }));
 
@@ -25,6 +26,21 @@ test("load fills missing fields with defaults", async () => {
   expect(useSettings.getState().loaded).toBe(true);
 });
 
+test("a corrupt stored settings value falls back to defaults", async () => {
+  vi.mocked(db.getSettings).mockResolvedValue("not an object" as never);
+  await useSettings.getState().load();
+  expect(useSettings.getState().settings).toEqual(DEFAULT_SETTINGS);
+});
+
+test("wrong-typed nested settings do not replace the defaults", async () => {
+  vi.mocked(db.getSettings).mockResolvedValue({ tools: "bad", generation: ["bad"], customInstructions: 123 });
+  await useSettings.getState().load();
+  const s = useSettings.getState().settings;
+  expect(s.tools.webSearch.enabled).toBe(true);
+  expect(s.generation.defaultNumCtx).toBe(8192);
+  expect(s.customInstructions).toBe("");
+});
+
 test("update deep-merges and persists the full settings object", async () => {
   await useSettings.getState().update({ tools: { calculator: { enabled: false } }, customInstructions: "hi" });
   const s = useSettings.getState().settings;
@@ -32,6 +48,15 @@ test("update deep-merges and persists the full settings object", async () => {
   expect(s.tools.webSearch.enabled).toBe(true);
   expect(s.customInstructions).toBe("hi");
   expect(db.setSettings).toHaveBeenCalledWith(s);
+});
+
+test("a failed settings write is surfaced instead of silently reverting later", async () => {
+  vi.mocked(db.setSettings).mockRejectedValueOnce(new Error("disk full"));
+  await useSettings.getState().update({ theme: "dark" });
+  expect(useSettings.getState().settings.theme).toBe("dark");
+  expect(useSettings.getState().error).toMatch(/disk full/);
+  useSettings.getState().clearError();
+  expect(useSettings.getState().error).toBeUndefined();
 });
 
 test("update can clear a value by passing undefined explicitly (temperature reset)", async () => {

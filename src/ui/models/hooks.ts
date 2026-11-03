@@ -70,6 +70,7 @@ export function useOllamaFit(provider: ProviderConfig, modelId: string, sizeByte
   useEffect(() => {
     if (!enabled) return;
     let live = true;
+    setData(undefined); // never show the previous model's fit while this one loads
     void (async () => {
       const mgr = ollamaManager(provider, await apiKeyFor(provider));
       const [details, loaded] = await Promise.all([

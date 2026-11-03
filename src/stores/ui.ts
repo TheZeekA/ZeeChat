@@ -14,6 +14,9 @@ interface UiState {
   modelSettings: { providerId: string; modelId: string } | null;
   chatSettingsOpen: boolean;
   view: MainView;
+  /** Transient, dismissible message for background failures (export, rename, …). */
+  notice?: string;
+  setNotice(message?: string): void;
   toggleSidebar(): void;
   setSidebar(open: boolean): void;
   openSettings(tab?: SettingsTab): void;
@@ -73,5 +76,8 @@ export const useUi = create<UiState>((set, get) => ({
   },
   setView(view) {
     if (get().view !== view) set({ view });
+  },
+  setNotice(message) {
+    set({ notice: message });
   },
 }));

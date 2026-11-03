@@ -31,6 +31,11 @@ test.each([
   expect(() => evaluate(expr)).toThrow(fragment);
 });
 
+test("deeply nested expressions are rejected instead of overflowing the stack", () => {
+  const expr = "(".repeat(500) + "1" + ")".repeat(500);
+  expect(() => evaluate(expr)).toThrow(/deeply nested/);
+});
+
 test("tool run wraps errors as strings", async () => {
   const ctx = { settings: {} as never };
   expect(await calculatorTool.run({ expression: "6*7" }, ctx)).toBe("42");

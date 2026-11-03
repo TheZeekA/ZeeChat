@@ -124,6 +124,7 @@ export function NotebookView() {
   const nb = useNotebooks((s) => s.items.find((n) => n.id === s.activeId));
   const generating = useNotebooks((s) => s.generating);
   const error = useNotebooks((s) => s.error);
+  const saveError = useNotebooks((s) => s.saveError);
   const usage = useNotebooks((s) => s.usage);
   const last = useNotebooks((s) => s.last);
   const sidebarOpen = useUi((s) => s.sidebarOpen);
@@ -136,8 +137,14 @@ export function NotebookView() {
 
   useEffect(() => setTitle(nb?.title ?? ""), [nb?.id, nb?.title]);
   useEffect(() => {
-    if (activeId) editor.current?.focus();
-  }, [activeId]);
+    if (!activeId) return;
+    const el = editor.current;
+    if (!el) return;
+    el.focus();
+    // Opening a notebook should continue from the end, not from an implicit caret at position 0.
+    const end = nb?.content.length ?? 0;
+    el.setSelectionRange(end, end);
+  }, [activeId, nb?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- only on open, not per edit
   // Caret after the generated text, so Ctrl+Enter keeps going from there.
   useEffect(() => {
     if (!generating && last && editor.current) {
@@ -294,6 +301,14 @@ export function NotebookView() {
         ) : (
           <span className="flex-1">
             {generating ? "Generating… (Esc to stop)" : "Ctrl+Enter continues from the cursor · the text before it is the prompt"}
+          </span>
+        )}
+        {saveError && (
+          <span className="flex min-w-0 items-center gap-2 text-danger" role="alert">
+            <span className="min-w-0 truncate">{saveError}</span>
+            <button type="button" className="underline" onClick={() => store.clearSaveError()}>
+              dismiss
+            </button>
           </span>
         )}
         {usage && !generating && (

@@ -29,6 +29,19 @@ beforeEach(() => {
   vi.mocked(secrets.get).mockImplementation(async (k: string) => vault.get(k) ?? null);
 });
 
+test("stored header values are not shown in the edit form", () => {
+  useProviders.setState({
+    providers: [
+      { id: "p1", kind: "openai", name: "Custom", baseUrl: "https://x/v1", hasApiKey: false, enabled: true, models: [], headers: { Authorization: "Bearer sk-secret" } },
+    ],
+    loaded: true,
+  });
+  render(<ProviderForm providerId="p1" onDone={() => {}} />);
+  const textarea = screen.getByLabelText(/extra headers/i) as HTMLTextAreaElement;
+  expect(textarea.value).toContain("Authorization");
+  expect(textarea.value).not.toContain("sk-secret");
+});
+
 test("choosing the Ollama preset fills the base URL and offers the key as optional", () => {
   render(<ProviderForm onDone={() => {}} />);
   fireEvent.change(screen.getByLabelText(/preset/i), { target: { value: "ollama" } });

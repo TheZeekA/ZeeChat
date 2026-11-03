@@ -201,7 +201,7 @@ describe("reasoning budget", () => {
     { type: "text", delta: "ok" },
     { type: "done", finishReason: "stop" },
   ];
-  const withBudget = (reasoningBudget: number) => cfg([{ id: "m", params: { reasoningBudget } }]);
+  const withBudget = (reasoningBudget: number) => ({ ...cfg([{ id: "m", params: { reasoningBudget } }]), flavor: "llamacpp" as const });
 
   test("thinking past the model's budget ends it once, and the reply says why", async () => {
     let calls = 0;
@@ -209,6 +209,18 @@ describe("reasoning budget", () => {
     const final = await runTurn(deps);
     expect(calls).toBe(1);
     expect(final.meta?.notices).toEqual([reasoningBudgetNotice(20)]);
+  });
+
+  test("a budget on a provider that cannot end reasoning is ignored", async () => {
+    let calls = 0;
+    const final = await runTurn(
+      makeDeps(fakeAdapter([long]), {
+        cfg: cfg([{ id: "m", params: { reasoningBudget: 20 } }]),
+        onReasoningBudget: () => calls++,
+      }).deps,
+    );
+    expect(calls).toBe(0);
+    expect(final.meta?.notices).toBeUndefined();
   });
 
   test("thinking within the budget, no (or a negative) budget, or Gemini (enforced by the API) is left alone", async () => {
@@ -768,6 +780,20 @@ test("DeepSeek R1 gets the system prompt folded into the first user turn", async
   expect(req.messages[0].parts[1]).toEqual({ type: "text", text: "hi" });
   // the caller's history is not mutated
   expect(deps.messages[0].parts).toHaveLength(1);
+});
+
+test("DeepSeek R1 still folds the system prompt when sampler presets are disabled", async () => {
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.generation.usePresets = false;
+  const adapter = fakeAdapter([[{ type: "done", finishReason: "stop" }]]);
+  const { deps } = makeDeps(adapter, {
+    settings,
+    conv: { ...conv, modelId: "deepseek-r1:14b", systemPrompt: "Answer in French." },
+    cfg: cfg([{ id: "deepseek-r1:14b", tools: false }]),
+  });
+  await runTurn(deps);
+  expect(adapter.requests[0].system).toBeUndefined();
+  expect(adapter.requests[0].messages[0].parts[0]).toEqual({ type: "text", text: "Answer in French." });
 });
 
 test("foldSystemIntoFirstUser leaves histories without a user turn alone", () => {

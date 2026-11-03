@@ -182,6 +182,26 @@ test("send without a usable provider sets an error instead of throwing", async (
   expect(runTurn).not.toHaveBeenCalled();
 });
 
+test("a failed user-message write rolls back the optimistic bubble", async () => {
+  useConversations.setState({ items: [conv("c1")], loaded: true });
+  useChat.setState({ activeId: "c1", messages: [], nodes: [], leafId: undefined, streaming: false, error: undefined });
+  vi.mocked(db.appendMessage).mockRejectedValueOnce(Object.assign(new Error("disk full"), { kind: "db" }));
+  const ok = await useChat.getState().send("hi", []);
+  expect(ok).toBe(false);
+  expect(useChat.getState().messages).toHaveLength(0);
+  expect(useChat.getState().error).toMatch(/disk full/);
+});
+
+test("a conversation whose model was removed falls back to a model the provider still lists", async () => {
+  useProviders.setState({ providers: [{ ...provider, models: [{ id: "m2" }] }], loaded: true });
+  useConversations.setState({ items: [{ ...conv("c1"), modelId: "m1" }], loaded: true });
+  useChat.setState({ activeId: "c1", messages: [], nodes: [], leafId: undefined, streaming: false, error: undefined });
+  scriptedRunTurn("ok");
+  await useChat.getState().send("hi", []);
+  expect(vi.mocked(runTurn).mock.calls[0][0].conv.modelId).toBe("m2");
+  expect(useConversations.getState().find("c1")?.modelId).toBe("m2");
+});
+
 test("stop aborts the in-flight turn", async () => {
   let seenSignal: AbortSignal | undefined;
   vi.mocked(runTurn).mockImplementation(async (deps) => {

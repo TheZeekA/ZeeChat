@@ -38,17 +38,25 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
  * `undefined` clears that setting (used by "reset" controls); absent keys are left alone.
  */
 export function mergeSettings<T>(base: T, patch: unknown): T {
-  if (!isPlainObject(patch) || !isPlainObject(base)) return (patch === undefined ? base : (patch as T));
+  // Never let a malformed value replace a structured settings object.
+  if (!isPlainObject(patch) || !isPlainObject(base)) return base;
   const out: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(patch)) {
     if (v === undefined) {
       delete out[k];
       continue;
     }
-    out[k] = isPlainObject(v) && isPlainObject(out[k]) ? mergeSettings(out[k], v) : v;
+    const current = out[k];
+    if (isPlainObject(current) && !isPlainObject(v)) continue;
+    if (Array.isArray(current) && !Array.isArray(v)) continue;
+    if (typeof current === "string" && v !== null && typeof v !== "string") continue;
+    if (typeof current === "number" && v !== null && typeof v !== "number") continue;
+    if (typeof current === "boolean" && v !== null && typeof v !== "boolean") continue;
+    out[k] = isPlainObject(v) && isPlainObject(current) ? mergeSettings(current, v) : v;
   }
   return out as T;
 }
 
-/** Fills any missing fields of a stored settings blob with defaults. */
-export const normalizeSettings = (stored: unknown): Settings => mergeSettings(DEFAULT_SETTINGS, stored);
+/** Fills any missing fields of a stored settings blob with defaults; ignores a non-object blob. */
+export const normalizeSettings = (stored: unknown): Settings =>
+  isPlainObject(stored) ? mergeSettings(structuredClone(DEFAULT_SETTINGS), stored) : structuredClone(DEFAULT_SETTINGS);
