@@ -47,6 +47,9 @@
     "vite": "^8.0.16",
     "vitest": "^5.0.2"
   },
+  "overrides": {
+    "katex": "^0.18.9"
+  },
   "description": "ZeeChat \u2014 a ChatGPT-style native Windows desktop client for your own models. Your models. One conversation.",
   "repository": {
     "type": "git",
