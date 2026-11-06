@@ -229,17 +229,19 @@ export const anthropicAdapter: ProviderAdapter = {
   kind: "anthropic",
 
   async listModels(cfg, apiKey) {
-    const data = await fetchJson<{ data?: Array<{ id: string; display_name?: string }> }>({
+    const data = await fetchJson<{ data?: Array<{ id: string; display_name?: string; max_input_tokens?: number }> }>({
       url: joinUrl(cfg.baseUrl, "/v1/models?limit=100"),
       method: "GET",
       headers: headersFor(cfg, apiKey),
       timeoutMs: 15000,
     });
+    // max_input_tokens gives the context window; without it, knowledge excerpts fall back to a 4k budget.
     return (data.data ?? []).map((m): ModelInfo => ({
       id: m.id,
       ...(m.display_name ? { label: m.display_name } : {}),
       vision: true,
       tools: true,
+      ...(typeof m.max_input_tokens === "number" && m.max_input_tokens > 0 ? { contextLength: m.max_input_tokens } : {}),
     }));
   },
 
