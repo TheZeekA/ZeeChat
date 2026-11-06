@@ -21,6 +21,18 @@ function extractText(node: unknown): string {
   return "";
 }
 
+/**
+ * Code (fenced blocks, including one still streaming in, and inline spans) or a `$` that starts a
+ * money amount: a single `$` right before a digit, not escaped and not part of `$$`.
+ */
+const CODE_OR_CURRENCY = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|(`+)[\s\S]*?\2)|(?<![\\$])\$(?=\d)/g;
+
+/**
+ * remark-math reads `$…$` as inline math, so "$391.45 GST … $3,001.16" became a formula. Escaping a
+ * `$` that starts an amount keeps prices as text while `$x^2$` and `$$…$$` still render; code is untouched.
+ */
+export const escapeCurrency = (md: string) => md.replace(CODE_OR_CURRENCY, (m, code: string | undefined) => (code ? m : "\\$"));
+
 /** Model output is untrusted: only web and mail links may leave the app. */
 const isOpenableUrl = (href: string) => /^(https?:\/\/|mailto:)/i.test(href);
 
@@ -73,7 +85,7 @@ export const Markdown = memo(function Markdown({ source, className }: MarkdownPr
   return (
     <div className={`md selectable ${className ?? ""}`}>
       <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} skipHtml>
-        {source}
+        {escapeCurrency(source)}
       </ReactMarkdown>
     </div>
   );
