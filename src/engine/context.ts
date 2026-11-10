@@ -205,8 +205,12 @@ export function fitToContext(history: Message[], opts: FitOptions): FitResult {
 /** What a pruned tool result says instead of its output. */
 export const PRUNED_TOOL_RESULT = "[output removed to save space; call the tool again if needed]";
 
-/** Provider errors that mean the prompt was too long for the model's context window. */
-export const CONTEXT_OVERFLOW_RE = /context length|context window|maximum context|too many tokens|prompt is too long|reduce the length|input is too long/i;
+/**
+ * Provider errors that mean the prompt was too long for the model's context window ("context size":
+ * llama.cpp server; "maximum number of tokens": Gemini).
+ */
+export const CONTEXT_OVERFLOW_RE =
+  /context length|context window|maximum context|too many tokens|prompt is too long|reduce the length|input is too long|context size|maximum number of tokens/i;
 
 const isPrunedResult = (m: Message) => toolResultsOf(m).every((r) => r.content === PRUNED_TOOL_RESULT);
 
