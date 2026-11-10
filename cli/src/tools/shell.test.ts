@@ -156,6 +156,20 @@ describe("shell tool", () => {
     }
   }, 30000);
 
+  it("an early return reports the status of the statement before it", async () => {
+    const { t } = tool();
+    const missing = await t.run({ command: "if (-not (Test-Path zz)) { Write-Output missing; return }" }, ctx());
+    expect(missing.split(/\r?\n/)).toEqual(["Exit code: 0", "missing"]);
+    const plain = await t.run({ command: "Write-Output a; return" }, ctx());
+    expect(plain.split(/\r?\n/)).toEqual(["Exit code: 0", "a"]);
+    const failed = await t.run({ command: "Get-Item no-such-file.txt; return" }, ctx());
+    expect(failed.split(/\r?\n/)[0]).toBe("Exit code: 1");
+    expect(failed).not.toContain("__zcOk");
+    // A return inside a nested function only leaves that function.
+    const nested = await t.run({ command: "function f { return 'from f' }; f; Write-Output after" }, ctx());
+    expect(nested.split(/\r?\n/)).toEqual(["Exit code: 0", "from f", "after"]);
+  }, 30000);
+
   it("formatted table output is not lost", async () => {
     const { t } = tool();
     const out = await t.run({ command: "Get-Location" }, ctx());
