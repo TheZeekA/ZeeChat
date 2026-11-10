@@ -2,6 +2,10 @@ import type { Settings, ToolDefinition } from "../types";
 
 export interface ToolContext {
   settings: Settings;
+  /** The turn's abort signal (set by runTurn): long-running tools should stop when it fires. */
+  signal?: AbortSignal;
+  /** Id of the tool call being run (set by runTurn). */
+  callId?: string;
 }
 
 export interface Tool {
