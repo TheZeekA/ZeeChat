@@ -139,6 +139,19 @@ export interface RunnerDeps {
   onDiagnostic?(d: ToolLoopDiagnostic): void;
   /** Extra meta for the new assistant message (compare mode: its compare group). */
   meta?: MessageMeta;
+  /** Tool rounds per turn (default MAX_TOOL_ROUNDS). */
+  maxToolRounds?: number;
+  /** Rounds with malformed tool calls the model may retry (default MAX_TOOL_REPAIRS). */
+  maxToolRepairs?: number;
+  /** Rounds in a row that learn nothing before the turn is finished (default MAX_STALLED_ROUNDS; 0 = never). */
+  maxStalledRounds?: number;
+  /** Run a round's calls one at a time in the model's order (default: concurrently). */
+  serialToolCalls?: boolean;
+  /**
+   * The system prompt, used as is instead of buildSystemPrompt (custom instructions, the chat's prompt and
+   * the tool guidance are not added).
+   */
+  systemPrompt?: string;
   signal: AbortSignal;
   now?: () => number;
   newId?: () => string;
@@ -336,7 +349,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   };
 
   // Cache-friendly prompt: byte-stable system prompt and tool definitions (sorted, stable key order).
-  const baseSystem = buildSystemPrompt(deps.settings, deps.conv, tools.length > 0);
+  const baseSystem = deps.systemPrompt ?? buildSystemPrompt(deps.settings, deps.conv, tools.length > 0);
+  const maxToolRounds = deps.maxToolRounds ?? MAX_TOOL_ROUNDS;
+  const maxToolRepairs = deps.maxToolRepairs ?? MAX_TOOL_REPAIRS;
+  const maxStalledRounds = deps.maxStalledRounds ?? MAX_STALLED_ROUNDS;
   const toolDefs = tools.length ? stableToolDefinitions(tools.map((t) => t.definition)) : undefined;
   const params = requestParams(deps.cfg, deps.conv.modelId, deps.settings, deps.conv);
   /** Cooler sampling for the rounds that answer a tool result (local providers; see toolRoundTemperature). */
@@ -681,6 +697,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const runCalls = async (round: number, calls: CompletedToolCall[], callParts: ToolCallPart[]) => {
     const firstInBatch = new Map<string, number>();
     const pending: Array<Promise<CallOutcome>> = [];
+    /** serialToolCalls: the previous call's run; each run starts after it (the checks below are unchanged). */
+    let chain: Promise<unknown> | undefined = deps.serialToolCalls ? Promise.resolve() : undefined;
     calls.forEach((c, i) => {
       pending[i] = (async (): Promise<CallOutcome> => {
         const problem = invalidToolCall(c, tools);
@@ -697,11 +715,17 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         if (d.kind === "repeat") return { content: repeatNotice(c.name, d.content), isError: d.isError, skipped: true, decision: "repeat" };
         if (d.kind === "similar") return { content: similarNotice(d.earlier), isError: false, skipped: true, decision: "similar" };
         if (d.kind === "unavailable") return { content: unavailableNotice(c.name, d.content), isError: true, skipped: true, decision: "unavailable" };
-        const t0 = now();
         const tool = tools.find((t) => t.definition.name === c.name);
-        const r = await executeTool(tool, c.name, c.args, { settings: deps.settings });
-        guard.record(c.name, c.args, r);
-        return { ...r, decision: d.retry ? "retry" : "run", ms: now() - t0 };
+        const execute = async (): Promise<CallOutcome> => {
+          const t0 = now();
+          const r = await executeTool(tool, c.name, c.args, { settings: deps.settings, signal: deps.signal, callId: c.id });
+          guard.record(c.name, c.args, r);
+          return { ...r, decision: d.retry ? "retry" : "run", ms: now() - t0 };
+        };
+        if (!chain) return execute();
+        const run = chain.then(execute);
+        chain = run.catch(() => undefined);
+        return run;
       })();
     });
     const results = await Promise.all(pending);
@@ -749,7 +773,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     return finish({
       error:
         (reason === "budget"
-          ? `Tool loop limit reached (${MAX_TOOL_ROUNDS} rounds) and the model didn't write an answer from what it found.`
+          ? `Tool loop limit reached (${maxToolRounds} rounds) and the model didn't write an answer from what it found.`
           : reason === "stalled"
             ? "The last lookups found nothing and the model didn't write an answer from what it found."
             : "The model kept repeating the same lookups and didn't write an answer from what it found.") +
@@ -758,7 +782,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     });
   };
 
-  for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
+  for (let round = 1; round <= maxToolRounds; round++) {
     /** This round's parts start here (the history snapshot holds only this round's text and calls). */
     const roundStart = round === 1 ? 0 : assistant.parts.length;
     const r = await streamRound(round, false);
@@ -809,7 +833,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
 
     if (deps.signal.aborted) return finish({ finishReason: "aborted" });
     const invalid = results.filter((res) => res.decision === "invalid").map((res) => res.content);
-    if (invalid.length && ++repairRounds > MAX_TOOL_REPAIRS) {
+    if (invalid.length && ++repairRounds > maxToolRepairs) {
       // The problem without the schema (that part is for the model).
       const detail = invalid[0]
         .replace(/^Error: /, "")
@@ -830,10 +854,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     }
     // Nothing learned for several rounds in a row (searches finding nothing, failures, skipped repeats).
     stalled = valid.length && valid.every((res) => res.skipped || res.isError || isEmptyResult(res.content)) ? stalled + 1 : 0;
-    if (stalled >= MAX_STALLED_ROUNDS) return finalize("stalled", round + 1);
+    if (maxStalledRounds > 0 && stalled >= maxStalledRounds) return finalize("stalled", round + 1);
   }
 
-  return finalize("budget", MAX_TOOL_ROUNDS + 1);
+  return finalize("budget", maxToolRounds + 1);
 }
 
 interface CallOutcome {

@@ -1,0 +1,227 @@
+// Opt-in RunnerDeps / ToolContext parameters for agent turns (terminal client). Defaults keep chat behaviour.
+
+import { runTurn, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
+import { DEFAULT_SETTINGS } from "./settingsDefaults";
+import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
+import type { Tool, ToolContext } from "./tools/types";
+
+const conv: Conversation = { id: "c", title: "New chat", createdAt: 1, updatedAt: 1, providerId: "p", modelId: "m", pinned: false, archived: false };
+const cfg: ProviderConfig = { id: "p", kind: "openai", name: "Fake", baseUrl: "http://x", hasApiKey: false, enabled: true, models: [] };
+const user: Message = { id: "u1", conversationId: "c", role: "user", createdAt: 10, parts: [{ type: "text", text: "hi" }] };
+
+/** Adapter that replays one script per chat() call and records every request. */
+function fakeAdapter(scripts: StreamEvent[][]): ProviderAdapter & { requests: ChatRequest[] } {
+  const requests: ChatRequest[] = [];
+  let call = 0;
+  return {
+    kind: "openai",
+    requests,
+    listModels: async () => [],
+    async *chat(_cfg, _key, req) {
+      requests.push(req);
+      for (const e of scripts[Math.min(call++, scripts.length - 1)]) yield e;
+    },
+  };
+}
+
+/** A non-lookup tool (the repeat guard never skips it) that records its calls and contexts. */
+function recordingTool(name = "read_file", result: (args: Record<string, unknown>) => string = (a) => `contents of ${String(a.path)}`) {
+  const calls: Array<{ args: Record<string, unknown>; ctx: ToolContext }> = [];
+  const tool: Tool = {
+    definition: { name, description: "read", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
+    async run(args, ctx) {
+      calls.push({ args, ctx });
+      return result(args);
+    },
+  };
+  return { tool, calls };
+}
+
+const callTool = (id: string, args: string, name = "read_file"): StreamEvent[] => [
+  { type: "tool_call", index: 0, id, name, argsDelta: args },
+  { type: "done", finishReason: "tool_calls" },
+];
+const answer = (text: string): StreamEvent[] => [{ type: "text", delta: text }, { type: "done", finishReason: "stop" }];
+/** `n` rounds that each read a different file, then an answer. */
+const reads = (n: number, last = answer("all done")): StreamEvent[][] => [
+  ...Array.from({ length: n }, (_, i) => callTool(`r${i}`, JSON.stringify({ path: `f${i}.ts` }))),
+  last,
+];
+
+function makeDeps(adapter: ProviderAdapter, overrides: Partial<RunnerDeps> = {}) {
+  let ids = 0;
+  const deps: RunnerDeps = {
+    adapter,
+    cfg,
+    settings: DEFAULT_SETTINGS,
+    conv,
+    messages: [user],
+    tools: [],
+    onAssistant: () => {},
+    onToolMessage: () => {},
+    persist: async () => {},
+    signal: new AbortController().signal,
+    now: () => 1000,
+    newId: () => `id${++ids}`,
+    ...overrides,
+  };
+  return deps;
+}
+
+const textOf = (m: Message) =>
+  m.parts
+    .filter((p): p is Extract<Message["parts"][number], { type: "text" }> => p.type === "text")
+    .map((p) => p.text)
+    .join("");
+
+test("maxToolRounds allows more than 8 rounds", async () => {
+  const { tool, calls } = recordingTool();
+  const adapter = fakeAdapter(reads(12));
+  const final = await runTurn(makeDeps(adapter, { tools: [tool], maxToolRounds: 20 }));
+  expect(calls).toHaveLength(12);
+  expect(adapter.requests).toHaveLength(13);
+  expect(final.meta?.error).toBeUndefined();
+  expect(final.meta?.notices).toBeUndefined();
+  expect(textOf(final)).toBe("all done");
+});
+
+test("default still finalizes after 8 rounds", async () => {
+  const { tool, calls } = recordingTool();
+  const adapter = fakeAdapter(reads(12));
+  const final = await runTurn(makeDeps(adapter, { tools: [tool] }));
+  expect(MAX_TOOL_ROUNDS).toBe(8);
+  expect(calls).toHaveLength(8);
+  // 8 tool rounds + the tools-disabled finalization request (which gets another tool call: ignored).
+  expect(adapter.requests).toHaveLength(9);
+  expect(adapter.requests[8].toolChoice).toBe("none");
+  expect(final.meta?.finishReason).toBe("tool_loop_limit");
+  expect(final.meta?.error).toMatch(/^Tool loop limit reached \(8 rounds\)/);
+});
+
+test("maxToolRounds sets the budget and the limit text", async () => {
+  const { tool, calls } = recordingTool();
+  const adapter = fakeAdapter(reads(12));
+  const final = await runTurn(makeDeps(adapter, { tools: [tool], maxToolRounds: 3 }));
+  expect(calls).toHaveLength(3);
+  expect(adapter.requests).toHaveLength(4);
+  expect(final.meta?.error).toMatch(/^Tool loop limit reached \(3 rounds\)/);
+});
+
+test("maxStalledRounds 0 never finalizes on empty results", async () => {
+  const { tool, calls } = recordingTool("read_file", () => "");
+  const adapter = fakeAdapter(reads(5, answer("nothing there")));
+  const final = await runTurn(makeDeps(adapter, { tools: [tool], maxStalledRounds: 0 }));
+  expect(calls).toHaveLength(5);
+  expect(adapter.requests).toHaveLength(6);
+  expect(adapter.requests.every((r) => r.toolChoice === undefined)).toBe(true);
+  expect(final.meta?.error).toBeUndefined();
+  expect(textOf(final)).toBe("nothing there");
+
+  // Default: finalized after 3 empty rounds.
+  const { tool: t2, calls: c2 } = recordingTool("read_file", () => "");
+  const a2 = fakeAdapter(reads(5, answer("nothing there")));
+  await runTurn(makeDeps(a2, { tools: [t2] }));
+  expect(c2).toHaveLength(3);
+  expect(a2.requests[3].toolChoice).toBe("none");
+});
+
+test("maxToolRepairs raises the repair cap", async () => {
+  const { tool, calls } = recordingTool();
+  const bad = () => callTool("b", "{}");
+  const script = [bad(), bad(), bad(), bad(), callTool("g", '{"path":"a.ts"}'), answer("fixed")];
+
+  const final = await runTurn(makeDeps(fakeAdapter(script), { tools: [tool], maxToolRepairs: 5 }));
+  expect(calls).toHaveLength(1);
+  expect(final.meta?.error).toBeUndefined();
+  expect(textOf(final)).toBe("fixed");
+
+  // Default cap stops after MAX_TOOL_REPAIRS retries.
+  const dflt = await runTurn(makeDeps(fakeAdapter(script), { tools: [recordingTool().tool] }));
+  expect(dflt.meta?.finishReason).toBe("tool_error");
+  expect(dflt.meta?.error).toContain(`(${MAX_TOOL_REPAIRS + 1} attempts)`);
+});
+
+test("serialToolCalls runs calls in order without overlap", async () => {
+  const run = async (serial: boolean | undefined) => {
+    const log: string[] = [];
+    const tool: Tool = {
+      definition: { name: "slow", description: "slow", parameters: { type: "object", properties: { n: { type: "string" } } } },
+      async run(args) {
+        log.push(`start ${String(args.n)}`);
+        await new Promise((r) => setTimeout(r, 10));
+        log.push(`end ${String(args.n)}`);
+        return `done ${String(args.n)}`;
+      },
+    };
+    const adapter = fakeAdapter([
+      [
+        { type: "tool_call", index: 0, id: "a", name: "slow", argsDelta: '{"n":"a"}' },
+        { type: "tool_call", index: 1, id: "b", name: "slow", argsDelta: '{"n":"b"}' },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      answer("ok"),
+    ]);
+    const toolMessages: Message[] = [];
+    await runTurn(makeDeps(adapter, { tools: [tool], serialToolCalls: serial, onToolMessage: (m) => toolMessages.push(m) }));
+    const results = toolMessages[0].parts.map((p) => (p.type === "tool_result" ? `${p.toolCallId}:${p.content}` : ""));
+    return { log, results };
+  };
+  const serial = await run(true);
+  expect(serial.log).toEqual(["start a", "end a", "start b", "end b"]);
+  expect(serial.results).toEqual(["a:done a", "b:done b"]);
+  const parallel = await run(undefined);
+  expect(parallel.log).toEqual(["start a", "start b", "end a", "end b"]);
+  expect(parallel.results).toEqual(["a:done a", "b:done b"]);
+});
+
+test("serialToolCalls keeps batch-duplicate handling for lookups", async () => {
+  let runs = 0;
+  const search: Tool = {
+    definition: { name: "web_search", description: "search", parameters: { type: "object", properties: { query: { type: "string" } } } },
+    async run(args) {
+      runs++;
+      return `results for ${String(args.query)}`;
+    },
+  };
+  const adapter = fakeAdapter([
+    [
+      { type: "tool_call", index: 0, id: "a", name: "web_search", argsDelta: '{"query":"rust"}' },
+      { type: "tool_call", index: 1, id: "b", name: "web_search", argsDelta: '{"query":"rust"}' },
+      { type: "done", finishReason: "tool_calls" },
+    ],
+    answer("ok"),
+  ]);
+  const toolMessages: Message[] = [];
+  await runTurn(makeDeps(adapter, { tools: [search], serialToolCalls: true, onToolMessage: (m) => toolMessages.push(m) }));
+  expect(runs).toBe(1);
+  const parts = toolMessages[0].parts.filter((p) => p.type === "tool_result");
+  expect(parts.map((p) => p.toolCallId)).toEqual(["a", "b"]);
+  expect(parts[1].content).toContain("You already made this exact web_search call");
+  expect(parts[1].content).toContain("results for rust");
+});
+
+test("systemPrompt replaces the built prompt", async () => {
+  const { tool } = recordingTool();
+  const settings = { ...DEFAULT_SETTINGS, customInstructions: "CUSTOM INSTRUCTIONS" };
+  const adapter = fakeAdapter([callTool("r", '{"path":"a.ts"}'), answer("ok")]);
+  await runTurn(
+    makeDeps(adapter, { tools: [tool], settings, conv: { ...conv, systemPrompt: "CHAT PROMPT" }, systemPrompt: "You are a coding agent." }),
+  );
+  for (const req of adapter.requests) expect(req.system).toBe("You are a coding agent.");
+
+  // Default: built from the settings, the chat's prompt and the tool guidance.
+  const a2 = fakeAdapter([answer("ok")]);
+  await runTurn(makeDeps(a2, { tools: [tool], settings }));
+  expect(a2.requests[0].system).toContain("CUSTOM INSTRUCTIONS");
+});
+
+test("tools receive the turn signal and call id", async () => {
+  const { tool, calls } = recordingTool();
+  const signal = new AbortController().signal;
+  const adapter = fakeAdapter([callTool("call_42", '{"path":"a.ts"}'), answer("ok")]);
+  await runTurn(makeDeps(adapter, { tools: [tool], signal }));
+  expect(calls).toHaveLength(1);
+  expect(calls[0].ctx.signal).toBe(signal);
+  expect(calls[0].ctx.callId).toBe("call_42");
+  expect(calls[0].ctx.settings).toBe(DEFAULT_SETTINGS);
+});
