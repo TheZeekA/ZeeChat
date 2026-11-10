@@ -16,10 +16,15 @@ fn path_flag(args: &[String]) -> Option<i32> {
     if flag != "--add-to-path" && flag != "--remove-from-path" {
         return None;
     }
-    let Some(dir) = args.get(1).filter(|d| !d.trim().is_empty()) else {
-        eprintln!("zeechat-host: {flag} needs a directory argument");
+    // Exactly the flag plus one directory: an unquoted path with spaces would otherwise be cut.
+    let [_, dir] = args else {
+        eprintln!("zeechat-host: usage: {flag} <absolute directory> (quote paths containing spaces, no trailing backslash before the closing quote)");
         return Some(1);
     };
+    if !std::path::Path::new(dir.trim()).is_absolute() {
+        eprintln!("zeechat-host: {flag}: '{dir}' is not an absolute path");
+        return Some(1);
+    }
     let env = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
         r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
         KEY_READ | KEY_SET_VALUE,
