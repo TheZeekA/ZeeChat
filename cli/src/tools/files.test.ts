@@ -157,6 +157,29 @@ describe("edit", () => {
   });
 });
 
+describe("edit while the file changes", () => {
+  it("does not overwrite a file changed while the prompt was open", async () => {
+    await put("e.txt", "alpha\nbeta\n");
+    const out = await tools(changingGate("e.txt", "alpha\nbeta\nuser line\n")).run("edit", { path: "e.txt", old_string: "beta", new_string: "gamma" });
+    expect(out).toMatch(/^Error: e\.txt changed .*read it again/i);
+    expect(await bytes("e.txt")).toBe("alpha\nbeta\nuser line\n");
+  });
+
+  it("does not recreate a file deleted while the prompt was open", async () => {
+    await put("e.txt", "alpha\n");
+    const gate: PermissionGate = {
+      ...fakeGate(),
+      async askEdit() {
+        await fs.rm(path.join(root, "e.txt"));
+        return { kind: "allow" };
+      },
+    };
+    const out = await tools(gate).run("edit", { path: "e.txt", old_string: "alpha", new_string: "beta" });
+    expect(out).toMatch(/^Error: e\.txt changed .*read it again/i);
+    await expect(fs.stat(path.join(root, "e.txt"))).rejects.toThrow();
+  });
+});
+
 describe("write", () => {
   it("write keeps BOM and CRLF of an existing file", async () => {
     await put("w.txt", Buffer.from("﻿old\r\nfile\r\n", "utf8"));
@@ -184,7 +207,31 @@ describe("write", () => {
     expect(out).toBe("The user declined this action.");
     await expect(fs.stat(path.join(root, "n.txt"))).rejects.toThrow();
   });
+
+  it("does not overwrite a file changed while the prompt was open", async () => {
+    await put("w.txt", "old\n");
+    const out = await tools(changingGate("w.txt", "saved by the user\n")).run("write", { path: "w.txt", content: "new\n" });
+    expect(out).toMatch(/^Error: w\.txt changed .*read it again/i);
+    expect(await bytes("w.txt")).toBe("saved by the user\n");
+  });
+
+  it("does not overwrite a file created while the prompt was open", async () => {
+    const out = await tools(changingGate("n.txt", "made by the user\n")).run("write", { path: "n.txt", content: "new\n" });
+    expect(out).toMatch(/^Error: n\.txt changed .*read it again/i);
+    expect(await bytes("n.txt")).toBe("made by the user\n");
+  });
 });
+
+/** A gate that allows, but first changes `rel` on disk (the user saving it while the prompt is open). */
+function changingGate(rel: string, text: string): PermissionGate {
+  return {
+    ...fakeGate(),
+    async askEdit() {
+      await fs.writeFile(path.join(root, rel), text);
+      return { kind: "allow" };
+    },
+  };
+}
 
 describe("read", () => {
   it("read refuses binary", async () => {

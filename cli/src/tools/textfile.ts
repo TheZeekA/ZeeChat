@@ -49,6 +49,25 @@ export async function readTextFile(abs: string, opts: { lenient?: boolean } = {}
   return { text, eol: dominantEol(text), bom };
 }
 
+/**
+ * Whether the file at `abs` still holds exactly what was read (`undefined`: that it still does not
+ * exist). Checked after a permission prompt, so a file the user saved, created or deleted while it
+ * was open is not overwritten with an edit made against the old contents.
+ */
+export async function unchangedSince(abs: string, read: Pick<TextFile, "text" | "bom"> | undefined): Promise<boolean> {
+  let now: Buffer;
+  try {
+    now = await fs.readFile(abs);
+  } catch (e) {
+    return read === undefined && (e as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  return read !== undefined && now.equals(Buffer.from((read.bom ? "﻿" : "") + read.text, "utf8"));
+}
+
+/** The tool result when the file changed while its prompt was open (nothing was written). */
+export const changedText = (shown: string) =>
+  `Error: ${shown} changed on disk while waiting for approval, so nothing was written. Read it again and redo the change against its current contents.`;
+
 /** Writes `text` as UTF-8 exactly as given (plus a BOM when asked), creating parent folders. */
 export async function writeTextFile(abs: string, text: string, opts: { bom: boolean }): Promise<void> {
   await fs.mkdir(path.dirname(abs), { recursive: true });

@@ -3,7 +3,7 @@ import { denialText } from "../permissions/types";
 import { errMessage, strArg, type FileToolDeps } from "./common";
 import { changeSummary, makeDiff } from "./diff";
 import { guardPath } from "./paths";
-import { readTextFile, writeTextFile } from "./textfile";
+import { changedText, readTextFile, unchangedSince, writeTextFile } from "./textfile";
 
 type Eol = "\n" | "\r\n";
 
@@ -98,6 +98,7 @@ export function createEditTool(deps: FileToolDeps): Tool {
         const { diff, added, removed } = makeDiff(g.shown, text, out);
         const d = await deps.permissions.askEdit(g.abs, diff);
         if (d.kind === "deny") return denialText(d);
+        if (!(await unchangedSince(g.abs, file))) return changedText(g.shown);
         await writeTextFile(g.abs, out, { bom: file.bom });
         const n = args.replace_all === true && count > 1 ? ` (${count} places)` : "";
         return `Edited ${g.shown}${n}: ${changeSummary(added, removed)}`;
