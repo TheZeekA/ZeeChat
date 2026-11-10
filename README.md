@@ -355,7 +355,8 @@ zeechat --model "My Ollama/qwen3:8b"   # or pick one: <provider>/<model>
 
 The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window after installing so it picks that up. The terminal uses the providers, keys and models you set up in the desktop app, so add a provider there first. It works in that folder: it can read and search files, edit them and run PowerShell commands, and shows each step as it goes.
 
-- **Permissions:** every edit shows a diff and every command is shown before it runs. Allow it once, allow all edits for the session, or deny it (optionally telling the model why). For commands you trust, *Always allow* remembers them for that folder.
+- **Permissions:** every edit shows a diff and every command is shown before it runs. Allow it once, allow all edits for the session, or deny it (optionally telling the model why). For commands you trust, *Always allow* remembers them for that folder. A long command or diff scrolls with PgUp/PgDn, and allowing it is only offered once you have read to the end.
+- **MCP tools:** the terminal asks before each MCP tool call. In this version an MCP tool can be allowed once or for the rest of the session only; there is no *Always allow* for MCP tools yet. Session approvals (edits and MCP tools) end with `/new`.
 - **Commands:** `/model` switches model, `/new` starts a fresh session in the same folder, `/help` lists the keys, `/exit` quits.
 - **Keys:** Enter sends, Ctrl+J adds a line, Esc stops the reply, PgUp/PgDn scroll, Tab shows diffs and command output, Ctrl+C twice quits.
 
