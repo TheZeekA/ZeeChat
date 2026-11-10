@@ -1,7 +1,9 @@
 // The permission gate every edit, write, shell command, MCP call and outside-folder access
 // goes through. Prompts are shown one at a time: a second ask waits for the first answer.
 
+import fs from "node:fs";
 import path from "node:path";
+import { isInside } from "../tools/paths";
 import { isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
 import type { PermissionStore } from "./store";
 import type { Decision, PermissionGate, PromptAnswer, PromptOption, PromptRequest } from "./types";
@@ -44,13 +46,14 @@ export class Gate implements PermissionGate {
 
   askEdit(file: string, diff: string): Promise<Decision> {
     return this.serial(async () => {
-      const inside = this.isInside(file);
+      const root = this.rootOf(file);
+      const inside = root !== undefined;
       if (inside && this.sessionEdits) return ALLOW;
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
       if (inside) options.push({ value: "session", label: "Allow all edits this session" });
       options.push(DENY);
       // Inside the folder the title names the file as the transcript does (relative); outside, in full.
-      const shown = inside ? path.relative(path.resolve(this.folder), path.resolve(file)) : file;
+      const shown = inside ? path.relative(root, path.resolve(file)) : file;
       const a = await this.ask({ kind: "edit", title: `Edit ${shown}`, detail: diff, options });
       if (a.option === "session") this.sessionEdits = true;
       return decide(a);
@@ -139,9 +142,21 @@ export class Gate implements PermissionGate {
     return run;
   }
 
-  private isInside(file: string): boolean {
-    const rel = path.relative(path.resolve(this.folder), path.resolve(file));
-    return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  /** The folder's real path (junctions, subst and mapped drives resolved), as the tools' paths are. */
+  private realFolder: string | undefined;
+
+  /** The root `file` is inside: the folder as given or its real path. */
+  private rootOf(file: string): string | undefined {
+    const given = path.resolve(this.folder);
+    if (isInside(given, file)) return given;
+    if (this.realFolder === undefined) {
+      try {
+        this.realFolder = fs.realpathSync.native(given);
+      } catch {
+        this.realFolder = given;
+      }
+    }
+    return isInside(this.realFolder, file) ? this.realFolder : undefined;
   }
 }
 

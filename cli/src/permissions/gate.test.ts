@@ -71,6 +71,25 @@ describe("Gate", () => {
     expect(asked.map((r) => r.kind)).toEqual(["edit", "mcp", "shell", "edit", "mcp"]);
   });
 
+  it("a folder opened through a junction: an edit at the real path is inside it", async () => {
+    const real = path.join(tmp, "real");
+    await fs.mkdir(path.join(real, "src"), { recursive: true });
+    const link = path.join(tmp, "link");
+    await fs.symlink(real, link, "junction");
+    const store = new PermissionStore(file);
+    await store.load();
+    const s = scripted({ option: "session" });
+    const gate = new Gate(link, store, s.prompt);
+    // Tools pass real paths (paths.resolvePath follows the junction).
+    const abs = path.join(await fs.realpath(real), "src", "a.ts");
+    expect(await gate.askEdit(abs, "d")).toEqual({ kind: "allow" });
+    expect(s.asked[0].title).toBe(`Edit ${path.join("src", "a.ts")}`);
+    expect(values(s.asked[0])).toEqual(["once", "session", "deny"]);
+    // ...and the session approval covers it from then on.
+    expect(await gate.askEdit(path.join(await fs.realpath(real), "b.ts"), "d")).toEqual({ kind: "allow" });
+    expect(s.asked).toHaveLength(1);
+  });
+
   it("edit prompt names a file in the folder relative to it, one outside in full", async () => {
     const { gate, asked } = await makeGate({ option: "once" }, { option: "once" });
     await gate.askEdit(path.join(folder, "src", "a.ts"), "d");
