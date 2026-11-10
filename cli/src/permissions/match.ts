@@ -193,13 +193,27 @@ export function isBlanketRule(rule: string): boolean {
 
 const PACKAGE_MANAGERS = new Set(["npm", "yarn", "pnpm"]);
 /** Package-manager options that choose what runs (`--script-shell=calc.exe`). */
-const RUNNER_OPTIONS = ["--script-shell", "--node-options", "--userconfig", "--globalconfig"];
+const RUNNER_OPTIONS = ["script-shell", "node-options", "userconfig", "globalconfig"];
+
+/**
+ * True for an option word that npm could read as a runner option. Quotes are removed first
+ * (PowerShell strips them before npm sees the word), and since npm's parser accepts
+ * unambiguous abbreviations, any dashed name of 2+ characters that is a prefix of a runner
+ * option (`--script-sh`, `--us`) is refused, as is one that extends it (`--userconfigX`).
+ */
+function isRunnerOption(word: string): boolean {
+  const m = /^-+([^=]*)/.exec(word.toLowerCase());
+  if (!m) return false;
+  const name = m[1];
+  return RUNNER_OPTIONS.some((o) => (name.length >= 2 && o.startsWith(name)) || name.startsWith(o));
+}
 
 function matches(part: string[], rule: string[]): boolean {
   if (PACKAGE_MANAGERS.has(commandName(part[0]))) {
-    const end = part.indexOf("--");
-    const own = end === -1 ? part : part.slice(0, end);
-    if (own.some((w) => RUNNER_OPTIONS.some((o) => w.toLowerCase().startsWith(o)))) return false;
+    const bare = part.map((w) => w.replace(/["']/g, ""));
+    const end = bare.indexOf("--");
+    const own = end === -1 ? bare : bare.slice(0, end);
+    if (own.some(isRunnerOption)) return false;
   }
   if (part.length < rule.length) return false;
   if (part[0].toLowerCase() !== rule[0].toLowerCase()) return false;
