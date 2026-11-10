@@ -1,0 +1,226 @@
+import { render } from "ink-testing-library";
+import { describe, expect, it, vi } from "vitest";
+import type { Message } from "../../../src/engine/types";
+import type { SessionUi } from "../agent/session";
+import type { ModelRef } from "../config/state";
+import { App, type ModelChoice, type SessionLike } from "./App";
+import { PromptBridge } from "./promptBridge";
+import { tick } from "./testkit";
+
+const MODEL: ModelRef = { providerId: "p1", modelId: "m1" };
+const MODELS: ModelChoice[] = [
+  { ref: MODEL, label: "m1", provider: "Local" },
+  { ref: { providerId: "p1", modelId: "m2" }, label: "m2", provider: "Local" },
+];
+
+const reply = (text: string, tokensIn?: number): Message => ({
+  id: "a1",
+  conversationId: "s",
+  role: "assistant",
+  createdAt: 1,
+  parts: [{ type: "text", text }],
+  ...(tokensIn ? { meta: { tokensIn } } : {}),
+});
+
+function fakeSession(answer = "Hi there") {
+  const sent: string[] = [];
+  return {
+    sent,
+    async send(text: string, ui: SessionUi): Promise<void> {
+      sent.push(text);
+      ui.onAssistant(reply(answer, 2_000));
+    },
+    stop: vi.fn<() => void>(),
+    setModel: vi.fn<(m: ModelRef) => void>(),
+    dispose: vi.fn(async () => {}),
+  };
+}
+
+function setup(opts: { limit?: number } = {}) {
+  const sessions: ReturnType<typeof fakeSession>[] = [];
+  const createSession = vi.fn(() => {
+    const s = fakeSession(sessions.length === 0 ? "Hi there" : "Fresh start");
+    sessions.push(s);
+    return s;
+  });
+  const onExit = vi.fn();
+  const onModelChange = vi.fn();
+  const prompts = new PromptBridge();
+  const r = render(
+    <App
+      folder={"G:\\projects\\shop-api"}
+      models={MODELS}
+      initialModel={MODEL}
+      createSession={createSession}
+      prompts={prompts}
+      contextLimit={() => opts.limit}
+      onModelChange={onModelChange}
+      onExit={onExit}
+    />,
+  );
+  return { ...r, sessions, createSession, onExit, onModelChange, prompts };
+}
+
+async function type(stdin: { write(s: string): void }, text: string) {
+  stdin.write(text);
+  await tick(40);
+  stdin.write("\r");
+  await tick(80);
+}
+
+describe("App", () => {
+  it("shows the header, the folder and the model", async () => {
+    const { lastFrame } = setup();
+    await tick(10);
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("ZeeChat");
+    expect(frame).toContain("G:\\projects\\shop-api");
+    expect(frame).toContain("m1");
+    expect(frame).toContain("Enter send · Esc stop · /help");
+  });
+
+  it("sends a message and shows the reply and the context used", async () => {
+    const { stdin, lastFrame, sessions } = setup({ limit: 10_000 });
+    await tick(10);
+    await type(stdin, "hello");
+    expect(sessions[0].sent).toEqual(["hello"]);
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("> hello");
+    expect(frame).toContain("Hi there");
+    expect(frame).toContain("20% context used");
+  });
+
+  it("calls session.stop() on Esc", async () => {
+    const { stdin, sessions } = setup();
+    await tick(10);
+    stdin.write("\x1b");
+    await tick();
+    expect(sessions[0].stop).toHaveBeenCalled();
+  });
+
+  it("resets the transcript on /new", async () => {
+    const { stdin, lastFrame, sessions, createSession } = setup();
+    await tick(10);
+    await type(stdin, "hello");
+    expect(lastFrame()).toContain("Hi there");
+    await type(stdin, "/new");
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(sessions[0].dispose).toHaveBeenCalled();
+    const frame = lastFrame() ?? "";
+    expect(frame).not.toContain("Hi there");
+    expect(frame).not.toContain("> hello");
+    await type(stdin, "again");
+    expect(sessions[1].sent).toEqual(["again"]);
+    expect(lastFrame()).toContain("Fresh start");
+  });
+
+  it("exits on Ctrl+C twice, warning after the first", async () => {
+    const { stdin, lastFrame, onExit } = setup();
+    await tick(10);
+    stdin.write("\x03");
+    await tick();
+    expect(lastFrame()).toContain("Press Ctrl+C again to exit");
+    expect(onExit).not.toHaveBeenCalled();
+    stdin.write("\x03");
+    await tick();
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("exits on /exit", async () => {
+    const { stdin, onExit } = setup();
+    await tick(10);
+    await type(stdin, "/exit");
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists the commands on /help", async () => {
+    const { stdin, lastFrame } = setup();
+    await tick(10);
+    await type(stdin, "/help");
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("/model");
+    expect(frame).toContain("/new");
+  });
+
+  it("switches model with /model", async () => {
+    const { stdin, lastFrame, sessions, onModelChange } = setup();
+    await tick(10);
+    await type(stdin, "/model");
+    expect(lastFrame()).toContain("Local/m2");
+    stdin.write("\x1b[B");
+    await tick(20);
+    stdin.write("\r");
+    await tick();
+    expect(sessions[0].setModel).toHaveBeenCalledWith({ providerId: "p1", modelId: "m2" });
+    expect(onModelChange).toHaveBeenCalledWith({ providerId: "p1", modelId: "m2" });
+    expect(lastFrame()).toContain("m2");
+  });
+
+  it("scrolls with PgUp and PgDn and follows the bottom again", async () => {
+    const createSession = () => fakeSession();
+    const notices = Array.from({ length: 60 }, (_, i) => `notice number ${i}`);
+    const { stdin, lastFrame } = render(
+      <App folder="C:\\p" models={MODELS} initialModel={MODEL} createSession={createSession} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} notices={notices} />,
+    );
+    await tick(10);
+    expect(lastFrame()).toContain("notice number 59");
+    expect(lastFrame()).not.toContain("notice number 0\n");
+    stdin.write("\x1b[5~");
+    await tick(20);
+    expect(lastFrame()).not.toContain("notice number 59");
+    expect(lastFrame()).toContain("PgDn to follow");
+    for (let i = 0; i < 20; i++) stdin.write("\x1b[6~");
+    await tick(20);
+    expect(lastFrame()).toContain("notice number 59");
+  });
+
+  it("expands thinking with Tab", async () => {
+    const createSession = (): SessionLike => ({
+      async send(_t: string, ui: SessionUi) {
+        ui.onAssistant({ ...reply("Done"), parts: [{ type: "reasoning", text: "secret plan" }, { type: "text", text: "Done" }] });
+      },
+      stop() {},
+      setModel() {},
+      async dispose() {},
+    });
+    const { stdin, lastFrame } = render(
+      <App folder="C:\\p" models={MODELS} initialModel={MODEL} createSession={createSession} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} />,
+    );
+    await tick(10);
+    await type(stdin, "go");
+    expect(lastFrame()).toContain("Thinking…");
+    expect(lastFrame()).not.toContain("secret plan");
+    stdin.write("\t");
+    await tick(20);
+    expect(lastFrame()).toContain("secret plan");
+  });
+
+  it("replaces the input with a permission prompt until answered", async () => {
+    const { stdin, lastFrame, prompts } = setup();
+    await tick(10);
+    const answer = prompts.ask({
+      kind: "shell",
+      title: "Run a shell command",
+      detail: "npm test",
+      options: [{ value: "once", label: "Allow once" }, { value: "deny", label: "Deny" }],
+    });
+    await tick();
+    expect(lastFrame()).toContain("Run a shell command");
+    stdin.write("1");
+    await expect(answer).resolves.toEqual({ option: "once" });
+    await tick();
+    expect(lastFrame()).not.toContain("Run a shell command");
+  });
+
+  it("closes the permission prompt when its signal aborts", async () => {
+    const { lastFrame, prompts } = setup();
+    await tick(10);
+    const ac = new AbortController();
+    void prompts.ask({ kind: "outside", title: "read: a path outside the project folder", detail: "C:\\x", options: [{ value: "once", label: "Allow once" }, { value: "deny", label: "Deny" }] }, ac.signal);
+    await tick();
+    expect(lastFrame()).toContain("outside the project folder");
+    ac.abort();
+    await tick();
+    expect(lastFrame()).not.toContain("outside the project folder");
+  });
+});

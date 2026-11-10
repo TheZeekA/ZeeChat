@@ -1,0 +1,25 @@
+import { render } from "ink-testing-library";
+import { describe, expect, it } from "vitest";
+import { Footer, contextText } from "./Footer";
+
+describe("Footer", () => {
+  it("shows the keys on the left", () => {
+    expect(render(<Footer width={80} />).lastFrame()).toContain("Enter send · Esc stop · /help");
+  });
+
+  it("shows the percentage when the context limit is known", () => {
+    expect(render(<Footer width={80} used={18_000} limit={100_000} />).lastFrame()).toContain("18% context used");
+  });
+
+  it("shows tokens when the limit is unknown", () => {
+    expect(render(<Footer width={80} used={18_400} />).lastFrame()).toContain("18k tokens");
+    expect(contextText(1_234, undefined)).toBe("1.2k tokens");
+    expect(contextText(undefined, 8192)).toBe("");
+  });
+
+  it("replaces the keys with a hint when given", () => {
+    const frame = render(<Footer width={80} hint="Press Ctrl+C again to exit" />).lastFrame() ?? "";
+    expect(frame).toContain("Press Ctrl+C again to exit");
+    expect(frame).not.toContain("Enter send");
+  });
+});
