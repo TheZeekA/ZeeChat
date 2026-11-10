@@ -195,8 +195,35 @@ impl Db {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        // rusqlite already defaults to 5 s; stated explicitly because the desktop app and the
+        // terminal's host share this file and must wait for each other's write locks, not fail.
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        // Refuse a newer schema before anything (even the journal mode) touches the file.
+        check_schema_version(&conn)?;
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         Self::init(conn)
+    }
+
+    /// Opens `path`; when that fails (corrupt file, newer schema…) asks `start_fresh` what to do.
+    /// `true` moves the unreadable file (and its -wal/-shm) aside as `<name>.corrupt-<timestamp>`,
+    /// so nothing is lost, and opens a new empty database; `false` returns `Ok(None)` (quit).
+    pub fn open_with_recovery(path: &Path, start_fresh: impl FnOnce(&AppError) -> bool) -> AppResult<Option<Db>> {
+        let err = match Self::open(path) {
+            Ok(db) => return Ok(Some(db)),
+            Err(e) => e,
+        };
+        if !start_fresh(&err) {
+            return Ok(None);
+        }
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let file = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "zeechat.db".into());
+        for suffix in ["", "-wal", "-shm"] {
+            let from = path.with_file_name(format!("{file}{suffix}"));
+            if from.exists() {
+                std::fs::rename(&from, path.with_file_name(format!("{file}.corrupt-{stamp}{suffix}")))?;
+            }
+        }
+        Self::open(path).map(Some)
     }
 
     pub fn open_in_memory() -> AppResult<Db> {
@@ -204,8 +231,16 @@ impl Db {
     }
 
     fn init(conn: Connection) -> AppResult<Db> {
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        // secure_delete zeroes freed pages so deleted messages don't linger in the file.
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         migrate(&conn)?;
+        // FTS5 normally only marks deleted rows in its index; 'secure-delete' removes their tokens
+        // too (persistent per table; a no-op when already set).
+        conn.execute_batch(
+            "INSERT INTO messages_fts(messages_fts, rank) VALUES('secure-delete', 1); \
+             INSERT INTO conversations_fts(conversations_fts, rank) VALUES('secure-delete', 1); \
+             INSERT INTO kb_chunks_fts(kb_chunks_fts, rank) VALUES('secure-delete', 1);",
+        )?;
         Ok(Db(Mutex::new(conn)))
     }
 
@@ -215,6 +250,17 @@ impl Db {
             .lock()
             .map_err(|_| AppError::Db { message: "database lock poisoned".into() })?;
         f(&conn)
+    }
+
+    /// Like `with`, but inside a transaction: every statement `f` runs commits together, and an
+    /// error anywhere rolls all of them back, so a failed multi-step write leaves no partial state.
+    pub(crate) fn tx<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let out = f(&tx)?;
+            tx.commit()?;
+            Ok(out)
+        })
     }
 
     // ---- conversations -------------------------------------------------
@@ -244,7 +290,7 @@ impl Db {
     }
 
     pub fn create_conversation(&self, conv: Conversation) -> AppResult<()> {
-        self.with(|c| {
+        self.tx(|c| {
             c.execute(
                 "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -259,7 +305,7 @@ impl Db {
     }
 
     pub fn update_conversation(&self, conv: Conversation) -> AppResult<()> {
-        self.with(|c| {
+        self.tx(|c| {
             let n = c.execute(
                 "UPDATE conversations SET title = ?2, created_at = ?3, updated_at = ?4, provider_id = ?5, model_id = ?6, \
                  system_prompt = ?7, pinned = ?8, archived = ?9, params = ?10 WHERE id = ?1",
@@ -278,21 +324,36 @@ impl Db {
     }
 
     pub fn delete_conversation(&self, id: &str) -> AppResult<()> {
-        self.with(|c| {
+        self.tx(|c| {
             c.execute("DELETE FROM messages_fts WHERE conversation_id = ?1", [id])?;
             c.execute("DELETE FROM conversations_fts WHERE conversation_id = ?1", [id])?;
             crate::kb::drop_chat_ephemeral(c, Some(id))?;
             c.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
             Ok(())
+        })?;
+        // secure_delete zeroes the pages; truncating the WAL also removes old copies of them.
+        self.with(|c| {
+            c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
         })
     }
 
     /// Removes every conversation, message and search index row. Providers and settings stay.
+    /// Afterwards the file is rebuilt (VACUUM) and the WAL emptied so the deleted text cannot be
+    /// recovered from `zeechat.db` with a hex editor.
     pub fn delete_all_conversations(&self) -> AppResult<()> {
-        self.with(|c| {
+        self.tx(|c| {
             crate::kb::drop_chat_ephemeral(c, None)?;
             c.execute_batch(
                 "DELETE FROM messages_fts; DELETE FROM conversations_fts; DELETE FROM messages; DELETE FROM conversations;",
+            )?;
+            Ok(())
+        })?;
+        self.with(|c| {
+            c.execute_batch(
+                "INSERT INTO messages_fts(messages_fts) VALUES('optimize'); \
+                 INSERT INTO conversations_fts(conversations_fts) VALUES('optimize'); \
+                 VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
             )?;
             Ok(())
         })
@@ -312,7 +373,7 @@ impl Db {
     }
 
     pub fn append_message(&self, m: Message) -> AppResult<()> {
-        self.with(|c| {
+        self.tx(|c| {
             c.execute(
                 "INSERT INTO messages (id, conversation_id, role, parts, created_at, parent_id, meta) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -328,7 +389,7 @@ impl Db {
     }
 
     pub fn update_message(&self, m: Message) -> AppResult<()> {
-        self.with(|c| {
+        self.tx(|c| {
             let n = c.execute(
                 "UPDATE messages SET role = ?2, parts = ?3, created_at = ?4, parent_id = ?5, meta = ?6 WHERE id = ?1",
                 params![m.id, m.role, m.parts.to_string(), m.created_at, m.parent_id, m.meta.as_ref().map(|v| v.to_string())],
@@ -359,7 +420,7 @@ impl Db {
     /// Deletes `message_id` and all its descendants (one branch of the tree); returns the deleted ids.
     /// Clears `active_leaf_id` when it pointed into the deleted branch.
     pub fn delete_subtree(&self, conversation_id: &str, message_id: &str) -> AppResult<Vec<String>> {
-        self.with(|c| {
+        self.tx(|c| {
             let ids: Vec<String> = {
                 let mut st = c.prepare(
                     "WITH RECURSIVE sub(id) AS ( \
@@ -384,7 +445,7 @@ impl Db {
 
     /// Deletes `message_id` and every message after it (by creation order) in the conversation.
     pub fn delete_messages_from(&self, conversation_id: &str, message_id: &str) -> AppResult<()> {
-        self.with(|c| {
+        self.tx(|c| {
             let anchor: Option<(i64, i64)> = c
                 .query_row(
                     "SELECT created_at, rowid FROM messages WHERE id = ?1 AND conversation_id = ?2",
@@ -404,6 +465,82 @@ impl Db {
             )?;
             Ok(())
         })
+    }
+
+    // ---- import --------------------------------------------------------
+
+    /// Imports a JSON export (`ExportBundle` in export.ts) in one transaction: a malformed file or a
+    /// failed insert imports nothing. Existing chats are never overwritten — a conversation whose id
+    /// is already taken (re-importing the same file, say) gets fresh ids for itself and its messages,
+    /// with parent links and the active leaf remapped. Returns the number of chats imported.
+    pub fn import_bundle(&self, json: &str) -> AppResult<usize> {
+        #[derive(Deserialize)]
+        struct Entry {
+            conversation: Conversation,
+            messages: Vec<Message>,
+        }
+        #[derive(Deserialize)]
+        struct Bundle {
+            app: String,
+            version: i64,
+            conversations: Vec<Entry>,
+        }
+        let bundle: Bundle = serde_json::from_str(json).map_err(|e| AppError::Db {
+            message: format!("This file isn't a ZeeChat chat export ({e})."),
+        })?;
+        if bundle.app != "ZeeChat" || bundle.version != 1 {
+            return Err(AppError::Db {
+                message: format!("Unsupported export: {} version {} (expected ZeeChat version 1).", bundle.app, bundle.version),
+            });
+        }
+        let count = bundle.conversations.len();
+        self.tx(|c| {
+            let taken = |table: &str, id: &str| -> AppResult<bool> {
+                Ok(c.query_row(&format!("SELECT 1 FROM {table} WHERE id = ?1"), [id], |_| Ok(())).optional()?.is_some())
+            };
+            let fresh_id = || uuid::Uuid::new_v4().to_string();
+            for Entry { mut conversation, mut messages } in bundle.conversations {
+                let remap_all = taken("conversations", &conversation.id)?;
+                if remap_all {
+                    conversation.id = fresh_id();
+                }
+                let mut ids = std::collections::HashMap::new();
+                for m in &messages {
+                    if ids.contains_key(&m.id) {
+                        return Err(AppError::Db {
+                            message: format!("Message {} appears more than once in the import; message ids must be unique.", m.id),
+                        });
+                    }
+                    let new_id = if remap_all || taken("messages", &m.id)? { fresh_id() } else { m.id.clone() };
+                    ids.insert(m.id.clone(), new_id);
+                }
+                let leaf = conversation.active_leaf_id.take().and_then(|l| ids.get(&l).cloned());
+                c.execute(
+                    "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params, active_leaf_id) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![conversation.id, conversation.title, conversation.created_at, conversation.updated_at, conversation.provider_id,
+                        conversation.model_id, conversation.system_prompt, conversation.pinned, conversation.archived, json_text(&conversation.params), leaf],
+                )?;
+                c.execute("INSERT INTO conversations_fts (conversation_id, title) VALUES (?1, ?2)", params![conversation.id, conversation.title])?;
+                for m in messages.iter_mut() {
+                    if !m.parts.is_array() {
+                        return Err(AppError::Db {
+                            message: format!("Message {} in the import has invalid content.", m.id),
+                        });
+                    }
+                    m.id = ids[&m.id].clone();
+                    m.parent_id = m.parent_id.as_ref().and_then(|p| ids.get(p).cloned());
+                    m.conversation_id = conversation.id.clone();
+                    c.execute(
+                        "INSERT INTO messages (id, conversation_id, role, parts, created_at, parent_id, meta) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![m.id, m.conversation_id, m.role, m.parts.to_string(), m.created_at, m.parent_id, m.meta.as_ref().map(|v| v.to_string())],
+                    )?;
+                    index_message(c, m)?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(count)
     }
 
     // ---- search --------------------------------------------------------
@@ -509,9 +646,27 @@ impl Db {
 
 /// Brings the schema up to date, one `PRAGMA user_version` step at a time. Each step runs in a
 /// transaction together with its version bump, so a failed step leaves the database untouched.
-fn migrate(conn: &Connection) -> AppResult<()> {
-    let steps: [&str; 5] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
+const SCHEMA_STEPS: [&str; 5] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
+
+/// Fails with a clear message when the file was written by a newer ZeeChat (after a downgrade);
+/// returns the current `user_version` otherwise.
+fn check_schema_version(conn: &Connection) -> AppResult<i64> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let known = SCHEMA_STEPS.len() as i64;
+    if version > known {
+        return Err(AppError::Db {
+            message: format!(
+                "This chat database was created by a newer version of ZeeChat (schema {version}; this version understands up to {known}). \
+                 Install the latest ZeeChat to open it. The file has not been changed."
+            ),
+        });
+    }
+    Ok(version)
+}
+
+fn migrate(conn: &Connection) -> AppResult<()> {
+    let steps = SCHEMA_STEPS;
+    let version = check_schema_version(conn)?;
     for (i, sql) in steps.iter().enumerate() {
         let target = i as i64 + 1;
         if version < target {
@@ -555,7 +710,10 @@ fn row_to_message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         id: r.get(0)?,
         conversation_id: r.get(1)?,
         role: r.get(2)?,
-        parts: serde_json::from_str(&parts).unwrap_or(Value::Array(vec![])),
+        parts: serde_json::from_str::<Value>(&parts)
+            .ok()
+            .filter(Value::is_array)
+            .unwrap_or_else(|| Value::Array(vec![])),
         created_at: r.get(4)?,
         parent_id: r.get(5)?,
         meta: meta.and_then(|m| serde_json::from_str(&m).ok()),
@@ -668,6 +826,15 @@ pub fn delete_subtree(db: State<'_, Db>, conversation_id: String, message_id: St
 pub fn delete_all_conversations(db: State<'_, Db>) -> AppResult<()> {
     db.delete_all_conversations()
 }
+/// Imports a JSON chat export chosen in the open dialog; returns how many chats were added.
+#[tauri::command]
+pub async fn import_conversations(db: State<'_, Db>, path: String) -> AppResult<usize> {
+    // Read off the async runtime; parsing and the transactional insert stay on this task.
+    let json = tauri::async_runtime::spawn_blocking(move || std::fs::read_to_string(&path))
+        .await
+        .map_err(|e| AppError::io(e.to_string()))??;
+    db.import_bundle(&json)
+}
 #[tauri::command]
 pub fn search_conversations(db: State<'_, Db>, q: String) -> AppResult<Vec<SearchHit>> {
     db.search_conversations(&q)
@@ -764,6 +931,23 @@ mod tests {
         }
         let ids: Vec<String> = db.list_conversations(false).unwrap().into_iter().map(|c| c.id).collect();
         assert_eq!(ids, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn import_rejects_messages_whose_parts_are_not_an_array() {
+        let db = Db::open_in_memory().unwrap();
+        let json = r#"{"app":"ZeeChat","version":1,"conversations":[{"conversation":{"id":"c","title":"t","createdAt":1,"updatedAt":1,"providerId":"p","modelId":"m","pinned":false,"archived":false},"messages":[{"id":"m1","conversationId":"c","role":"user","parts":"oops","createdAt":1}]}]}"#;
+        assert!(db.import_bundle(json).is_err());
+        assert!(db.list_conversations(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn import_rejects_duplicate_message_ids() {
+        let db = Db::open_in_memory().unwrap();
+        let json = r#"{"app":"ZeeChat","version":1,"conversations":[{"conversation":{"id":"c","title":"t","createdAt":1,"updatedAt":1,"providerId":"p","modelId":"m","pinned":false,"archived":false},"messages":[{"id":"m1","conversationId":"c","role":"user","parts":[],"createdAt":1},{"id":"m1","conversationId":"c","role":"user","parts":[],"createdAt":2}]}]}"#;
+        let err = db.import_bundle(json).unwrap_err().to_string();
+        assert!(err.contains("more than once"), "{err}");
+        assert!(db.list_conversations(true).unwrap().is_empty());
     }
 
     #[test]

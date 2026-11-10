@@ -71,9 +71,20 @@ function tokenize(src: string): Token[] {
   return out;
 }
 
+/** Guards the recursive-descent parser against a stack overflow from hostile model output. */
+const MAX_DEPTH = 100;
+
 class Parser {
   private pos = 0;
+  private depth = 0;
   constructor(private tokens: Token[]) {}
+
+  private enter() {
+    if (++this.depth > MAX_DEPTH) throw new Error("expression is too deeply nested");
+  }
+  private leave() {
+    this.depth--;
+  }
 
   private peek(): Token {
     return this.tokens[this.pos];
@@ -120,11 +131,17 @@ class Parser {
   private unary(): number {
     if (this.isOp("-")) {
       this.next();
-      return -this.unary();
+      this.enter();
+      const v = -this.unary();
+      this.leave();
+      return v;
     }
     if (this.isOp("+")) {
       this.next();
-      return this.unary();
+      this.enter();
+      const v = this.unary();
+      this.leave();
+      return v;
     }
     return this.power();
   }
@@ -134,7 +151,9 @@ class Parser {
     const base = this.atom();
     if (this.isOp("^")) {
       this.next();
+      this.enter();
       const exp = this.unary();
+      this.leave();
       return Math.pow(base, exp);
     }
     return base;
@@ -144,8 +163,10 @@ class Parser {
     const t = this.next();
     if (t.kind === "num") return t.value;
     if (t.kind === "lparen") {
+      this.enter();
       const v = this.expr();
       if (this.next().kind !== "rparen") throw new Error("expected )");
+      this.leave();
       return v;
     }
     if (t.kind === "id") {

@@ -61,6 +61,19 @@ describe("startRecording", () => {
     await expect(startRecording()).rejects.toThrow(/Microphone access was blocked.*Privacy & security/);
   });
 
+  it("releases the microphone when the recorder cannot start", async () => {
+    getUserMedia.mockResolvedValue({ getTracks: () => [track] });
+    class Broken {
+      static isTypeSupported = () => true;
+      constructor() {
+        throw new Error("nope");
+      }
+    }
+    vi.stubGlobal("MediaRecorder", Broken);
+    await expect(startRecording()).rejects.toThrow(/Couldn't start recording: nope/);
+    expect(track.stop).toHaveBeenCalled();
+  });
+
   it("fails clearly without MediaRecorder", async () => {
     vi.stubGlobal("MediaRecorder", undefined);
     await expect(startRecording()).rejects.toThrow(/isn't available/);

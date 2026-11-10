@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { buildAgentSystemPrompt } from "./systemPrompt";
+
+const env = { folder: "C:\\work\\proj", shellName: "PowerShell 7", isGitRepo: true, date: "2026-11-11", os: "Windows 11" };
+
+describe("buildAgentSystemPrompt", () => {
+  it("contains the folder, shell and environment", () => {
+    const p = buildAgentSystemPrompt(env);
+    expect(p).toContain("C:\\work\\proj");
+    expect(p).toContain("PowerShell 7");
+    expect(p).toContain("2026-11-11");
+    expect(p).toContain("Windows 11");
+    expect(p).toMatch(/git repository: yes/i);
+    expect(buildAgentSystemPrompt({ ...env, isGitRepo: false })).toMatch(/git repository: no/i);
+  });
+
+  it("is identical across two calls with the same env", () => {
+    expect(buildAgentSystemPrompt({ ...env })).toBe(buildAgentSystemPrompt({ ...env }));
+  });
+
+  it("tells the model how to work", () => {
+    const p = buildAgentSystemPrompt(env);
+    expect(p).toMatch(/read`? .* before (you )?edit/i);
+    expect(p).toContain("`edit`");
+    expect(p).toMatch(/run the tests/i);
+  });
+});

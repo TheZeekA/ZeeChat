@@ -1,0 +1,358 @@
+// One terminal agent session: the conversation with the model in a project folder. `send` runs a
+// turn through the engine's runTurn with the agent options, and every change is written to
+// `<data dir>\cli\sessions\<folder hash>\<id>.json`. Nothing goes to the desktop's database.
+//
+// The permission gate is passed in ready to use: whoever builds it (main.tsx) must call
+// `PermissionStore.load()` first, since Gate does not.
+
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { contextLimitFor, requestParams } from "../../../src/engine/params";
+import { getAdapter, isLocalProvider } from "../../../src/engine/providers";
+import { runTurn, type LiveState, type RunnerDeps } from "../../../src/engine/runner";
+import { summarizeMessages } from "../../../src/engine/summarize";
+import { enabledTools } from "../../../src/engine/tools/registry";
+import type { Tool } from "../../../src/engine/tools/types";
+import type { ContextSummary, Conversation, Message, ProviderAdapter, ProviderKind } from "../../../src/engine/types";
+import type { LoadedConfig } from "../config/load";
+import { agentConvParams, smallContextWarning } from "../config/model";
+import { writeFileAtomic, type ModelRef } from "../config/state";
+import type { HostClient } from "../host/client";
+import { folderKey } from "../permissions/store";
+import { denialText, type Decision, type PermissionGate } from "../permissions/types";
+import { createFileTools } from "../tools/files";
+import { createShellTool, type ShellName } from "../tools/shell";
+import { buildAgentSystemPrompt, type AgentEnv } from "./systemPrompt";
+
+export interface SessionUi {
+  onAssistant(m: Message): void;
+  onToolMessage(m: Message): void;
+  onLive?(l: LiveState): void;
+  onNotice(text: string): void;
+}
+
+export interface AgentSessionOptions {
+  folder: string;
+  config: LoadedConfig;
+  host: HostClient;
+  gate: PermissionGate;
+  shell: { exe: string; name: string };
+  model: ModelRef;
+  dataDir: string;
+  /** Tests: a stand-in for the engine's runTurn. */
+  runTurn?: (deps: RunnerDeps) => Promise<Message>;
+  /** Tests: adapters by provider kind (default: the engine's). */
+  adapterFor?: (kind: ProviderKind) => ProviderAdapter;
+  /** Tests: fixed environment for the system prompt. */
+  env?: Partial<AgentEnv>;
+  now?: () => number;
+  /** Longest wait in dispose() for the turn and the session file (default 5000 ms). */
+  disposeTimeoutMs?: number;
+}
+
+/** Agent-turn options for the runner (see the design: long turns, ended by the user with Esc). */
+export const AGENT_RUN_OPTIONS = {
+  maxToolRounds: 200,
+  maxToolRepairs: 5,
+  maxStalledRounds: 0,
+  serialToolCalls: true,
+  pruneToolResults: true,
+} as const satisfies Partial<RunnerDeps>;
+
+/** What a tool gets when its permission prompt was closed because the user stopped the turn. */
+const STOPPED: Decision = { kind: "deny", reason: "The user stopped the turn." };
+
+export const SUMMARY_NOTICE = "Earlier messages were summarised to make room in the context window.";
+
+/** Folder of this project's session files: sha1 of the lower-case folder, first 12 hex digits. */
+export function sessionDir(dataDir: string, folder: string): string {
+  const hash = createHash("sha1").update(folderKey(folder)).digest("hex").slice(0, 12);
+  return path.join(dataDir, "cli", "sessions", hash);
+}
+
+/** Whether `folder` or a parent holds a `.git` (folder or worktree file). */
+function inGitRepo(folder: string): boolean {
+  for (let dir = path.resolve(folder); ; ) {
+    if (fs.existsSync(path.join(dir, ".git"))) return true;
+    const up = path.dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+}
+
+function localDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export class AgentSession {
+  readonly id = randomUUID();
+  messages: Message[] = [];
+
+  private readonly opts: AgentSessionOptions;
+  private readonly systemPrompt: string;
+  private readonly baseTools: Tool[];
+  private readonly file: string;
+  private readonly now: () => number;
+  private readonly createdAt: number;
+  private model: ModelRef;
+  private summary: ContextSummary | undefined;
+  private abort: AbortController | undefined;
+  private running: Promise<unknown> = Promise.resolve();
+  private writing: Promise<unknown> = Promise.resolve();
+  /** Models already warned about (no tools, small window): once per model per session. */
+  private warned = new Set<string>();
+  private saveFailed = false;
+  /** Counts stop() calls: a send queued before a stop never runs. */
+  private stops = 0;
+  /** The gate the tools use: every ask also ends as a denial when the turn is stopped. */
+  private readonly gate: PermissionGate;
+
+  constructor(opts: AgentSessionOptions) {
+    this.opts = opts;
+    this.now = opts.now ?? Date.now;
+    this.createdAt = this.now();
+    this.model = { ...opts.model };
+    this.systemPrompt = buildAgentSystemPrompt({
+      folder: opts.folder,
+      shellName: opts.shell.name,
+      isGitRepo: inGitRepo(opts.folder),
+      date: localDate(new Date(this.createdAt)),
+      os: `Windows ${os.release()}`,
+      ...opts.env,
+    });
+    // A fresh session (at start and on /new) starts without the last one's session approvals.
+    opts.gate.resetSession?.();
+    this.gate = this.stoppable(opts.gate);
+    this.baseTools = [
+      ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate }),
+      createShellTool({ root: opts.folder, shell: { exe: opts.shell.exe, name: opts.shell.name as ShellName }, permissions: this.gate }),
+    ];
+    this.file = path.join(sessionDir(opts.dataDir, opts.folder), `${this.id}.json`);
+  }
+
+  get currentModel(): ModelRef {
+    return { ...this.model };
+  }
+
+  setModel(m: ModelRef): void {
+    this.model = { ...m };
+  }
+
+  /** Runs one user turn. Resolves when the turn has ended (answered, stopped or failed). */
+  async send(text: string, ui: SessionUi): Promise<void> {
+    const stops = this.stops;
+    const turn = this.running.then(() => (stops === this.stops ? this.turn(text, ui) : undefined));
+    this.running = turn.catch(() => {});
+    await turn;
+  }
+
+  /**
+   * Stops the running turn (Esc): the model request, any running tool and any open permission
+   * prompt (answered as a denial). Sends still waiting behind it are dropped.
+   */
+  stop(): void {
+    this.stops++;
+    this.abort?.abort();
+    this.opts.gate.cancelPending?.();
+  }
+
+  /**
+   * Stops any turn and waits for it and for the session file to be written, at most
+   * `disposeTimeoutMs` (default 5 s) so exit never hangs on a turn that ignores the stop.
+   */
+  async dispose(): Promise<void> {
+    this.stop();
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<void>((r) => {
+      timer = setTimeout(r, this.opts.disposeTimeoutMs ?? 5000);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([this.running.then(() => this.writing), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async turn(text: string, ui: SessionUi): Promise<void> {
+    // Set before anything else, so a stop during the steps below is not lost.
+    const abort = new AbortController();
+    this.abort = abort;
+    try {
+      await this.runOne(text, ui, abort);
+    } finally {
+      if (this.abort === abort) this.abort = undefined;
+    }
+  }
+
+  private async runOne(text: string, ui: SessionUi, abort: AbortController): Promise<void> {
+    const { config } = this.opts;
+    const model = this.model;
+    const entry = config.providers.find((p) => p.cfg.id === model.providerId);
+    const info = entry?.cfg.models.find((m) => m.id === model.modelId);
+    if (!entry || !info) {
+      ui.onNotice(`The model ${model.modelId} is no longer available. Pick another model with /model.`);
+      return;
+    }
+    const { cfg, apiKey } = entry;
+    const key = `${cfg.id}/${info.id}`;
+
+    const conv: Conversation = {
+      id: this.id,
+      title: "",
+      createdAt: this.createdAt,
+      updatedAt: this.now(),
+      providerId: cfg.id,
+      modelId: info.id,
+      pinned: false,
+      archived: false,
+      params: { ...agentConvParams(cfg, info.id, config.settings), overflow: "summarize", ...(this.summary ? { contextSummary: this.summary } : {}) },
+    };
+
+    if (!this.warned.has(key)) {
+      this.warned.add(key);
+      if (info.tools === false) {
+        ui.onNotice(`${info.label || info.id} can't use tools, so it can chat but not read or change files. Pick another model with /model.`);
+      }
+      const small = smallContextWarning(contextLimitFor(cfg, info.id, config.settings, conv), isLocalProvider(cfg));
+      if (small) ui.onNotice(small);
+    }
+
+    // Stopped before the message went anywhere: drop it.
+    if (abort.signal.aborted) return;
+    const user: Message = {
+      id: randomUUID(),
+      conversationId: this.id,
+      role: "user",
+      createdAt: this.now(),
+      parts: [{ type: "text", text }],
+      ...(this.messages.length ? { parentId: this.messages[this.messages.length - 1].id } : {}),
+    };
+    this.messages.push(user);
+    await this.trySave(ui);
+
+    const adapter = (this.opts.adapterFor ?? getAdapter)(cfg.kind);
+    const deps: RunnerDeps = {
+      adapter,
+      cfg,
+      apiKey,
+      settings: config.settings,
+      conv,
+      messages: [...this.messages],
+      tools: this.tools(),
+      systemPrompt: this.systemPrompt,
+      ...AGENT_RUN_OPTIONS,
+      onAssistant: (m) => {
+        this.upsert(m);
+        ui.onAssistant(m);
+      },
+      onToolMessage: (m) => {
+        this.upsert(m);
+        ui.onToolMessage(m);
+      },
+      onLive: ui.onLive,
+      persist: async (m) => {
+        this.upsert(m);
+        await this.trySave(ui);
+      },
+      // Earlier turns that no longer fit are summarised by the same model, with its own window.
+      summarize: (msgs, previous, signal, maxTokens) => {
+        const { numCtx, keepAlive, reasoning } = requestParams(cfg, info.id, config.settings, conv);
+        return summarizeMessages({ adapter, cfg, apiKey, modelId: info.id, params: { numCtx, keepAlive, reasoning } }, msgs, previous, signal, maxTokens);
+      },
+      onSummary: async (summary) => {
+        this.summary = summary;
+        ui.onNotice(SUMMARY_NOTICE);
+      },
+      signal: abort.signal,
+      now: this.now,
+    };
+    try {
+      await (this.opts.runTurn ?? runTurn)(deps);
+    } finally {
+      await this.trySave(ui);
+    }
+  }
+
+  /**
+   * `gate` with every ask also settled as a denial once the running turn is stopped, so a tool
+   * waiting on an unanswered prompt returns and the runner ends the turn as aborted.
+   */
+  private stoppable(gate: PermissionGate): PermissionGate {
+    const race = (ask: () => Promise<Decision>): Promise<Decision> => {
+      const signal = this.abort?.signal;
+      if (!signal) return ask();
+      if (signal.aborted) return Promise.resolve(STOPPED);
+      return new Promise<Decision>((resolve, reject) => {
+        const onAbort = () => resolve(STOPPED);
+        signal.addEventListener("abort", onAbort, { once: true });
+        ask()
+          .then(resolve, reject)
+          .finally(() => signal.removeEventListener("abort", onAbort));
+      });
+    };
+    return {
+      askEdit: (file, diff) => race(() => gate.askEdit(file, diff)),
+      askShell: (command) => race(() => gate.askShell(command)),
+      askOutside: (tool, file) => race(() => gate.askOutside(tool, file)),
+      askMcp: (tool, args) => race(() => gate.askMcp(tool, args)),
+      cancelPending: () => gate.cancelPending?.(),
+    };
+  }
+
+  /** File tools, shell, the built-ins enabled in desktop settings, and the running MCP servers' tools (asking first). */
+  private tools(): Tool[] {
+    const extra = enabledTools(this.opts.config.settings).map((t) => (t.mcpServerId ? this.askFirst(t) : t));
+    return [...this.baseTools, ...extra];
+  }
+
+  private askFirst(tool: Tool): Tool {
+    const gate = this.gate;
+    return {
+      ...tool,
+      async run(args, ctx) {
+        const d = await gate.askMcp(tool.definition.name, args);
+        if (d.kind === "deny") return denialText(d);
+        return tool.run(args, ctx);
+      },
+    };
+  }
+
+  private upsert(m: Message): void {
+    const i = this.messages.findIndex((x) => x.id === m.id);
+    if (i >= 0) this.messages[i] = m;
+    else this.messages.push(m);
+  }
+
+  /** Saves; a failure is told once (the session goes on, it just isn't kept). */
+  private async trySave(ui: SessionUi): Promise<void> {
+    try {
+      await this.save();
+    } catch (e) {
+      if (this.saveFailed) return;
+      this.saveFailed = true;
+      ui.onNotice(`Couldn't save this session to ${this.file}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** Writes the whole session (atomically); writes are queued so the newest state lands last. */
+  private save(): Promise<void> {
+    const run = this.writing.then(() => {
+      const data = {
+        id: this.id,
+        folder: this.opts.folder,
+        createdAt: this.createdAt,
+        updatedAt: this.now(),
+        providerId: this.model.providerId,
+        modelId: this.model.modelId,
+        messages: this.messages,
+      };
+      return writeFileAtomic(this.file, JSON.stringify(data) + "\n");
+    });
+    this.writing = run.catch(() => {});
+    return run;
+  }
+}

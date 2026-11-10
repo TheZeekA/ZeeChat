@@ -17,6 +17,12 @@ function hostOf(url: unknown): string {
 
 function describe(p: ToolCallPart, mcpLabel: string | null): { icon: React.ReactNode; label: string } {
   const running = p.status === "running" || p.status === "pending";
+  // Not run: it repeated a lookup the model had already made in this turn.
+  if (p.status === "skipped") {
+    if (p.name === "web_search") return { icon: <Search />, label: `Skipped a repeated search for “${String(p.args.query ?? "")}”` };
+    if (p.name === "fetch_url") return { icon: <Globe />, label: `Skipped re-reading ${hostOf(p.args.url)}` };
+    return { icon: <Wrench />, label: `Skipped a repeated ${mcpLabel ?? p.name} call` };
+  }
   if (mcpLabel) return { icon: <Wrench />, label: `${running ? "Running" : "Ran"} ${mcpLabel}` };
   switch (p.name) {
     case "web_search":

@@ -1,4 +1,5 @@
 import { AudioLines, BookOpen, Boxes, Database, Info, Plug, Settings as SettingsIcon, Server, Wrench, X } from "lucide-react";
+import { useSettings } from "../../stores/settings";
 import { useUi, type SettingsTab } from "../../stores/ui";
 import { cn } from "../../lib/cn";
 import { BrandMark } from "../common/Brand";
@@ -31,6 +32,8 @@ export function SettingsModal() {
   const tab = useUi((s) => s.settingsTab);
   const close = useUi((s) => s.closeSettings);
   const openSettings = useUi((s) => s.openSettings);
+  const error = useSettings((s) => s.error);
+  const clearError = useSettings((s) => s.clearError);
 
   return (
     <Modal open={open} onClose={close} bare className="h-[600px] max-w-[760px]">
@@ -63,6 +66,14 @@ export function SettingsModal() {
             </Button>
           </div>
           <div className="min-h-0 flex-1 overflow-auto px-6 pb-5 pt-1">
+          {error && (
+            <div role="alert" className="mb-3 flex items-start justify-between gap-2 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs text-danger">
+              <span className="selectable min-w-0 break-words">{error}</span>
+              <button type="button" className="shrink-0 underline" onClick={clearError}>
+                dismiss
+              </button>
+            </div>
+          )}
           {tab === "general" && <GeneralTab />}
           {tab === "providers" && <ProvidersTab />}
           {tab === "models" && <ModelsTab />}

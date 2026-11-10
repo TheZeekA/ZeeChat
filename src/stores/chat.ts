@@ -9,7 +9,7 @@ import { retrieve } from "../engine/rag";
 import { canContinue, getAdapter, isLocalProvider } from "../engine/providers";
 import { endReasoning, reasoningControlSupported } from "../engine/providers/openai";
 import { requestParams } from "../engine/params";
-import { runTurn, type LiveState, type RunnerDeps } from "../engine/runner";
+import { reasoningBudgetNotice, runTurn, type LiveState, type RunnerDeps } from "../engine/runner";
 import { summarizeMessages, type SummaryTarget } from "../engine/summarize";
 import { utilityTarget } from "../engine/utility";
 import { generateTitle } from "../engine/title";
@@ -92,8 +92,12 @@ interface ChatState {
   draft: ChatDraft;
   open(id: string): Promise<void>;
   newChat(): void;
-  /** Sends a user message; with compare models set for the chat, every model answers it (siblings). */
-  send(text: string, attachments: Part[], opts?: Pick<ReplyOptions, "prefill">): Promise<void>;
+  /**
+   * Sends a user message; with compare models set for the chat, every model answers it (siblings).
+   * Returns false when nothing was sent (no text, already streaming, no provider, or the message
+   * could not be saved), so the composer can restore the draft.
+   */
+  send(text: string, attachments: Part[], opts?: Pick<ReplyOptions, "prefill">): Promise<boolean>;
   /** Stops every streaming reply (and drops queued compare runs). */
   stop(): void;
   /**
@@ -109,7 +113,7 @@ interface ChatState {
   /** New sibling user message with `text` (attachments kept), then a reply to it. */
   edit(messageId: string, text: string): Promise<void>;
   /** Continues the partial assistant reply at the end of the visible branch (providers where `canContinue`). */
-  continueMessage(messageId: string, opts?: { noThink?: boolean }): Promise<void>;
+  continueMessage(messageId: string, opts?: { noThink?: boolean; notices?: string[] }): Promise<void>;
   /** Shows a sibling branch of `messageId`: -1/+1 = previous/next, or a sibling id. Lands on its latest leaf. */
   switchBranch(messageId: string, to: -1 | 1 | string): Promise<void>;
   /** Compare mode "Keep this one": shows this reply's branch and ends the side-by-side view for its group. */
@@ -136,11 +140,17 @@ interface Run {
   live: ChatLive;
   /** Set by the Answer-now fallback: once this run has stopped, continue the reply without thinking. */
   answerNowAfter?: boolean;
+  /** Answer now was pressed by the model's reasoning budget: the continued reply keeps saying so. */
+  budgetNotice?: string;
 }
 
 const runs = new Set<Run>();
 /** The compare send in progress: aborting it drops its queued runs. */
 let batch: AbortController | null = null;
+/** A send is between its guard check and its run registering (the awaits while the user message is
+ *  persisted). `streaming` only turns on once the run registers, so this flag closes that window
+ *  for the send guard — a double-click on Send must not start two replies. */
+let pendingSend = false;
 /** Last chat that ran on a llama.cpp server with slot persistence: its cache is saved when the user leaves it. */
 let slotRun: { cfg: ProviderConfig; apiKey?: string; convId: string; modelId?: string } | null = null;
 
@@ -211,7 +221,9 @@ function resolveTarget(conv: Conversation | undefined): { cfg: ProviderConfig; m
   const cfg = byId(conv?.providerId) ?? byId(settings.defaultProviderId) ?? providers.find((p) => p.models.length) ?? providers[0];
   if (!cfg) return undefined;
   const wanted = conv?.providerId === cfg.id ? conv.modelId : cfg.id === settings.defaultProviderId ? settings.defaultModelId : undefined;
-  const modelId = wanted || cfg.models[0]?.id;
+  // A model can disappear (renamed, deleted, provider refresh). Never keep sending its stale id:
+  // fall back to one the provider still lists and let runFor persist the correction.
+  const modelId = wanted && cfg.models.some((m) => m.id === wanted) ? wanted : cfg.models[0]?.id;
   if (!modelId) return undefined;
   return { cfg, modelId };
 }
@@ -256,6 +268,33 @@ export const useChat = create<ChatState>((set, get) => {
   };
 
   /**
+   * "Answer now" for one run: llama.cpp's reasoning control ends the thinking in place; otherwise (or when the
+   * server turns out not to support it) the run is stopped and the reply continued without thinking.
+   */
+  const pressAnswerNow = async (run: Run): Promise<void> => {
+    if (run.live.answerNowSent) return;
+    const live = run.live;
+    if (!live.completionId || !live.reasoningControl) {
+      // Fallback: stop, then continue the same reply without thinking (see the end of runFor).
+      if (!live.canContinue) return;
+      setRunLive(run, { ...live, answerNowSent: true });
+      run.answerNowAfter = true;
+      run.controller.abort();
+      return;
+    }
+    const id = live.completionId;
+    setRunLive(run, { ...live, answerNowSent: true });
+    const { target } = run;
+    const r = await endReasoning(target.cfg, target.apiKey, id, target.modelId);
+    if (!runs.has(run) || run.live.completionId !== id) return;
+    if (r === "unsupported") {
+      // Not available after all: fall back to stop-then-continue.
+      setRunLive(run, { ...run.live, reasoningControl: false, answerNowSent: false });
+      await pressAnswerNow(run);
+    } else if (r === "failed") setRunLive(run, { ...run.live, answerNowSent: false });
+  };
+
+  /**
    * Runs one assistant turn for the active conversation with the given linear history (the visible branch
    * up to the prompting message). New messages hang below the history's last message; those of the
    * primary run (the default) become the leaf, those of a compared run (`primary: false`) don't.
@@ -266,6 +305,7 @@ export const useChat = create<ChatState>((set, get) => {
     opts: ReplyOptions & {
       continueFrom?: Message;
       noThink?: boolean;
+      notices?: string[];
       primary?: boolean;
       /** Compare send: the group id stamped on the reply. */
       compareGroup?: string;
@@ -339,7 +379,9 @@ export const useChat = create<ChatState>((set, get) => {
       const upsert = (m: Message) => {
         set((s) => {
           const copy = clone(m);
-          const idx = s.nodes.findIndex((x) => x.id === m.id);
+          // Streaming updates usually touch the last node; avoid scanning the whole history for it.
+          const last = s.nodes.length - 1;
+          const idx = last >= 0 && s.nodes[last].id === m.id ? last : s.nodes.findIndex((x) => x.id === m.id);
           if (idx === -1) return view([...s.nodes, copy], primary ? copy.id : s.leafId);
           const nodes = s.nodes.slice();
           nodes[idx] = copy;
@@ -388,6 +430,7 @@ export const useChat = create<ChatState>((set, get) => {
         prefill: canContinue(cfg, modelId) ? opts.prefill : undefined,
         continueFrom: opts.continueFrom,
         noThink: opts.noThink,
+        ...(opts.notices?.length ? { notices: opts.notices } : {}),
         tools: enabledTools(settings, conv.params?.tools),
         idSlot,
         signal,
@@ -400,6 +443,16 @@ export const useChat = create<ChatState>((set, get) => {
           : undefined,
         ...summaryDeps,
         retrieve: retriever,
+        // Shapes, decisions and timings only (DevTools, "Verbose" level); tool results are never logged.
+        onDiagnostic: (d) => console.debug("[zeechat:tools]", d),
+        onThinkOff: (ignored) => void useProviders.getState().noteThinkOff(cfg.id, modelId, ignored).catch(() => {}),
+        onThinkLevels: (levels) => void useProviders.getState().noteThinkLevels(cfg.id, modelId, levels).catch(() => {}),
+        // The thinking passed the model's reasoning budget: press "Answer now" for the user.
+        onReasoningBudget: (budget) => {
+          if (!runs.has(run)) return;
+          run.budgetNotice = reasoningBudgetNotice(budget);
+          void pressAnswerNow(run);
+        },
         onLive: (l) => {
           if (!runs.has(run)) return;
           // A new completion id (next tool round) re-enables "Answer now".
@@ -437,6 +490,22 @@ export const useChat = create<ChatState>((set, get) => {
           await persistMessage(m);
         },
       });
+      // Stopping before the first token leaves nothing worth keeping: remove the empty bubble.
+      const empty = final;
+      if (empty && empty.parts.length === 0 && empty.meta?.finishReason === "aborted" && !empty.meta?.error) {
+        await db.deleteSubtree(conv.id, empty.id).catch(() => {});
+        if (get().activeId === conv.id) {
+          set((s) =>
+            primary
+              ? view(
+                  s.nodes.filter((n) => n.id !== empty.id),
+                  empty.parentId ?? undefined,
+                )
+              : { nodes: s.nodes.filter((n) => n.id !== empty.id) },
+          );
+          if (primary) await saveLeaf(conv.id, empty.parentId ?? undefined);
+        }
+      }
       // A summary request earlier in the turn may have marked the slot unknown; the reply refilled it.
       if (idSlot !== undefined) claimSlot(cfg, conv.id, idSlot, modelId);
       void useConversations.getState().touch(conv.id);
@@ -452,7 +521,9 @@ export const useChat = create<ChatState>((set, get) => {
       });
     }
     // Answer-now fallback: the stream was stopped mid-reasoning; continue the reply without thinking.
-    if (run.answerNowAfter && final && get().activeId === conv.id) await get().continueMessage(final.id, { noThink: true });
+    if (run.answerNowAfter && final && get().activeId === conv.id) {
+      await get().continueMessage(final.id, { noThink: true, ...(run.budgetNotice ? { notices: [run.budgetNotice] } : {}) });
+    }
   };
 
   /**
@@ -568,48 +639,64 @@ export const useChat = create<ChatState>((set, get) => {
 
     async send(text, attachments, opts) {
       const trimmed = text.trim();
-      if (!trimmed && attachments.length === 0) return;
-      if (get().streaming) return;
-
-      let conv = get().activeId ? useConversations.getState().find(get().activeId!) : undefined;
-      if (!conv) {
-        const target = resolveTarget(undefined);
-        if (!target) {
-          set({ error: "No provider or model is configured. Add one in Settings → Providers." });
-          return;
-        }
-        conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
-        // Knowledge bases picked for the new chat (and attachments indexed into it) are attached now.
-        await useKnowledge.getState().adoptDraft(conv.id);
-        set({ activeId: conv.id, ...view([], undefined), draft: {} });
-      }
-
-      const parts: Part[] = [];
-      if (trimmed) parts.push({ type: "text", text: trimmed });
-      parts.push(...attachments);
-      const parentId = get().leafId;
-      const user: Message = { id: nanoid(), conversationId: conv.id, role: "user", parts, createdAt: Date.now(), ...(parentId ? { parentId } : {}) };
-      set((s) => ({ ...view([...s.nodes, user], user.id), error: undefined }));
-      // Read now: after the awaits below another chat may be showing.
-      const history = get().messages;
-      const isFirst = history.filter((m) => m.role === "user").length === 1;
+      if (!trimmed && attachments.length === 0) return false;
+      if (get().streaming || pendingSend) return false;
+      // The run registers (and `streaming` turns on) only after the user message is persisted; the
+      // flag spans the awaits in between so a second send cannot slip through that window.
+      pendingSend = true;
       try {
-        await db.appendMessage(user);
-        await saveLeaf(conv.id, user.id);
-      } catch (e) {
-        set({ error: toAppError(e).message });
-        return;
-      }
-      if (get().activeId !== conv.id) return;
+        let conv = get().activeId ? useConversations.getState().find(get().activeId!) : undefined;
+        if (!conv) {
+          const target = resolveTarget(undefined);
+          if (!target) {
+            set({ error: "No provider or model is configured. Add one in Settings → Providers." });
+            return false;
+          }
+          try {
+            conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
+            // Knowledge bases picked for the new chat (and attachments indexed into it) are attached now.
+            await useKnowledge.getState().adoptDraft(conv.id);
+          } catch (e) {
+            set({ error: toAppError(e).message });
+            return false;
+          }
+          set({ activeId: conv.id, ...view([], undefined), draft: {} });
+        }
 
-      const primary = resolveTarget(conv);
-      const others = primary
-        ? compareTargets(conv.params?.compare, { providerId: primary.cfg.id, modelId: primary.modelId }, useProviders.getState().providers)
-        : [];
-      if (primary && others.length) await runCompare(conv, history, primary, others, opts?.prefill);
-      else await runFor(conv, history, { prefill: opts?.prefill });
-      // Background tasks start only after every reply finished (a local server would otherwise interleave them).
-      if (isFirst) maybeTitle(conv, trimmed);
+        const parts: Part[] = [];
+        if (trimmed) parts.push({ type: "text", text: trimmed });
+        parts.push(...attachments);
+        const parentId = get().leafId;
+        const user: Message = { id: nanoid(), conversationId: conv.id, role: "user", parts, createdAt: Date.now(), ...(parentId ? { parentId } : {}) };
+        set((s) => ({ ...view([...s.nodes, user], user.id), error: undefined }));
+        // Read now: after the awaits below another chat may be showing.
+        const history = get().messages;
+        const isFirst = history.filter((m) => m.role === "user").length === 1;
+        try {
+          await db.appendMessage(user);
+          await saveLeaf(conv.id, user.id);
+        } catch (e) {
+          // The optimistic user bubble never reached the database: remove it so the restored draft
+          // is not duplicated.
+          const error = toAppError(e).message;
+          set((s) => (get().activeId === conv.id ? { ...view(s.nodes.filter((n) => n.id !== user.id), parentId), error } : { error }));
+          return false;
+        }
+        if (get().activeId !== conv.id) return true;
+
+        const primary = resolveTarget(conv);
+        const others = primary
+          ? compareTargets(conv.params?.compare, { providerId: primary.cfg.id, modelId: primary.modelId }, useProviders.getState().providers)
+          : [];
+        if (primary && others.length) await runCompare(conv, history, primary, others, opts?.prefill);
+        else await runFor(conv, history, { prefill: opts?.prefill });
+        // Background tasks start only after every reply finished (a local server would otherwise interleave them).
+        if (isFirst) maybeTitle(conv, trimmed);
+        return true;
+      } finally {
+        pendingSend = false;
+        set({ streaming: busy() });
+      }
     },
 
     stop() {
@@ -619,26 +706,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     async answerNow(messageId) {
       const run = [...runs].find((r) => (messageId ? r.messageId === messageId : r.primary));
-      if (!run || run.live.answerNowSent) return;
-      const live = run.live;
-      if (!live.completionId || !live.reasoningControl) {
-        // Fallback: stop, then continue the same reply without thinking (see the end of runFor).
-        if (!live.canContinue) return;
-        setRunLive(run, { ...live, answerNowSent: true });
-        run.answerNowAfter = true;
-        run.controller.abort();
-        return;
-      }
-      const id = live.completionId;
-      setRunLive(run, { ...live, answerNowSent: true });
-      const { target } = run;
-      const r = await endReasoning(target.cfg, target.apiKey, id, target.modelId);
-      if (!runs.has(run) || run.live.completionId !== id) return;
-      if (r === "unsupported") {
-        // Not available after all: fall back to stop-then-continue.
-        setRunLive(run, { ...run.live, reasoningControl: false, answerNowSent: false });
-        await get().answerNow(messageId);
-      } else if (r === "failed") setRunLive(run, { ...run.live, answerNowSent: false });
+      if (run) await pressAnswerNow(run);
     },
 
     async regenerate(messageId, opts) {
@@ -717,7 +785,7 @@ export const useChat = create<ChatState>((set, get) => {
       if (!m || m.id !== messageId || leafId !== messageId || m.role !== "assistant" || m.parts.some((p) => p.type === "tool_call")) return;
       const target = resolveTarget(conv);
       if (!target || !canContinue(target.cfg, target.modelId)) return;
-      await runFor(conv, messages.slice(0, -1), { continueFrom: m, noThink: opts?.noThink });
+      await runFor(conv, messages.slice(0, -1), { continueFrom: m, noThink: opts?.noThink, notices: opts?.notices });
     },
 
     async switchBranch(messageId, to) {

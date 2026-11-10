@@ -13,7 +13,7 @@ vi.mock("../engine/providers", async (orig) => ({
 
 import { db, secrets } from "../engine/ipc";
 import { getAdapter } from "../engine/providers";
-import { useProviders } from "./providers";
+import { __resetRefreshState, useProviders } from "./providers";
 
 const p1: ProviderConfig = {
   id: "p1",
@@ -35,6 +35,7 @@ beforeEach(() => {
   vi.mocked(secrets.get).mockReset().mockImplementation(async (k: string) => vault.get(k) ?? null);
   vi.mocked(secrets.delete).mockReset().mockImplementation(async (k: string) => void vault.delete(k));
   vi.mocked(getAdapter).mockReset();
+  __resetRefreshState();
   useProviders.setState({ providers: [], loaded: false });
 });
 
@@ -139,13 +140,22 @@ test("modelOptions flattens enabled providers only", () => {
 
 test("refreshModels keeps user params but takes server facts (context, think levels) from the fresh list", async () => {
   useProviders.setState({
-    providers: [{ ...p1, kind: "ollama", models: [{ id: "q", contextLength: 2048, reasoning: false, params: { topK: 5 }, label: "Mine" }] }],
+    providers: [{ ...p1, kind: "ollama", models: [{ id: "q", contextLength: 2048, reasoning: false, params: { topK: 5 } }] }],
   });
   const listModels = vi.fn().mockResolvedValue([{ id: "q", contextLength: 40960, reasoning: true, thinkLevels: ["low"] }]);
   vi.mocked(getAdapter).mockReturnValue({ kind: "ollama", listModels, chat: vi.fn() });
   expect(await useProviders.getState().refreshModels("p1")).toEqual([
-    { id: "q", contextLength: 40960, reasoning: true, thinkLevels: ["low"], params: { topK: 5 }, label: "Mine" },
+    { id: "q", contextLength: 40960, reasoning: true, thinkLevels: ["low"], params: { topK: 5 } },
   ]);
+});
+
+test("refreshModels takes display names from the server (a renamed llama-swap model shows its new name)", async () => {
+  useProviders.setState({
+    providers: [{ ...p1, models: [{ id: "a", label: "Old A", params: { topK: 5 } }, { id: "b", label: "Old B" }] }],
+  });
+  const listModels = vi.fn().mockResolvedValue([{ id: "a", label: "New A" }, { id: "b" }]);
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn() });
+  expect(await useProviders.getState().refreshModels("p1")).toEqual([{ id: "a", label: "New A", params: { topK: 5 } }, { id: "b" }]);
 });
 
 test("refreshModels detects the flavor of an unknown OpenAI-compatible server and re-lists with it", async () => {
@@ -201,6 +211,43 @@ test("load() runs one background detection per local generic/unknown provider", 
   expect(useProviders.getState().find("off")?.flavor).toBe("generic");
 });
 
+describe("local model lists stay current", () => {
+  const ollama: ProviderConfig = { ...p1, id: "ol", kind: "ollama", name: "Ollama", baseUrl: "http://127.0.0.1:11434", models: [{ id: "old" }] };
+  const swap: ProviderConfig = { ...p1, id: "swap", name: "Swap", baseUrl: "http://127.0.0.1:9931/v1", flavor: "llamaswap", models: [{ id: "qwen", label: "Old name" }] };
+  const hosted: ProviderConfig = { ...p1, models: [{ id: "gpt-4o" }] };
+  const off: ProviderConfig = { ...ollama, id: "off", enabled: false };
+
+  test("load() re-lists every enabled local provider in the background, never hosted or disabled ones", async () => {
+    vi.mocked(db.listProviders).mockResolvedValue([ollama, swap, hosted, off]);
+    const listModels = vi.fn().mockImplementation(async (cfg: ProviderConfig) => (cfg.id === "swap" ? [{ id: "qwen", label: "New name" }] : [{ id: "new" }]));
+    vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn(), detectFlavor: vi.fn().mockResolvedValue("llamaswap") });
+    await useProviders.getState().load();
+    await vi.waitFor(() => expect(useProviders.getState().find("swap")?.models).toEqual([{ id: "qwen", label: "New name" }]));
+    await vi.waitFor(() => expect(useProviders.getState().find("ol")?.models).toEqual([{ id: "new" }]));
+    expect(listModels.mock.calls.map(([cfg]) => cfg.id).sort()).toEqual(["ol", "swap"]);
+    expect(useProviders.getState().find("p1")?.models).toEqual([{ id: "gpt-4o" }]);
+  });
+
+  test("refreshLocal waits the minimum age per provider; an unreachable server keeps its list; no change, no write", async () => {
+    useProviders.setState({ providers: [ollama], loaded: true });
+    const listModels = vi.fn().mockResolvedValue([{ id: "old" }]);
+    vi.mocked(getAdapter).mockReturnValue({ kind: "ollama", listModels, chat: vi.fn() });
+    useProviders.getState().refreshLocal(30_000);
+    await vi.waitFor(() => expect(listModels).toHaveBeenCalledTimes(1));
+    useProviders.getState().refreshLocal(30_000);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(listModels).toHaveBeenCalledTimes(1);
+    // the same list again: nothing written
+    expect(db.upsertProvider).not.toHaveBeenCalled();
+    // without a minimum age it lists again; a failure leaves the stored models alone
+    listModels.mockRejectedValueOnce(new Error("connection refused"));
+    useProviders.getState().refreshLocal();
+    await vi.waitFor(() => expect(listModels).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useProviders.getState().find("ol")?.models).toEqual([{ id: "old" }]);
+  });
+});
+
 test("hosted preset URLs are generic without probing; testConnection reports a new flavor", async () => {
   const detectFlavor = vi.fn().mockResolvedValue("lmstudio");
   vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels: vi.fn().mockResolvedValue([{ id: "a" }]), chat: vi.fn(), detectFlavor });
@@ -249,4 +296,21 @@ test("refreshModels keeps per-model params edited while the listing was in fligh
   const models = await refreshing;
   expect(models[0].params).toEqual({ temperature: 0.5 });
   expect(useProviders.getState().find("p1")?.models[0].params).toEqual({ temperature: 0.5 });
+});
+
+test("noteThinkOff records what a reply showed, only writes on a change, and survives a model refresh", async () => {
+  useProviders.setState({ providers: [{ ...p1, models: [{ id: "a" }, { id: "b" }] }] });
+  await useProviders.getState().noteThinkOff("p1", "a", true);
+  expect(useProviders.getState().providers[0].models).toEqual([{ id: "a", ignoresThinkOff: true }, { id: "b" }]);
+  expect(db.upsertProvider).toHaveBeenCalledTimes(1);
+  await useProviders.getState().noteThinkOff("p1", "a", true);
+  expect(db.upsertProvider).toHaveBeenCalledTimes(1);
+
+  const listModels = vi.fn().mockResolvedValue([{ id: "a" }, { id: "b" }]);
+  vi.mocked(getAdapter).mockReturnValue({ kind: "openai", listModels, chat: vi.fn() });
+  expect(await useProviders.getState().refreshModels("p1")).toEqual([{ id: "a", ignoresThinkOff: true }, { id: "b" }]);
+
+  // A later reply that followed the setting (e.g. a fixed chat template) clears the warning.
+  await useProviders.getState().noteThinkOff("p1", "a", false);
+  expect(useProviders.getState().providers[0].models[0]).toEqual({ id: "a", ignoresThinkOff: false });
 });

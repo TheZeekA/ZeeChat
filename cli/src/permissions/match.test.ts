@@ -1,0 +1,180 @@
+import { describe, expect, it } from "vitest";
+import { isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
+
+const rules = ["npm test", "git status"];
+
+describe("isAllowed", () => {
+  it("compound and disguised commands are never auto-allowed", () => {
+    for (const cmd of [
+      "npm test; Remove-Item -Recurse x",
+      "git status | Out-File a.txt",
+      "npm test $(rm x)",
+      "npm test `rm x`",
+      "npm test > out.txt",
+      "& rm x",
+    ]) {
+      expect(isAllowed(cmd, rules), cmd).toBe(false);
+    }
+  });
+
+  it("more disguises are never auto-allowed", () => {
+    for (const cmd of [
+      // expansion and sub-expressions
+      'git commit -m "$(rm x)"',
+      'npm test "${env:X}"',
+      'npm test "$x"',
+      "npm test $x.Delete()",
+      "npm test $env:X",
+      "npm test @(rm x)",
+      "npm test @{a=1}",
+      "npm test @args",
+      "npm test (rm x)",
+      "npm test {rm x}",
+      "git status; $x",
+      // call / dot-source / background
+      "npm test; . .\\evil.ps1",
+      ". .\\evil.ps1",
+      "npm test & rm x",
+      "npm test &",
+      "git status && & rm x",
+      // redirections
+      "npm test 2>&1",
+      "npm test *> out.txt",
+      "npm test 3> out.txt",
+      "npm test >> out.txt",
+      "npm test < in.txt",
+      // parsing modes and escapes
+      "npm test --% & rm x",
+      "npm test `\nrm x",
+      "npm test \"unbalanced",
+      "npm test 'unbalanced",
+      "npm test @\"\nhere\n\"@",
+      "npm test “$(rm x)”",
+      "npm test ‘x’",
+      'npm test #"\nrm x\n"', // the comment hides the quote from PowerShell
+      "npm test # x",
+      "npm test \u2013% x",
+      "npm test a^&calc",
+      "npm test ^",
+      "npm test \u0007",
+      // interpreters that run arbitrary text
+      "C:\\Windows\\System32\\cmd.exe /c del x",
+      '"pwsh.exe" -c x',
+      "powershell -EncodedCommand AAAA",
+      "pwsh -e AAAA",
+      "cmd /c del x",
+      "iex 'rm x'",
+      "Invoke-Expression 'rm x'",
+      "Start-Process rm",
+      // prefix of a longer name
+      "npm testing",
+      "git statusx",
+      "",
+      "   ",
+    ]) {
+      expect(isAllowed(cmd, [...rules, "powershell", "pwsh", "cmd", "iex", "invoke-expression", "start-process"]), JSON.stringify(cmd)).toBe(false);
+    }
+  });
+
+  it("allowed compound", () => {
+    expect(isAllowed("git status && npm test", rules)).toBe(true);
+    expect(isAllowed("npm test -- --watch=false", rules)).toBe(true);
+    expect(isAllowed("npm testing", rules)).toBe(false);
+    expect(isAllowed("git status\nnpm test", rules)).toBe(true);
+    expect(isAllowed("git status | npm test", rules)).toBe(true);
+    expect(isAllowed("git status || npm test", rules)).toBe(true);
+    expect(isAllowed("NPM test", rules)).toBe(true);
+    expect(isAllowed("npm  test", rules)).toBe(true);
+    expect(isAllowed("npm test '$(literal)'", rules)).toBe(true);
+    expect(isAllowed('npm test "a; b"', rules)).toBe(true);
+    // .cmd shims pass quoted arguments to cmd.exe, which would act on these.
+    expect(isAllowed('npm test "a&calc"', rules)).toBe(false);
+    expect(isAllowed("npm test 'a|calc'", rules)).toBe(false);
+    expect(isAllowed('npm test "a > b"', rules)).toBe(false);
+    expect(isAllowed('npm test "a^b"', rules)).toBe(false);
+    expect(isAllowed('npm test "a\nb"', rules)).toBe(false);
+    expect(isAllowed("npm test; rm x", rules)).toBe(false);
+  });
+});
+
+describe("programs that run code", () => {
+  it("a one-word rule for a runtime never allows anything", () => {
+    expect(isAllowed(`node -e "require('child_process').execSync('calc')"`, ["node"])).toBe(false);
+    expect(isAllowed("node x.js", ["node"])).toBe(false);
+    expect(isAllowed("NODE.EXE x.js", ["node.exe"])).toBe(false);
+    expect(isAllowed("git -c alias.x=!calc x", ["git"])).toBe(false);
+    expect(isAllowed("npm exec calc", ["npm"])).toBe(false);
+    expect(isAllowed("npm.cmd exec calc", ["npm.cmd"])).toBe(false);
+    expect(isAllowed("python -c x", ["Python"])).toBe(false);
+    expect(isAllowed("npx -y pkg", ["npx"])).toBe(false);
+    expect(isBlanketRule("node")).toBe(true);
+    expect(isBlanketRule("npm test")).toBe(false);
+    expect(isBlanketRule("ls")).toBe(false);
+  });
+
+  it("two-word rules for runtimes keep working", () => {
+    expect(suggestRule("npm test -- --watch=false")).toBe("npm test");
+    expect(isAllowed("npm test -- --watch=false", ["npm test"])).toBe(true);
+    expect(isAllowed("git status", ["git status"])).toBe(true);
+  });
+
+  it("npm options that choose what runs are never auto-allowed", () => {
+    for (const cmd of [
+      "npm test --script-shell=calc.exe",
+      "npm test --script-shell calc.exe",
+      "npm test --node-options=--require=./evil.js",
+      "yarn test --userconfig=evil.npmrc",
+      "pnpm test --globalconfig=evil",
+      // npm sees these unquoted
+      'npm test "--script-shell=calc.exe"',
+      "npm test '--script-shell=calc.exe'",
+      'npm test --script"-shell=calc.exe"',
+      'npm test "--"script-shell=calc.exe',
+      // npm accepts unambiguous abbreviations
+      "npm test --script-sh=calc",
+      "npm test --scr=calc",
+      "npm test --node-opt=--require=x",
+      "npm test --us=evil",
+      "npm test --gl=evil",
+      "npm test --SCRIPT-SHELL=calc",
+    ]) {
+      expect(isAllowed(cmd, ["npm test", "yarn test", "pnpm test"]), cmd).toBe(false);
+    }
+    // After `--` they go to the script, not to npm.
+    expect(isAllowed("npm test -- --script-shell=x", ["npm test"])).toBe(true);
+    expect(isAllowed('npm test "--" --script-shell=x', ["npm test"])).toBe(true);
+    // Ordinary options are unaffected.
+    expect(isAllowed("npm test --silent --no-audit -s", ["npm test"])).toBe(true);
+  });
+});
+
+describe("splitCommand", () => {
+  it("quotes protect separators", () => {
+    expect(splitCommand('git commit -m "a; b"')).toEqual(['git commit -m "a; b"']);
+    expect(splitCommand("git commit -m 'a, b'; ls")).toEqual(["git commit -m 'a, b'", "ls"]);
+    expect(splitCommand("git commit -m 'it''s; fine'")).toEqual(["git commit -m 'it''s; fine'"]);
+  });
+
+  it("splits on separators outside quotes", () => {
+    expect(splitCommand("a; b && c || d | e\nf\r\ng")).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
+    expect(splitCommand("npm test;")).toEqual(["npm test"]);
+  });
+
+  it("returns null for anything it cannot confidently split", () => {
+    for (const cmd of ["a `b", "a $(b)", "a > b", "& a", "a 'b", "a {b}", "a (b)", "a --% b", ". a"]) {
+      expect(splitCommand(cmd), cmd).toBeNull();
+    }
+  });
+});
+
+describe("suggestRule", () => {
+  it("first word plus a plain second word", () => {
+    expect(suggestRule("npm test -- x")).toBe("npm test");
+    expect(suggestRule("ls -la")).toBe("ls");
+    expect(suggestRule(".\\build.ps1 -x")).toBe(".\\build.ps1");
+    expect(suggestRule("git status")).toBe("git status");
+    expect(suggestRule("  git   log --oneline")).toBe("git log");
+    expect(suggestRule("ls")).toBe("ls");
+    expect(suggestRule("cat file.txt")).toBe("cat");
+  });
+});

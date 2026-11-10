@@ -46,13 +46,20 @@ export async function startRecording(): Promise<Recording> {
     throw new Error(micErrorMessage(e));
   }
   const mimeType = pickMimeType();
-  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
   const chunks: Blob[] = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
-  };
   const release = () => stream.getTracks().forEach((t) => t.stop());
-  recorder.start(250);
+  let recorder: MediaRecorder;
+  try {
+    recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+    recorder.start(250);
+  } catch (e) {
+    // Never leave the microphone open when the recorder can't start.
+    release();
+    throw new Error(micErrorMessage(e));
+  }
   return {
     stop: () =>
       new Promise<Blob>((resolve) => {
