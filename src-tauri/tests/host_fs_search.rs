@@ -124,3 +124,47 @@ fn grep_truncates_and_caps_text() {
     assert!(r.truncated);
     assert_eq!(r.matches[0].text.chars().count(), 500);
 }
+
+#[test]
+fn missing_or_non_directory_dir_is_an_io_error() {
+    let d = tree();
+    let missing = d.path().join("nope");
+    let file = d.path().join("src/a.ts");
+    for dir in [missing.as_path(), file.as_path()] {
+        match glob(dir, "*", 10) {
+            Err(AppError::Io { message }) => assert!(message.contains(&dir.display().to_string()), "{message}"),
+            other => panic!("glob: {other:?}"),
+        }
+        match grep(dir, "x", None, false, 10) {
+            Err(AppError::Io { message }) => assert!(message.contains(&dir.display().to_string()), "{message}"),
+            other => panic!("grep: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn grep_continues_past_non_utf8_lines() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "latin.txt", b"caf\xe9 au lait\nsecond needle\n");
+    let r = grep(d.path(), "needle", None, false, 10).unwrap();
+    assert_eq!(r.matches.len(), 1);
+    assert_eq!(r.matches[0].line, 2);
+    let r = grep(d.path(), "au lait", None, false, 10).unwrap();
+    assert_eq!(r.matches.len(), 1, "the non-UTF-8 line itself is searchable");
+}
+
+#[test]
+fn grep_text_has_no_trailing_cr() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "crlf.txt", b"first\r\nneedle here\r\nlast\r\n");
+    let r = grep(d.path(), "needle", None, false, 10).unwrap();
+    assert_eq!(r.matches[0].text, "needle here");
+}
+
+#[test]
+fn grep_truncates_multibyte_on_char_boundary() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "m.txt", "é".repeat(600).as_bytes());
+    let r = grep(d.path(), "é", None, false, 10).unwrap();
+    assert_eq!(r.matches[0].text, "é".repeat(500));
+}

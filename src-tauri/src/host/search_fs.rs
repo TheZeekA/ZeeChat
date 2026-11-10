@@ -5,7 +5,7 @@
 use crate::error::{AppError, AppResult};
 use globset::{Glob, GlobBuilder, GlobMatcher};
 use grep_regex::RegexMatcherBuilder;
-use grep_searcher::sinks::UTF8;
+use grep_searcher::sinks::Lossy;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
 use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
@@ -61,8 +61,18 @@ fn walk(dir: &Path) -> impl Iterator<Item = (String, DirEntry)> + '_ {
         })
 }
 
+/// A missing or non-directory `dir` is an error (an empty result would read as "no matches").
+fn check_dir(dir: &Path) -> AppResult<()> {
+    if dir.is_dir() {
+        Ok(())
+    } else {
+        Err(AppError::io(format!("not a directory or does not exist: {}", dir.display())))
+    }
+}
+
 /// Files matching `pattern` (a glob over the relative path), newest modification first.
 pub fn glob(dir: &Path, pattern: &str, limit: usize) -> AppResult<GlobResult> {
+    check_dir(dir)?;
     let m = matcher(pattern)?;
     let mut found: Vec<(SystemTime, String)> = walk(dir)
         .filter(|(rel, _)| m.is_match(rel))
@@ -78,6 +88,7 @@ pub fn glob(dir: &Path, pattern: &str, limit: usize) -> AppResult<GlobResult> {
 /// and the bare file name, so `*.ts` matches at any depth and `src/*.ts` matches by path.
 /// Binary files (a NUL byte) are skipped. Stops after `limit` matches.
 pub fn grep(dir: &Path, pattern: &str, include: Option<&str>, case_insensitive: bool, limit: usize) -> AppResult<GrepResult> {
+    check_dir(dir)?;
     let re = RegexMatcherBuilder::new()
         .case_insensitive(case_insensitive)
         .build(pattern)
@@ -97,7 +108,7 @@ pub fn grep(dir: &Path, pattern: &str, include: Option<&str>, case_insensitive: 
         let res = searcher.search_path(
             &re,
             e.path(),
-            UTF8(|line, text| {
+            Lossy(|line, text| {
                 if matches.len() >= limit {
                     full = true;
                     return Ok(false);
@@ -111,7 +122,7 @@ pub fn grep(dir: &Path, pattern: &str, include: Option<&str>, case_insensitive: 
             truncated = true;
             break 'files;
         }
-        // Unreadable or non-UTF-8 files are skipped, not fatal.
+        // Unreadable files are skipped, not fatal (non-UTF-8 lines are searched lossily).
         let _ = res;
     }
     Ok(GrepResult { matches, truncated })
