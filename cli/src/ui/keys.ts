@@ -48,6 +48,13 @@ const SEQUENCES: Record<string, Simple> = {
   "\x1b[4~": "end",
   "\x1b[8~": "end",
 };
+/**
+ * A bracketed paste whose end marker never comes ends at the first event after PASTE_MAX_MS, or
+ * once it holds PASTE_MAX_CHARS, so Esc and Ctrl+C are not swallowed for good.
+ */
+export const PASTE_MAX_MS = 1000;
+export const PASTE_MAX_CHARS = 1_000_000;
+
 const ARROWS: Record<string, Simple> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end" };
 
 /** Pasted text: line breaks as `\n`, tabs as spaces, no other control characters, no final break. */
@@ -55,13 +62,14 @@ function pasted(s: string): string {
   return s
     .replace(/\r\n?/g, "\n")
     .replace(/\t/g, "    ")
-    .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "")
+    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "")
     .replace(/\n+$/, "");
 }
 
 export function createKeyDecoder() {
   let pasting = false;
   let buf = "";
+  let pasteStart = 0;
 
   function sequence(ev: string): Key[] {
     const simple = SEQUENCES[ev];
@@ -113,21 +121,26 @@ export function createKeyDecoder() {
     return out;
   }
 
-  return {
+  const api = {
     /** Keys in one raw input event from Ink. */
-    decode(ev: string): Key[] {
-      if (pasting) {
-        if (ev !== "\x1b[201~") {
-          buf += ev;
-          return [];
-        }
+    decode(ev: string, now = Date.now()): Key[] {
+      const endPaste = (): Key[] => {
         pasting = false;
         const t = pasted(buf);
         buf = "";
         return t ? [{ kind: "text", text: t, paste: true }] : [];
+      };
+      if (pasting) {
+        if (ev === "\x1b[201~") return endPaste();
+        // No end marker yet: past the time limit this event is a key again; past the size limit
+        // it is the paste's last piece.
+        if (now - pasteStart > PASTE_MAX_MS) return [...endPaste(), ...api.decode(ev, now)];
+        buf += ev;
+        return buf.length > PASTE_MAX_CHARS ? endPaste() : [];
       }
       if (ev === "\x1b[200~") {
         pasting = true;
+        pasteStart = now;
         buf = "";
         return [];
       }
@@ -135,10 +148,17 @@ export function createKeyDecoder() {
       return ev.startsWith("\x1b") ? sequence(ev) : text(ev);
     },
   };
+  return api;
+}
+
+/** About the input event a key came in. */
+export interface KeyInfo {
+  /** The event held only this key: a real keypress, not part of typed-ahead or pasted text. */
+  alone: boolean;
 }
 
 /** Calls `handler` with every key while `active` (raw mode on meanwhile). */
-export function useKeys(handler: (k: Key) => void, active = true): void {
+export function useKeys(handler: (k: Key, info: KeyInfo) => void, active = true): void {
   const { setRawMode, internal_eventEmitter: events } = useStdin();
   const ref = useRef(handler);
   ref.current = handler;
@@ -151,7 +171,9 @@ export function useKeys(handler: (k: Key) => void, active = true): void {
     if (!active || !events) return;
     const decoder = createKeyDecoder();
     const onInput = (data: string) => {
-      for (const k of decoder.decode(data)) ref.current(k);
+      const keys = decoder.decode(data);
+      const alone = keys.length === 1 && !(keys[0].kind === "text" && keys[0].paste);
+      for (const k of keys) ref.current(k, { alone });
     };
     events.on("input", onInput);
     return () => {
