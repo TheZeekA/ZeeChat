@@ -40,7 +40,9 @@ export class Gate implements PermissionGate {
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
       if (inside) options.push({ value: "session", label: "Allow all edits this session" });
       options.push(DENY);
-      const a = await this.ask({ kind: "edit", title: `Edit ${file}`, detail: diff, options });
+      // Inside the folder the title names the file as the transcript does (relative); outside, in full.
+      const shown = inside ? path.relative(path.resolve(this.folder), path.resolve(file)) : file;
+      const a = await this.ask({ kind: "edit", title: `Edit ${shown}`, detail: diff, options });
       if (a.option === "session") this.sessionEdits = true;
       return decide(a);
     });

@@ -50,6 +50,14 @@ describe("Gate", () => {
     expect(values(asked[0])).toEqual(["once", "session", "deny"]);
   });
 
+  it("edit prompt names a file in the folder relative to it, one outside in full", async () => {
+    const { gate, asked } = await makeGate({ option: "once" }, { option: "once" });
+    await gate.askEdit(path.join(folder, "src", "a.ts"), "d");
+    const outside = path.join(tmp, "elsewhere.ts");
+    await gate.askEdit(outside, "d");
+    expect(asked.map((r) => r.title)).toEqual([`Edit ${path.join("src", "a.ts")}`, `Edit ${outside}`]);
+  });
+
   it("allow once edit asks again next time", async () => {
     const { gate, asked } = await makeGate({ option: "once" }, { option: "deny" });
     expect(await gate.askEdit(path.join(folder, "a.ts"), "d")).toEqual({ kind: "allow" });
