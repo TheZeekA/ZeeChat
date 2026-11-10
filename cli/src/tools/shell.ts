@@ -75,10 +75,11 @@ export async function detectShell(
  * swallow what follows), then it records `$?` of the user's last statement.
  *
  * A top-level `return` leaves the function before that line, so the command is parsed and
- * `$global:__zcOk = $?` is inserted on its own line before each `return` whose scope is the
- * command itself (not one inside a nested function or script block). That matches plain
- * `-Command`, which reports the status of the statement before the `return`. Own lines keep
- * the inserted text out of PowerShell's error position displays.
+ * `$global:__zcOk = $?; ` is inserted just before each `return` whose scope is the command
+ * itself (not one inside a nested function or script block). That matches plain `-Command`,
+ * which reports the status of the statement before the `return`. The insertion adds no
+ * newline, so error line numbers stay the same. On a line holding such a `return`, columns
+ * after it shift, and an error on that line echoes the inserted text.
  *
  * The output goes through `Out-Default` explicitly, because an `exit` straight after it would
  * otherwise drop formatted table output still buffered (`Get-Location` printed nothing).
@@ -96,7 +97,7 @@ export function buildCommandArg(command: string): string {
     "$__zcRets = @($__zcAst.FindAll({ param($__zcA) if ($__zcA -isnot [Management.Automation.Language.ReturnStatementAst]) { return $false }; " +
       "$__zcP = $__zcA.Parent; while ($__zcP -isnot [Management.Automation.Language.ScriptBlockAst]) { $__zcP = $__zcP.Parent }; " +
       "[object]::ReferenceEquals($__zcP, $__zcAst) }, $true) | Sort-Object { $_.Extent.StartOffset } -Descending)",
-    "foreach ($__zcR in $__zcRets) { $__zcSrc = $__zcSrc.Insert($__zcR.Extent.StartOffset, [string][char]10 + '$global:__zcOk = $?' + [char]10) }",
+    "foreach ($__zcR in $__zcRets) { $__zcSrc = $__zcSrc.Insert($__zcR.Extent.StartOffset, '$global:__zcOk = $?; ') }",
     "Set-Item function:shell ([scriptblock]::Create($__zcSrc + [char]10 + ';' + [char]10 + '$global:__zcOk = $?'))",
     "Remove-Variable __zcSrc, __zcAst, __zcRets, __zcR -ErrorAction SilentlyContinue",
     "$global:LASTEXITCODE = 0; $global:__zcOk = $false",
