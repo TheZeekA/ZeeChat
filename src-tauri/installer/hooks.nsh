@@ -236,6 +236,46 @@ Function un.ZeeDeleteCredentials
   Pop $R0
 FunctionEnd
 
+; Terminal command on the PATH
+; ---------------------------
+; <install dir>\cli holds the terminal program (zeechat.exe) and its backend
+; (zeechat-host.exe); that folder, and only it, goes on the machine PATH, so
+; `zeechat` in a terminal never resolves to the windowed app. The edit is done
+; by zeechat-host.exe, not with NSIS string operations: NSIS strings are cut at
+; NSIS_MAX_STRLEN, which is a known way to wipe a long PATH. It is idempotent,
+; keeps REG_EXPAND_SZ and broadcasts WM_SETTINGCHANGE. nsExec runs the console
+; program without flashing a console window; its exit code is only logged, as
+; a PATH problem must not fail or roll back the desktop install.
+; ZEE_PATH_EXTRA_ARGS is for the hook test harness only (it passes the
+; debug-only --path-key); the shipped installer leaves it empty.
+!ifndef ZEE_PATH_EXTRA_ARGS
+  !define ZEE_PATH_EXTRA_ARGS ""
+!endif
+
+!macro NSIS_HOOK_POSTINSTALL
+  Push $0
+  nsExec::ExecToLog '"$INSTDIR\cli\zeechat-host.exe" --add-to-path "$INSTDIR\cli"${ZEE_PATH_EXTRA_ARGS}'
+  Pop $0
+  ${If} $0 != "0"
+    DetailPrint "Could not add $INSTDIR\cli to the PATH (zeechat-host: $0)."
+  ${EndIf}
+  Pop $0
+!macroend
+
+; Runs before the files are deleted (the exe must still exist). An update
+; (/UPDATE) reinstalls into the same folder, so the entry stays.
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    Push $0
+    nsExec::ExecToLog '"$INSTDIR\cli\zeechat-host.exe" --remove-from-path "$INSTDIR\cli"${ZEE_PATH_EXTRA_ARGS}'
+    Pop $0
+    ${If} $0 != "0"
+      DetailPrint "Could not remove $INSTDIR\cli from the PATH (zeechat-host: $0)."
+    ${EndIf}
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1

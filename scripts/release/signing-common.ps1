@@ -391,25 +391,37 @@ function Expand-ZeeArchive([string]$SevenZip, [string]$Archive, [string]$Destina
     if ($r.ExitCode -ne 0) { throw "7-Zip could not extract $Archive (exit $($r.ExitCode)):`n$($r.Output.Trim())" }
 }
 
-# File-table key of a file in an MSI, read-only via the Windows Installer COM API.
-function Get-ZeeMsiFileKey([string]$Msi, [string]$FileName) {
+# The terminal program's executables: where the build leaves them (signed in
+# place by sign-cli-executables.ps1 before bundling) and the folder, relative
+# to the install directory, they are installed to.
+function Get-ZeeCliExecutables {
+    @(
+        (Join-Path $script:RepoRoot 'cli\dist\zeechat.exe'),
+        (Join-Path $script:TargetDir 'release\zeechat-host.exe')
+    )
+}
+$script:CliInstallSubDir = 'cli'
+
+# Rows of an MSI table, read-only via the Windows Installer COM API.
+function Get-ZeeMsiRows([string]$Msi, [string]$Query, [int]$Columns) {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $db = $null; $view = $null
     try {
         $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($Msi, 0))
-        $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @('SELECT `File`, `FileName` FROM `File`'))
+        $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($Query))
         [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
-        $keys = New-Object System.Collections.Generic.List[string]
+        $rows = New-Object System.Collections.Generic.List[object]
         while ($true) {
             $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
             if ($null -eq $rec) { break }
-            $key = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @(1))
-            $name = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @(2))
-            $long = ($name -split '\|')[-1]
-            if ($long -ieq $FileName) { $keys.Add($key) }
+            $row = New-Object string[] $Columns
+            for ($c = 1; $c -le $Columns; $c++) {
+                $row[$c - 1] = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @($c))
+            }
+            $rows.Add($row)
             [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($rec)
         }
-        return $keys.ToArray()
+        return , $rows.ToArray()
     } finally {
         if ($view) {
             [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
@@ -421,17 +433,50 @@ function Get-ZeeMsiFileKey([string]$Msi, [string]$FileName) {
     }
 }
 
-# Extracts the main executable from an installer without installing it.
-# Returns its path inside $WorkDir.
+# Long name from an MSI FileName/DefaultDir value ("short|long", "target:source").
+function Get-ZeeMsiLongName([string]$Value) { (($Value -split ':')[0] -split '\|')[-1] }
+
+# File-table keys of a file in an MSI installed directly in INSTALLDIR
+# (empty $SubDir) or in the INSTALLDIR subfolder $SubDir.
+function Get-ZeeMsiFileKey([string]$Msi, [string]$FileName, [string]$SubDir = '') {
+    $dirs = @{}
+    foreach ($d in (Get-ZeeMsiRows $Msi 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' 3)) {
+        $dirs[$d[0]] = $d
+    }
+    $files = Get-ZeeMsiRows $Msi ('SELECT `File`.`File`, `File`.`FileName`, `Component`.`Directory_` FROM `File`, `Component` ' +
+                                  'WHERE `File`.`Component_` = `Component`.`Component`') 3
+    $keys = New-Object System.Collections.Generic.List[string]
+    foreach ($f in $files) {
+        if ((Get-ZeeMsiLongName $f[1]) -ine $FileName) { continue }
+        $dir = $f[2]
+        if ($SubDir) {
+            $row = $dirs[$dir]
+            if (-not $row -or $row[1] -ne 'INSTALLDIR' -or (Get-ZeeMsiLongName $row[2]) -ine $SubDir) { continue }
+        } elseif ($dir -ne 'INSTALLDIR') {
+            continue
+        }
+        $keys.Add($f[0])
+    }
+    return $keys.ToArray()
+}
+
+# Extracts one executable from an installer without installing it: $FileName
+# in the install directory, or in its subfolder $SubDir. Returns its path
+# inside $WorkDir.
 function Get-ZeeEmbeddedExecutable {
-    param([string]$Installer, [string]$Kind, [string]$SevenZip, [string]$WorkDir, [string]$FileName)
+    param([string]$Installer, [string]$Kind, [string]$SevenZip, [string]$WorkDir, [string]$FileName, [string]$SubDir = '')
     $dest = Join-Path $WorkDir ([guid]::NewGuid().ToString('N'))
     Expand-ZeeArchive $SevenZip $Installer $dest
     if ($Kind -eq 'nsis') {
+        $want = if ($SubDir) { "$SubDir\$FileName" } else { $FileName }
         $found = @(Get-ChildItem -LiteralPath $dest -Recurse -File |
-                   Where-Object { $_.Name -ieq $FileName -and $_.FullName -notmatch '\\\$PLUGINSDIR\\' })
+                   Where-Object {
+                       $rel = $_.FullName.Substring($dest.Length).TrimStart('\')
+                       $rel = $rel -replace '^\$INSTDIR\\', ''
+                       $rel -ieq $want
+                   })
     } else {
-        $keys = @(Get-ZeeMsiFileKey $Installer $FileName)
+        $keys = @(Get-ZeeMsiFileKey $Installer $FileName $SubDir)
         if ($keys.Count -eq 0) { throw "$FileName is not listed in the MSI File table." }
         foreach ($cab in @(Get-ChildItem -LiteralPath $dest -Recurse -File | Where-Object { $_.Extension -ieq '.cab' })) {
             Expand-ZeeArchive $SevenZip $cab.FullName (Join-Path $dest ('cab-' + $cab.BaseName))
@@ -493,6 +538,23 @@ function Invoke-ZeeReleaseVerification {
     $mainNote = 'loose app executable (unpatched build output)'
     if (-not $mainExeFresh) { $mainNote += ', not rewritten this build' }
     $results.Add([pscustomobject]@{ Artifact = $mainExe; Info = $info; Note = $mainNote })
+    # The terminal program's executables, signed before bundling and shipped
+    # unchanged, so each embedded copy must equal its loose file.
+    $cliHashes = @{}
+    foreach ($cliExe in Get-ZeeCliExecutables) {
+        if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) {
+            $failures.Add("Terminal executable not found: $cliExe")
+            continue
+        }
+        $item = Get-Item -LiteralPath $cliExe
+        $note = "loose terminal executable (installed as $($script:CliInstallSubDir)\$($item.Name))"
+        if ($cutoff -and $item.LastWriteTimeUtc -lt $cutoff) {
+            $failures.Add("$cliExe was not written by this build.")
+            $note += ', not rewritten this build'
+        }
+        $cliHashes[$item.Name] = (Get-FileHash -LiteralPath $cliExe -Algorithm SHA256).Hash
+        $results.Add([pscustomobject]@{ Artifact = $cliExe; Info = (Get-ZeeSignatureInfo -Path $cliExe -SignTool $SignTool -Config $Config); Note = $note })
+    }
     foreach ($i in $installers) {
         $results.Add([pscustomobject]@{ Artifact = $i.File.FullName; Info = (Get-ZeeSignatureInfo -Path $i.File.FullName -SignTool $SignTool -Config $Config); Note = "$($i.Kind) installer" })
     }
@@ -522,6 +584,23 @@ function Invoke-ZeeReleaseVerification {
                     $results.Add([pscustomobject]@{ Artifact = $label; Info = $einfo; Note = $note })
                 } catch {
                     $failures.Add("Could not verify ${label}: $($_.Exception.Message)")
+                }
+                foreach ($name in @($cliHashes.Keys | Sort-Object)) {
+                    $rel = "$($script:CliInstallSubDir)\$name"
+                    $label = "$rel inside $($i.File.Name)"
+                    try {
+                        $embedded = Get-ZeeEmbeddedExecutable -Installer $i.File.FullName -Kind $i.Kind -SevenZip $sevenZip -WorkDir $work -FileName $name -SubDir $script:CliInstallSubDir
+                        $einfo = Get-ZeeSignatureInfo -Path $embedded -SignTool $SignTool -Config $Config
+                        if ((Get-FileHash -LiteralPath $embedded -Algorithm SHA256).Hash -eq $cliHashes[$name]) {
+                            $note = 'embedded; identical to loose exe'
+                        } else {
+                            $note = 'embedded; DIFFERS from loose exe'
+                            $failures.Add("$label differs from the loose $name signed by this build.")
+                        }
+                        $results.Add([pscustomobject]@{ Artifact = $label; Info = $einfo; Note = $note })
+                    } catch {
+                        $failures.Add("Could not verify ${label}: $($_.Exception.Message)")
+                    }
                 }
             }
         } finally {

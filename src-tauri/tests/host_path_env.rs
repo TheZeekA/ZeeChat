@@ -128,7 +128,22 @@ fn add_handles_trailing_semicolon() {
     let s = Scratch::new();
     s.seed("C:\\a;", REG_EXPAND_SZ);
     assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
-    assert_eq!(s.get().0, "C:\\a;C:\\X\\cli");
+    assert_eq!(s.get().0, "C:\\a;C:\\X\\cli;");
+    assert!(remove_from_path(&s.key, "C:\\X\\cli").unwrap());
+    assert_eq!(s.get().0, "C:\\a;");
+}
+
+/// Install then uninstall gives back the exact original value, odd separators included.
+#[test]
+fn add_then_remove_round_trips() {
+    for orig in ["C:\\a;C:\\b", "C:\\a;C:\\b;", "C:\\a;;C:\\b", "C:\\a;;C:\\b;;", ";C:\\a", "%SystemRoot%;C:\\a;"] {
+        let s = Scratch::new();
+        s.seed(orig, REG_EXPAND_SZ);
+        assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap(), "add {orig:?}");
+        assert!(!add_to_path(&s.key, "C:\\X\\cli").unwrap(), "re-add {orig:?}");
+        assert!(remove_from_path(&s.key, "C:\\X\\cli").unwrap(), "remove {orig:?}");
+        assert_eq!(s.get(), (orig.to_string(), REG_EXPAND_SZ), "round trip {orig:?}");
+    }
 }
 
 #[test]
@@ -184,4 +199,37 @@ fn only_separators_counts_as_empty() {
     s.seed(";", REG_SZ);
     assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
     assert_eq!(s.get(), ("C:\\X\\cli".to_string(), REG_EXPAND_SZ));
+}
+
+/// The installer's command line, end to end, against a scratch key (debug builds only:
+/// release builds of zeechat-host have no `--path-key`).
+#[cfg(debug_assertions)]
+#[test]
+fn host_flags_with_path_key() {
+    use std::process::Command;
+    let host = env!("CARGO_BIN_EXE_zeechat-host");
+    let run = |args: &[&str]| {
+        let out = Command::new(host).args(args).output().unwrap();
+        assert!(out.stdout.is_empty(), "stdout must stay empty: {:?}", String::from_utf8_lossy(&out.stdout));
+        out.status.code().unwrap()
+    };
+    let s = Scratch::new();
+    let orig = r"%SystemRoot%\system32;C:\a;";
+    s.seed(orig, REG_EXPAND_SZ);
+    let before = s.key.get_raw_value("Path").unwrap();
+    let dir = r"C:\Program Files\ZeeChat\cli";
+    assert_eq!(run(&["--add-to-path", dir, "--path-key", &s.path]), 0);
+    assert_eq!(s.get().0, format!("{orig}{dir};"));
+    assert_eq!(run(&["--add-to-path", dir, "--path-key", &s.path]), 0);
+    assert_eq!(s.get().0.matches(dir).count(), 1);
+    assert_eq!(run(&["--remove-from-path", dir, "--path-key", &s.path]), 0);
+    let after = s.key.get_raw_value("Path").unwrap();
+    assert_eq!((after.bytes, after.vtype), (before.bytes, before.vtype));
+    // Only scratch keys under Software\ZeeChatTest\, and no other extra arguments.
+    for bad in [r"Software\Other", r"Software\ZeeChatTest\", r"Software\ZeeChatTest\..\x"] {
+        assert_eq!(run(&["--add-to-path", dir, "--path-key", bad]), 1, "{bad:?}");
+    }
+    assert_eq!(run(&["--add-to-path", dir, "--other", &s.path]), 1);
+    assert_eq!(run(&["--add-to-path", r"relative\cli", "--path-key", &s.path]), 1);
+    assert_eq!(s.get().0, orig);
 }
