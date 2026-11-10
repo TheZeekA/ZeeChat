@@ -1,6 +1,7 @@
 // Opt-in RunnerDeps / ToolContext parameters for agent turns (terminal client). Defaults keep chat behaviour.
 
-import { runTurn, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
+import { estimateMessageTokens, estimateSystemTokens, estimateToolTokens, PRUNED_TOOL_RESULT } from "./context";
+import { runTurn, CONTEXT_FULL_MESSAGE, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
 import type { Tool, ToolContext } from "./tools/types";
@@ -18,7 +19,8 @@ function fakeAdapter(scripts: StreamEvent[][]): ProviderAdapter & { requests: Ch
     requests,
     listModels: async () => [],
     async *chat(_cfg, _key, req) {
-      requests.push(req);
+      // A snapshot: req.messages may be the runner's own history array, which later rounds change.
+      requests.push({ ...req, messages: [...req.messages] });
       for (const e of scripts[Math.min(call++, scripts.length - 1)]) yield e;
     },
   };
@@ -257,4 +259,97 @@ test("tools receive the turn signal and call id", async () => {
   expect(calls[0].ctx.signal).toBe(signal);
   expect(calls[0].ctx.callId).toBe("call_42");
   expect(calls[0].ctx.settings).toBe(DEFAULT_SETTINGS);
+});
+
+// ---- in-turn pruning and context-overflow retry -------------------------------------
+
+/** Tool results of the request, in order (PRUNED_TOOL_RESULT where pruned). */
+const resultsIn = (req: ChatRequest) => req.messages.flatMap((m) => m.parts.flatMap((p) => (p.type === "tool_result" ? [p.content] : [])));
+const prunedIn = (req: ChatRequest) => resultsIn(req).filter((c) => c === PRUNED_TOOL_RESULT).length;
+const overflowEvent = (): StreamEvent[] => [{ type: "error", message: "This model's maximum context length is 8192 tokens. Please reduce the length of the messages." }];
+/** 1,400-character tool results (~400 tokens each). */
+const bigRead = () => recordingTool("read_file", (a) => `${String(a.path)} `.padEnd(1400, "x"));
+
+test("pruneToolResults keeps a long turn going", async () => {
+  // contextLength 2700 → budget 2025 (25% reserved): four ~417-token rounds fit, the fifth only after pruning.
+  const small: ProviderConfig = { ...cfg, models: [{ id: "m", contextLength: 2700 }] };
+  const run = async (pruneToolResults?: boolean) => {
+    const { tool } = bigRead();
+    const adapter = fakeAdapter(reads(7));
+    const final = await runTurn(makeDeps(adapter, { cfg: small, tools: [tool], systemPrompt: "sys", maxToolRounds: 10, pruneToolResults }));
+    return { adapter, final };
+  };
+  const { adapter, final } = await run(true);
+  expect(adapter.requests).toHaveLength(8);
+  for (let i = 0; i < 5; i++) expect(prunedIn(adapter.requests[i])).toBe(0);
+  expect(resultsIn(adapter.requests[5])).toHaveLength(5);
+  expect(prunedIn(adapter.requests[5])).toBeGreaterThan(0);
+  expect(resultsIn(adapter.requests[5])[0]).toBe(PRUNED_TOOL_RESULT);
+  // The newest result is never pruned first.
+  expect(resultsIn(adapter.requests[5])[4]).not.toBe(PRUNED_TOOL_RESULT);
+  expect(final.meta?.error).toBeUndefined();
+  expect(textOf(final)).toBe("all done");
+
+  // Default: sent unpruned (the desktop behaviour).
+  const dflt = await run(undefined);
+  expect(dflt.adapter.requests.every((r) => prunedIn(r) === 0)).toBe(true);
+});
+
+test("pruneToolResults ends the turn when even pruned output does not fit", async () => {
+  // The first request fits with 20 tokens to spare; the second adds a call and a result (pruned: ~40 tokens).
+  const { tool } = bigRead();
+  const first = estimateSystemTokens("sys") + estimateToolTokens([tool.definition]) + estimateMessageTokens(user);
+  const tiny: ProviderConfig = { ...cfg, models: [{ id: "m", contextLength: Math.floor(((first + 20) * 4) / 3) }] };
+  const adapter = fakeAdapter(reads(3));
+  const final = await runTurn(makeDeps(adapter, { cfg: tiny, tools: [tool], systemPrompt: "sys", pruneToolResults: true }));
+  expect(adapter.requests).toHaveLength(1);
+  expect(textOf(final)).toBe(CONTEXT_FULL_MESSAGE);
+  expect(final.meta?.error).toBeUndefined();
+  expect(final.meta?.finishReason).toBe("context_overflow");
+});
+
+test("overflow error triggers one pruned retry", async () => {
+  const { tool } = bigRead();
+  const adapter = fakeAdapter([...reads(4).slice(0, 4), overflowEvent(), answer("all done")]);
+  const final = await runTurn(makeDeps(adapter, { tools: [tool], pruneToolResults: true }));
+  expect(adapter.requests).toHaveLength(6);
+  expect(prunedIn(adapter.requests[4])).toBe(0);
+  // The older half of the four results is pruned; the failed request is re-sent, nothing else.
+  expect(resultsIn(adapter.requests[5]).map((c) => c === PRUNED_TOOL_RESULT)).toEqual([true, true, false, false]);
+  expect(final.meta?.error).toBeUndefined();
+  expect(final.meta?.finishReason).toBe("stop");
+  expect(textOf(final)).toBe("all done");
+});
+
+test("second overflow ends the turn with CONTEXT_FULL_MESSAGE", async () => {
+  const { tool } = bigRead();
+  const scripts = [...reads(2).slice(0, 2), overflowEvent()];
+  // The retry fails by throwing (the adapters' other way to report a failed request).
+  const requests: ChatRequest[] = [];
+  const adapter: ProviderAdapter = {
+    kind: "openai",
+    listModels: async () => [],
+    async *chat(_cfg, _key, req) {
+      requests.push({ ...req, messages: [...req.messages] });
+      const script = scripts[requests.length - 1];
+      if (!script) throw new Error("Error 400: prompt is too long: 9000 tokens > 8192 maximum");
+      for (const e of script) yield e;
+    },
+  };
+  const final = await runTurn(makeDeps(adapter, { tools: [tool], pruneToolResults: true }));
+  expect(requests).toHaveLength(4);
+  expect(prunedIn(requests[3])).toBe(1);
+  expect(textOf(final)).toBe(CONTEXT_FULL_MESSAGE);
+  expect(final.meta?.error).toBeUndefined();
+  expect(final.meta?.finishReason).toBe("context_overflow");
+});
+
+test("without the option the overflow error surfaces as today", async () => {
+  const { tool } = bigRead();
+  const adapter = fakeAdapter([...reads(2).slice(0, 2), overflowEvent(), answer("never")]);
+  const final = await runTurn(makeDeps(adapter, { tools: [tool] }));
+  expect(adapter.requests).toHaveLength(3);
+  expect(final.meta?.error).toBe("This model's maximum context length is 8192 tokens. Please reduce the length of the messages.");
+  expect(final.meta?.finishReason).toBe("error");
+  expect(textOf(final)).toBe("");
 });
