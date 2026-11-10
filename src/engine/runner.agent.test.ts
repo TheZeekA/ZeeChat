@@ -344,6 +344,38 @@ test("second overflow ends the turn with CONTEXT_FULL_MESSAGE", async () => {
   expect(final.meta?.finishReason).toBe("context_overflow");
 });
 
+test("an overflow that is retried never shows its error", async () => {
+  const { tool } = bigRead();
+  const adapter = fakeAdapter([...reads(2).slice(0, 2), overflowEvent(), answer("all done")]);
+  const errors: string[] = [];
+  const final = await runTurn(
+    makeDeps(adapter, { tools: [tool], pruneToolResults: true, onAssistant: (m) => m.meta?.error && errors.push(m.meta.error) }),
+  );
+  expect(adapter.requests).toHaveLength(4);
+  expect(errors).toEqual([]);
+  expect(textOf(final)).toBe("all done");
+});
+
+test("an overflow error after output still surfaces with pruneToolResults", async () => {
+  const { tool } = bigRead();
+  const partial: StreamEvent[] = [{ type: "text", delta: "partial" }, ...overflowEvent()];
+  const adapter = fakeAdapter([...reads(1).slice(0, 1), partial]);
+  const final = await runTurn(makeDeps(adapter, { tools: [tool], pruneToolResults: true }));
+  expect(adapter.requests).toHaveLength(2);
+  expect(final.meta?.error).toMatch(/maximum context length/);
+  expect(final.meta?.finishReason).toBe("error");
+});
+
+test("CONTEXT_FULL_MESSAGE starts a new paragraph after earlier text", async () => {
+  const { tool } = bigRead();
+  const chatty: StreamEvent[] = [{ type: "text", delta: "Reading it." }, ...callTool("r0", '{"path":"a.ts"}')];
+  const adapter = fakeAdapter([chatty, overflowEvent()]);
+  const final = await runTurn(makeDeps(adapter, { tools: [tool], pruneToolResults: true }));
+  expect(adapter.requests).toHaveLength(3);
+  expect(textOf(final)).toBe(`Reading it.\n\n${CONTEXT_FULL_MESSAGE}`);
+  expect(final.meta?.error).toBeUndefined();
+});
+
 test("without the option the overflow error surfaces as today", async () => {
   const { tool } = bigRead();
   const adapter = fakeAdapter([...reads(2).slice(0, 2), overflowEvent(), answer("never")]);

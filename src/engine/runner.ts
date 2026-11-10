@@ -417,7 +417,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   /** The turn no longer fits (pruneToolResults): it ends with CONTEXT_FULL_MESSAGE as the reply. */
   const contextFull = () => {
     setMeta({ error: undefined });
-    assistant.parts.push({ type: "text", text: CONTEXT_FULL_MESSAGE });
+    // A new paragraph after earlier text (callers that join the text parts would otherwise run it on).
+    const hasText = assistant.parts.some((p) => p.type === "text" && p.text.trim());
+    assistant.parts.push({ type: "text", text: hasText ? `\n\n${CONTEXT_FULL_MESSAGE}` : CONTEXT_FULL_MESSAGE });
     return finish({ finishReason: "context_overflow" });
   };
 
@@ -706,7 +708,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
           case "error":
             errored = true;
             errorMessage = ev.message;
-            setMeta({ error: failed(ev.message) });
+            // pruneToolResults: an overflow may be retried, so its error is only shown if it is not (below).
+            if (!deps.pruneToolResults || !CONTEXT_OVERFLOW_RE.test(ev.message)) setMeta({ error: failed(ev.message) });
             break;
         }
         deps.onAssistant(assistant);
@@ -729,6 +732,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     if (errored) {
       const overflow = await overflowed(errorMessage);
       if (overflow) return overflow;
+      if (!assistant.meta?.error) setMeta({ error: failed(errorMessage) });
       return { end: await finish({ finishReason: "error" }) };
     }
     // Whitespace-only text (e.g. the "\n\n" a template leaves after a closed think block) is not part of the
