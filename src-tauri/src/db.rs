@@ -195,6 +195,9 @@ impl Db {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        // rusqlite already defaults to 5 s; stated explicitly because the desktop app and the
+        // terminal's host share this file and must wait for each other's write locks, not fail.
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
         // Refuse a newer schema before anything (even the journal mode) touches the file.
         check_schema_version(&conn)?;
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;

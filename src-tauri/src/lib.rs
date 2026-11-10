@@ -4,6 +4,7 @@ pub mod error;
 pub mod fetch;
 pub mod files;
 pub mod gpu;
+pub mod host;
 pub mod http;
 pub mod kb;
 pub mod logs;
@@ -51,6 +52,18 @@ pub fn data_dir(app: &tauri::AppHandle) -> tauri::Result<std::path::PathBuf> {
         return Ok(std::path::PathBuf::from(dir));
     }
     app.path().app_data_dir()
+}
+
+/// The data folder without a Tauri app (the terminal's `zeechat-host`): the same `ZEECHAT_DATA_DIR`
+/// override as `data_dir` (debug builds only, non-empty), else `%APPDATA%\com.zeechat.app`, the
+/// folder Tauri resolves for the desktop app's identifier.
+pub fn default_data_dir() -> std::path::PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("ZEECHAT_DATA_DIR").filter(|d| !d.is_empty()) {
+        return std::path::PathBuf::from(dir);
+    }
+    let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from).unwrap_or_default();
+    base.join("com.zeechat.app")
 }
 
 /// The folder holding the database (for "Open data folder").
