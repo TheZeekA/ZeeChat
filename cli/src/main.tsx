@@ -23,6 +23,7 @@ import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
 import { App, type ModelChoice } from "./ui/App";
 import { PromptBridge } from "./ui/promptBridge";
+import { RENDER_OPTIONS } from "./ui/renderOptions";
 
 const REINSTALL = "Reinstall ZeeChat if this keeps happening.";
 /** Longest wait on exit for the session, the MCP servers and the backend to stop. */
@@ -217,7 +218,7 @@ async function main(argv: string[]): Promise<number> {
       notices={notices}
       laterNotices={laterNotices}
     />,
-    { exitOnCtrlC: false, patchConsole: false, incrementalRendering: true },
+    RENDER_OPTIONS,
   );
   await app.waitUntilExit();
   return shutdown(0);
