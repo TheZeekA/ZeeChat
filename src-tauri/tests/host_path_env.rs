@@ -33,7 +33,10 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.path);
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let _ = hkcu.delete_subkey_all(&self.path);
+        // Succeeds only once no other scratch key is left under it.
+        let _ = hkcu.delete_subkey("Software\\ZeeChatTest");
     }
 }
 
@@ -84,7 +87,7 @@ fn preserves_long_path() {
     let s = Scratch::new();
     let mut orig = String::new();
     let mut i = 0;
-    while orig.len() < 4000 {
+    while orig.len() < 8000 {
         if !orig.is_empty() {
             orig.push(';');
         }
@@ -137,4 +140,48 @@ fn add_creates_missing_or_empty_as_expand_sz() {
     e.seed("", REG_SZ);
     assert!(add_to_path(&e.key, "C:\\X\\cli").unwrap());
     assert_eq!(e.get().0, "C:\\X\\cli");
+}
+
+#[test]
+fn rejects_invalid_dirs() {
+    let s = Scratch::new();
+    s.seed("C:\\a", REG_EXPAND_SZ);
+    for bad in ["", "   ", "C:\\a;C:\\b", "\"C:\\a", "C:\\a\0b", "\\", "/"] {
+        let e = add_to_path(&s.key, bad).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "add {bad:?}");
+        let e = remove_from_path(&s.key, bad).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "remove {bad:?}");
+    }
+    assert_eq!(s.get().0, "C:\\a");
+}
+
+#[test]
+fn matching_ignores_quotes_whitespace_and_forward_slash() {
+    for variant in ["C:\\X\\cli/", "\"C:\\X\\cli\"", " C:\\X\\cli ", "\"C:\\X\\cli\\\""] {
+        let s = Scratch::new();
+        let seeded = format!("C:\\a;{variant};C:\\b");
+        s.seed(&seeded, REG_EXPAND_SZ);
+        assert!(!add_to_path(&s.key, "C:\\X\\cli").unwrap(), "add {variant:?}");
+        assert_eq!(s.get().0, seeded);
+        assert!(remove_from_path(&s.key, "C:\\X\\cli").unwrap(), "remove {variant:?}");
+        assert_eq!(s.get().0, "C:\\a;C:\\b");
+    }
+}
+
+#[test]
+fn value_is_cut_at_first_nul() {
+    let s = Scratch::new();
+    let mut bytes: Vec<u8> = "C:\\a\0C:\\junk\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    bytes.extend([0, 0]);
+    s.key.set_raw_value("Path", &RegValue { bytes: bytes.into(), vtype: REG_EXPAND_SZ }).unwrap();
+    assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    assert_eq!(s.get().0, "C:\\a;C:\\X\\cli");
+}
+
+#[test]
+fn only_separators_counts_as_empty() {
+    let s = Scratch::new();
+    s.seed(";", REG_SZ);
+    assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    assert_eq!(s.get(), ("C:\\X\\cli".to_string(), REG_EXPAND_SZ));
 }
