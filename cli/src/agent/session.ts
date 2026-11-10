@@ -21,7 +21,7 @@ import { agentConvParams, smallContextWarning } from "../config/model";
 import { writeFileAtomic, type ModelRef } from "../config/state";
 import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
-import { denialText, type PermissionGate } from "../permissions/types";
+import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import { createFileTools } from "../tools/files";
 import { createShellTool, type ShellName } from "../tools/shell";
 import { buildAgentSystemPrompt, type AgentEnv } from "./systemPrompt";
@@ -48,6 +48,8 @@ export interface AgentSessionOptions {
   /** Tests: fixed environment for the system prompt. */
   env?: Partial<AgentEnv>;
   now?: () => number;
+  /** Longest wait in dispose() for the turn and the session file (default 5000 ms). */
+  disposeTimeoutMs?: number;
 }
 
 /** Agent-turn options for the runner (see the design: long turns, ended by the user with Esc). */
@@ -58,6 +60,9 @@ export const AGENT_RUN_OPTIONS = {
   serialToolCalls: true,
   pruneToolResults: true,
 } as const satisfies Partial<RunnerDeps>;
+
+/** What a tool gets when its permission prompt was closed because the user stopped the turn. */
+const STOPPED: Decision = { kind: "deny", reason: "The user stopped the turn." };
 
 export const SUMMARY_NOTICE = "Earlier messages were summarised to make room in the context window.";
 
@@ -100,6 +105,10 @@ export class AgentSession {
   /** Models already warned about (no tools, small window): once per model per session. */
   private warned = new Set<string>();
   private saveFailed = false;
+  /** Counts stop() calls: a send queued before a stop never runs. */
+  private stops = 0;
+  /** The gate the tools use: every ask also ends as a denial when the turn is stopped. */
+  private readonly gate: PermissionGate;
 
   constructor(opts: AgentSessionOptions) {
     this.opts = opts;
@@ -114,9 +123,10 @@ export class AgentSession {
       os: `Windows ${os.release()}`,
       ...opts.env,
     });
+    this.gate = this.stoppable(opts.gate);
     this.baseTools = [
-      ...createFileTools({ root: opts.folder, host: opts.host, permissions: opts.gate }),
-      createShellTool({ root: opts.folder, shell: { exe: opts.shell.exe, name: opts.shell.name as ShellName }, permissions: opts.gate }),
+      ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate }),
+      createShellTool({ root: opts.folder, shell: { exe: opts.shell.exe, name: opts.shell.name as ShellName }, permissions: this.gate }),
     ];
     this.file = path.join(sessionDir(opts.dataDir, opts.folder), `${this.id}.json`);
   }
@@ -131,24 +141,52 @@ export class AgentSession {
 
   /** Runs one user turn. Resolves when the turn has ended (answered, stopped or failed). */
   async send(text: string, ui: SessionUi): Promise<void> {
-    const turn = this.running.then(() => this.turn(text, ui));
+    const stops = this.stops;
+    const turn = this.running.then(() => (stops === this.stops ? this.turn(text, ui) : undefined));
     this.running = turn.catch(() => {});
     await turn;
   }
 
-  /** Stops the running turn (Esc): the model request and any running tool. */
+  /**
+   * Stops the running turn (Esc): the model request, any running tool and any open permission
+   * prompt (answered as a denial). Sends still waiting behind it are dropped.
+   */
   stop(): void {
+    this.stops++;
     this.abort?.abort();
+    this.opts.gate.cancelPending?.();
   }
 
-  /** Stops any turn and waits for it and for the session file to be written. */
+  /**
+   * Stops any turn and waits for it and for the session file to be written, at most
+   * `disposeTimeoutMs` (default 5 s) so exit never hangs on a turn that ignores the stop.
+   */
   async dispose(): Promise<void> {
     this.stop();
-    await this.running;
-    await this.writing;
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<void>((r) => {
+      timer = setTimeout(r, this.opts.disposeTimeoutMs ?? 5000);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([this.running.then(() => this.writing), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async turn(text: string, ui: SessionUi): Promise<void> {
+    // Set before anything else, so a stop during the steps below is not lost.
+    const abort = new AbortController();
+    this.abort = abort;
+    try {
+      await this.runOne(text, ui, abort);
+    } finally {
+      if (this.abort === abort) this.abort = undefined;
+    }
+  }
+
+  private async runOne(text: string, ui: SessionUi, abort: AbortController): Promise<void> {
     const { config } = this.opts;
     const model = this.model;
     const entry = config.providers.find((p) => p.cfg.id === model.providerId);
@@ -181,6 +219,8 @@ export class AgentSession {
       if (small) ui.onNotice(small);
     }
 
+    // Stopped before the message went anywhere: drop it.
+    if (abort.signal.aborted) return;
     const user: Message = {
       id: randomUUID(),
       conversationId: this.id,
@@ -193,8 +233,6 @@ export class AgentSession {
     await this.trySave(ui);
 
     const adapter = (this.opts.adapterFor ?? getAdapter)(cfg.kind);
-    const abort = new AbortController();
-    this.abort = abort;
     const deps: RunnerDeps = {
       adapter,
       cfg,
@@ -233,9 +271,34 @@ export class AgentSession {
     try {
       await (this.opts.runTurn ?? runTurn)(deps);
     } finally {
-      if (this.abort === abort) this.abort = undefined;
       await this.trySave(ui);
     }
+  }
+
+  /**
+   * `gate` with every ask also settled as a denial once the running turn is stopped, so a tool
+   * waiting on an unanswered prompt returns and the runner ends the turn as aborted.
+   */
+  private stoppable(gate: PermissionGate): PermissionGate {
+    const race = (ask: () => Promise<Decision>): Promise<Decision> => {
+      const signal = this.abort?.signal;
+      if (!signal) return ask();
+      if (signal.aborted) return Promise.resolve(STOPPED);
+      return new Promise<Decision>((resolve, reject) => {
+        const onAbort = () => resolve(STOPPED);
+        signal.addEventListener("abort", onAbort, { once: true });
+        ask()
+          .then(resolve, reject)
+          .finally(() => signal.removeEventListener("abort", onAbort));
+      });
+    };
+    return {
+      askEdit: (file, diff) => race(() => gate.askEdit(file, diff)),
+      askShell: (command) => race(() => gate.askShell(command)),
+      askOutside: (tool, file) => race(() => gate.askOutside(tool, file)),
+      askMcp: (tool, args) => race(() => gate.askMcp(tool, args)),
+      cancelPending: () => gate.cancelPending?.(),
+    };
   }
 
   /** File tools, shell, the built-ins enabled in desktop settings, and the running MCP servers' tools (asking first). */
@@ -245,7 +308,7 @@ export class AgentSession {
   }
 
   private askFirst(tool: Tool): Tool {
-    const gate = this.opts.gate;
+    const gate = this.gate;
     return {
       ...tool,
       async run(args, ctx) {

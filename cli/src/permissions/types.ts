@@ -9,6 +9,8 @@ export interface PermissionGate {
   /** Any tool touching a path outside the project folder, reads included. */
   askOutside(tool: string, path: string): Promise<Decision>;
   askMcp(tool: string, args: unknown): Promise<Decision>;
+  /** Denies the open prompt and any queued asks (the turn was stopped). */
+  cancelPending?(): void;
 }
 
 /** What the terminal UI is asked to show; Task 10's `Gate` builds these. */
