@@ -16,7 +16,10 @@ if (!fs.existsSync(host)) {
   process.exit(1);
 }
 
+// npm runs scripts in the repo root; the agent works in the folder `npm run cli` was started from
+// (e.g. `npm --prefix <repo> run cli` in a scratch project folder).
 const child = spawn(process.execPath, ["--enable-source-maps", outfile, ...process.argv.slice(2)], {
+  cwd: process.env.INIT_CWD || process.cwd(),
   stdio: "inherit",
   env: { ...process.env, ZEECHAT_HOST: host },
 });
