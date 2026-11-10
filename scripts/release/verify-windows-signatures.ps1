@@ -1,8 +1,10 @@
 <#
 .SYNOPSIS
   Verifies the Authenticode signatures of the current version's release
-  artifacts (loose zeechat.exe, installers, and the exe embedded in each
-  installer) against the thumbprint in src-tauri\tauri.signed-release.conf.json.
+  artifacts (loose zeechat.exe, the terminal program cli\dist\zeechat.exe and
+  target\release\zeechat-host.exe, installers, and zeechat.exe,
+  cli\zeechat.exe and cli\zeechat-host.exe inside each installer) against the
+  thumbprint in src-tauri\tauri.signed-release.conf.json.
 
 .DESCRIPTION
   build-signed-windows.ps1 runs the same checks automatically, restricted to

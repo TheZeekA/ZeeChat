@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && npm run build:cli && cargo build --release --manifest-path src-tauri/Cargo.toml --bin zeechat-host",
     "frontendDist": "../dist"
   },
   "app": {
@@ -64,7 +64,15 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../cli/dist/zeechat.exe": "cli/zeechat.exe",
+      "target/release/zeechat-host.exe": "cli/zeechat-host.exe"
+    },
     "windows": {
+      "wix": {
+        "fragmentPaths": ["installer/path.wxs"],
+        "componentRefs": ["ZeeChatCliPath"]
+      },
       "nsis": {
         "installMode": "perMachine",
         "installerHooks": "installer/hooks.nsh",
