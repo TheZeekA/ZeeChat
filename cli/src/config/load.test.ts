@@ -1,0 +1,73 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { setHost } from "@tauri-apps/api/core";
+import { HostClient } from "../host/client";
+import { createFakeHost, type FakeHost, type FakeRequest } from "../host/fakeHost";
+import { loadConfig } from "./load";
+
+let client: HostClient | undefined;
+
+afterEach(async () => {
+  setHost(undefined);
+  await client?.stop();
+  client = undefined;
+});
+
+const READ_COMMANDS = new Set(["list_providers", "get_settings", "get_secret", "app_data_dir"]);
+
+const providers = [
+  {
+    id: "a",
+    kind: "anthropic",
+    name: "Anthropic",
+    baseUrl: "https://api.anthropic.com",
+    hasApiKey: true,
+    enabled: true,
+    models: [{ id: "claude-x", tools: true }],
+    headers: { "x-extra": "" },
+  },
+  { id: "o", kind: "ollama", name: "Ollama", baseUrl: "http://localhost:11434", hasApiKey: false, enabled: true, models: [{ id: "qwen" }] },
+  { id: "off", kind: "openai", name: "Off", baseUrl: "https://x", hasApiKey: true, enabled: false, models: [{ id: "m" }] },
+];
+
+const secrets: Record<string, string> = {
+  "provider:a": "sk-key-a",
+  "provider-headers:a": JSON.stringify({ "x-extra": "header-secret" }),
+  "provider:off": "sk-off",
+};
+
+function start(): FakeHost {
+  const fake = createFakeHost((req: FakeRequest, h) => {
+    if (req.cmd === "list_providers") return h.reply(req.id, providers);
+    if (req.cmd === "get_settings") return h.reply(req.id, { defaultProviderId: "a", defaultModelId: "claude-x" });
+    if (req.cmd === "get_secret") return h.reply(req.id, secrets[String(req.args.key)] ?? null);
+    h.fail(req.id, "unknown", `unexpected ${req.cmd}`);
+  });
+  client = new HostClient(fake.proc);
+  setHost(client);
+  return fake;
+}
+
+describe("loadConfig", () => {
+  it("reads providers, keys and header values without writing", async () => {
+    const fake = start();
+    const cfg = await loadConfig();
+    for (const r of fake.requests) expect(READ_COMMANDS.has(r.cmd), r.cmd).toBe(true);
+    const a = cfg.providers.find((p) => p.cfg.id === "a")!;
+    expect(a.apiKey).toBe("sk-key-a");
+    expect(a.cfg.headers).toEqual({ "x-extra": "header-secret" });
+    const o = cfg.providers.find((p) => p.cfg.id === "o")!;
+    expect(o.apiKey).toBeUndefined();
+    // normalised settings: defaults filled in
+    expect(cfg.settings.defaultProviderId).toBe("a");
+    expect(cfg.settings.tools.webSearch.enabled).toBe(true);
+    expect(cfg.settings.generation.defaultNumCtx).toBe(8192);
+  });
+
+  it("skips disabled providers", async () => {
+    const fake = start();
+    const cfg = await loadConfig();
+    expect(cfg.providers.map((p) => p.cfg.id)).toEqual(["a", "o"]);
+    // never even reads the disabled provider's key
+    expect(fake.requests.some((r) => r.cmd === "get_secret" && String(r.args.key).endsWith(":off"))).toBe(false);
+  });
+});
