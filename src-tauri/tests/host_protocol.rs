@@ -314,3 +314,14 @@ fn default_data_dir_honours_the_debug_override() {
     std::env::remove_var("ZEECHAT_DATA_DIR");
     assert!(fallback.ends_with(Path::new("com.zeechat.app")), "{}", fallback.display());
 }
+
+#[tokio::test]
+async fn fs_glob_is_registered() {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("a.ts"), "x").unwrap();
+    let mut host = Host::start();
+    let r = host.call(1, "fs_glob", json!({ "dir": tree.path().to_string_lossy(), "pattern": "*.ts", "limit": 10 })).await;
+    assert_eq!(r, json!({ "id": 1, "ok": { "files": ["a.ts"], "truncated": false } }));
+    let r = host.call(2, "fs_grep", json!({ "dir": tree.path().to_string_lossy(), "pattern": "(", "limit": 10 })).await;
+    assert_eq!(r["error"]["kind"], "parse");
+}
