@@ -5,8 +5,63 @@
 
 use std::io::Write;
 
+/// `--add-to-path <dir>` / `--remove-from-path <dir>`: the installer's safe machine-PATH edit.
+/// Prints nothing to stdout; failures go to stderr with exit code 1.
+#[cfg(windows)]
+fn path_flag(args: &[String]) -> Option<i32> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE};
+    use zeechat_lib::host::path_env::{add_to_path, remove_from_path};
+
+    let flag = args.first()?.as_str();
+    if flag != "--add-to-path" && flag != "--remove-from-path" {
+        return None;
+    }
+    let Some(dir) = args.get(1).filter(|d| !d.trim().is_empty()) else {
+        eprintln!("zeechat-host: {flag} needs a directory argument");
+        return Some(1);
+    };
+    let env = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        KEY_READ | KEY_SET_VALUE,
+    );
+    let result = env.and_then(|key| if flag == "--add-to-path" { add_to_path(&key, dir) } else { remove_from_path(&key, dir) });
+    match result {
+        Ok(changed) => {
+            if changed {
+                broadcast_environment_change();
+            }
+            Some(0)
+        }
+        Err(e) => {
+            eprintln!("zeechat-host: {flag} failed: {e}");
+            Some(1)
+        }
+    }
+}
+
+/// Tells running programs (Explorer, new shells) that the environment changed.
+#[cfg(windows)]
+fn broadcast_environment_change() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+    let param: Vec<u16> = "Environment".encode_utf16().chain(Some(0)).collect();
+    let mut result = 0usize;
+    // SAFETY: `param` is a NUL-terminated UTF-16 string that outlives the call.
+    unsafe {
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, param.as_ptr() as isize, SMTO_ABORTIFHUNG, 5000, &mut result);
+    }
+}
+
 #[tokio::main]
 async fn main() {
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(code) = path_flag(&args) {
+            std::process::exit(code);
+        }
+    }
     let data_dir = zeechat_lib::default_data_dir();
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     let output = tokio::io::stdout();

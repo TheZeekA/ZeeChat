@@ -1,0 +1,140 @@
+//! PATH editing against a scratch key under HKCU. Never touches the real PATH.
+#![cfg(windows)]
+
+use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_EXPAND_SZ, REG_SZ};
+use winreg::{RegKey, RegValue};
+use zeechat_lib::host::path_env::{add_to_path, remove_from_path};
+
+struct Scratch {
+    key: RegKey,
+    path: String,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let path = format!("Software\\ZeeChatTest\\{}", uuid::Uuid::new_v4().simple());
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey_with_flags(&path, KEY_ALL_ACCESS).unwrap();
+        Scratch { key, path }
+    }
+    fn seed(&self, value: &str, ty: winreg::enums::RegType) {
+        let mut bytes: Vec<u8> = value.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
+        if value.is_empty() {
+            bytes = vec![0, 0];
+        }
+        self.key.set_raw_value("Path", &RegValue { bytes: bytes.into(), vtype: ty }).unwrap();
+    }
+    fn get(&self) -> (String, winreg::enums::RegType) {
+        let v = self.key.get_raw_value("Path").unwrap();
+        let u: Vec<u16> = v.bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let s = String::from_utf16(&u).unwrap();
+        (s.trim_end_matches('\0').to_string(), v.vtype)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.path);
+    }
+}
+
+#[test]
+fn adds_once() {
+    let s = Scratch::new();
+    s.seed("C:\\a;C:\\b", REG_EXPAND_SZ);
+    assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    assert!(!add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    let (v, _) = s.get();
+    assert_eq!(v, "C:\\a;C:\\b;C:\\X\\cli");
+}
+
+#[test]
+fn case_insensitive_and_trailing_slash_match() {
+    let s = Scratch::new();
+    s.seed("C:\\a;C:\\X\\cli\\", REG_EXPAND_SZ);
+    assert!(!add_to_path(&s.key, "c:\\x\\CLI").unwrap());
+    assert_eq!(s.get().0, "C:\\a;C:\\X\\cli\\");
+    assert!(remove_from_path(&s.key, "c:\\x\\CLI").unwrap());
+    assert_eq!(s.get().0, "C:\\a");
+}
+
+#[test]
+fn keeps_expand_sz() {
+    let s = Scratch::new();
+    s.seed("%SystemRoot%\\x;C:\\a", REG_EXPAND_SZ);
+    assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    let (v, ty) = s.get();
+    assert_eq!(ty, REG_EXPAND_SZ);
+    assert_eq!(v, "%SystemRoot%\\x;C:\\a;C:\\X\\cli");
+    assert!(remove_from_path(&s.key, "C:\\X\\cli").unwrap());
+    let (v, ty) = s.get();
+    assert_eq!(ty, REG_EXPAND_SZ);
+    assert_eq!(v, "%SystemRoot%\\x;C:\\a");
+}
+
+#[test]
+fn keeps_reg_sz() {
+    let s = Scratch::new();
+    s.seed("C:\\a", REG_SZ);
+    assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    assert_eq!(s.get().1, REG_SZ);
+}
+
+#[test]
+fn preserves_long_path() {
+    let s = Scratch::new();
+    let mut orig = String::new();
+    let mut i = 0;
+    while orig.len() < 4000 {
+        if !orig.is_empty() {
+            orig.push(';');
+        }
+        orig.push_str(&format!("C:\\Program Files\\Some Tool {i}\\bin"));
+        i += 1;
+    }
+    s.seed(&orig, REG_EXPAND_SZ);
+    assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    assert_eq!(s.get().0, format!("{orig};C:\\X\\cli"));
+    assert!(remove_from_path(&s.key, "C:\\X\\cli").unwrap());
+    assert_eq!(s.get().0, orig);
+}
+
+#[test]
+fn remove_absent_is_noop() {
+    let s = Scratch::new();
+    s.seed("C:\\a;;C:\\b;", REG_EXPAND_SZ);
+    assert!(!remove_from_path(&s.key, "C:\\X\\cli").unwrap());
+    // Untouched, including the odd empty segments.
+    assert_eq!(s.get().0, "C:\\a;;C:\\b;");
+    let empty = Scratch::new();
+    assert!(!remove_from_path(&empty.key, "C:\\X\\cli").unwrap());
+    assert!(empty.key.get_raw_value("Path").is_err());
+}
+
+#[test]
+fn no_empty_segments() {
+    let s = Scratch::new();
+    s.seed("C:\\a;C:\\X\\cli;C:\\b;c:\\x\\cli\\", REG_EXPAND_SZ);
+    assert!(remove_from_path(&s.key, "C:\\X\\cli").unwrap());
+    let (v, _) = s.get();
+    assert_eq!(v, "C:\\a;C:\\b");
+    assert!(!v.contains(";;"));
+}
+
+#[test]
+fn add_handles_trailing_semicolon() {
+    let s = Scratch::new();
+    s.seed("C:\\a;", REG_EXPAND_SZ);
+    assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    assert_eq!(s.get().0, "C:\\a;C:\\X\\cli");
+}
+
+#[test]
+fn add_creates_missing_or_empty_as_expand_sz() {
+    let s = Scratch::new();
+    assert!(add_to_path(&s.key, "C:\\X\\cli").unwrap());
+    assert_eq!(s.get(), ("C:\\X\\cli".to_string(), REG_EXPAND_SZ));
+    let e = Scratch::new();
+    e.seed("", REG_SZ);
+    assert!(add_to_path(&e.key, "C:\\X\\cli").unwrap());
+    assert_eq!(e.get().0, "C:\\X\\cli");
+}

@@ -5,6 +5,8 @@
 //! single writer, so lines never interleave. Nothing else may write to stdout.
 
 mod dispatch;
+#[cfg(windows)]
+pub mod path_env;
 pub mod protocol;
 pub mod search_fs;
 
