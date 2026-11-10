@@ -35,7 +35,7 @@ describe("PermissionPrompt", () => {
 
   it("answers with the chosen option", async () => {
     const onAnswer = vi.fn();
-    const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} />);
+    const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
     await tick(10);
     stdin.write("\x1b[B");
     await tick(10);
@@ -46,7 +46,7 @@ describe("PermissionPrompt", () => {
 
   it("answers by number", async () => {
     const onAnswer = vi.fn();
-    const { stdin } = render(<PermissionPrompt request={shell(false)} width={80} onAnswer={onAnswer} />);
+    const { stdin } = render(<PermissionPrompt request={shell(false)} width={80} onAnswer={onAnswer} guardMs={0} />);
     await tick(10);
     stdin.write("2");
     await tick();
@@ -55,7 +55,7 @@ describe("PermissionPrompt", () => {
 
   it("denies with a reason", async () => {
     const onAnswer = vi.fn();
-    const { stdin, lastFrame } = render(<PermissionPrompt request={shell(false)} width={80} onAnswer={onAnswer} />);
+    const { stdin, lastFrame } = render(<PermissionPrompt request={shell(false)} width={80} onAnswer={onAnswer} guardMs={0} />);
     await tick(10);
     stdin.write("3");
     await tick(30);
@@ -65,6 +65,56 @@ describe("PermissionPrompt", () => {
     stdin.write("\r");
     await tick();
     expect(onAnswer).toHaveBeenCalledWith({ option: "deny", reason: "use pnpm" });
+  });
+
+  it("ignores Enter within the guard time after it appears", async () => {
+    const onAnswer = vi.fn();
+    const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} />);
+    await tick(10);
+    stdin.write("\r");
+    await tick(100);
+    expect(onAnswer).not.toHaveBeenCalled();
+    await tick(400);
+    stdin.write("\r");
+    await tick(20);
+    expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+  });
+
+  it("ignores pasted text, digits inside a chunk and a chunk-trailing Enter", async () => {
+    const onAnswer = vi.fn();
+    const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
+    await tick(10);
+    for (const chunk of ["1\r", "abc\r", "x\r\ny", "\x1b[200~1\r\x1b[201~", "\x1b[200~2\x1b[201~", "12"]) {
+      stdin.write(chunk);
+      await tick(20);
+    }
+    expect(onAnswer).not.toHaveBeenCalled();
+    stdin.write("2");
+    await tick(20);
+    expect(onAnswer).toHaveBeenCalledWith({ option: "always" });
+  });
+
+  it("ignores pasted text in the reason", async () => {
+    const onAnswer = vi.fn();
+    const { stdin, lastFrame } = render(<PermissionPrompt request={shell(false)} width={80} onAnswer={onAnswer} guardMs={0} />);
+    await tick(10);
+    stdin.write("3");
+    await tick(30);
+    stdin.write("\x1b[200~evil\r\x1b[201~");
+    await tick(30);
+    stdin.write("ok\r");
+    await tick(30);
+    expect(lastFrame()).not.toContain("evil");
+    expect(onAnswer).not.toHaveBeenCalled();
+    stdin.write("\r");
+    await tick(20);
+    expect(onAnswer).toHaveBeenCalledWith({ option: "deny", reason: "ok" });
+  });
+
+  it("cleans control characters out of option labels", () => {
+    const req: PromptRequest = { ...shell(false), options: [{ value: "once", label: "Allow \x1b[31mred\u009b once" }, { value: "deny", label: "Deny" }] };
+    const frame = render(<PermissionPrompt request={req} width={80} onAnswer={() => {}} />).lastFrame() ?? "";
+    expect(frame).toContain("1. Allow [31mred once");
   });
 
   it("shows an edit's diff", () => {
