@@ -59,7 +59,11 @@ export function MessageList({ messages, streaming }: MessageListProps) {
   // Compare mode: the latest user message's replies side by side (until one is kept).
   const nodes = useChat((s) => s.nodes);
   const comparing = useChat((s) => s.comparing);
-  const compare = useMemo(() => activeCompareGroup(buildTree(nodes), messages, comparing), [nodes, messages, comparing]);
+  const compare = useMemo(() => {
+    // Ordinary chats don't need the tree rebuilt on every streamed token.
+    if (!comparing && !messages.some((m) => m.meta?.compareGroup && !m.meta.compareKept)) return undefined;
+    return activeCompareGroup(buildTree(nodes), messages, comparing);
+  }, [nodes, messages, comparing]);
   const shown = compare ? messages.slice(0, compare.anchorIndex + 1) : messages;
 
   return (

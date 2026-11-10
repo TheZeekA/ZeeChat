@@ -26,3 +26,4 @@ dist-ssr
 # superpowers scratch
 .superpowers/
 src-tauri/target
+cli/dist/

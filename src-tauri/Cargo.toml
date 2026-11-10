@@ -1,9 +1,10 @@
 [package]
 name = "zeechat"
-version = "2.0.3"
+version = "2.0.17"
 description = "ZeeChat - a ChatGPT-style desktop client for local and hosted LLMs"
 authors = ["ZeeChat"]
 edition = "2021"
+default-run = "zeechat"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -14,8 +15,14 @@ edition = "2021"
 name = "zeechat_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# The terminal's windowless backend (src/main.rs stays the desktop binary, `zeechat`).
+[[bin]]
+name = "zeechat-host"
+path = "src/bin/zeechat-host.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -39,10 +46,15 @@ ego-tree = "0.11"
 infer = "0.19"
 chrono = "0.4"
 url = "2"
+ignore = "0.4"
+globset = "0.4"
+grep-regex = "0.1"
+grep-searcher = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_SystemInformation"] }
+winreg = "0.55"
 
 [dev-dependencies]
 tempfile = "3"

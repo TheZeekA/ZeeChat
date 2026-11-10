@@ -11,6 +11,9 @@ export const ACCEPTED_EXTENSIONS = [
   "sh", "ps1", "bat", "sql", "toml", "ini", "cfg", "env", "css", "scss", "vue", "svelte",
 ];
 
+/** Matches `files::MAX_ATTACHMENT_BYTES` in the Rust core. */
+export const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+
 export interface AttachmentResult {
   parts: Part[];
   errors: string[];
@@ -77,6 +80,11 @@ function toBase64(bytes: Uint8Array): string {
 export function partsFromFiles(list: File[]): Promise<AttachmentResult> {
   return collect(
     list.map(async (f) => {
+      if (f.size > MAX_ATTACHMENT_BYTES) {
+        throw new Error(
+          `${f.name || "This file"} is too large (${(f.size / (1024 * 1024)).toFixed(1)} MB). The limit is ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB.`,
+        );
+      }
       const buf = new Uint8Array(await f.arrayBuffer());
       return files.extractBytes(f.name || "pasted", f.type || "", toBase64(buf));
     }),

@@ -21,6 +21,21 @@ function extractText(node: unknown): string {
   return "";
 }
 
+/**
+ * Code (fenced blocks, including one still streaming in, and inline spans) or a `$` that starts a
+ * money amount: a single `$` right before a digit, not escaped and not part of `$$`.
+ */
+const CODE_OR_CURRENCY = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|(`+)[\s\S]*?\2)|(?<![\\$])\$(?=\d)/g;
+
+/**
+ * remark-math reads `$…$` as inline math, so "$391.45 GST … $3,001.16" became a formula. Escaping a
+ * `$` that starts an amount keeps prices as text while `$x^2$` and `$$…$$` still render; code is untouched.
+ */
+export const escapeCurrency = (md: string) => md.replace(CODE_OR_CURRENCY, (m, code: string | undefined) => (code ? m : "\\$"));
+
+/** Model output is untrusted: only web and mail links may leave the app. */
+const isOpenableUrl = (href: string) => /^(https?:\/\/|mailto:)/i.test(href);
+
 const components: ComponentProps<typeof ReactMarkdown>["components"] = {
   a({ href, children }) {
     return (
@@ -28,11 +43,31 @@ const components: ComponentProps<typeof ReactMarkdown>["components"] = {
         href={href}
         onClick={(e) => {
           e.preventDefault();
-          if (href) void openUrl(href);
+          if (href && isOpenableUrl(href)) void openUrl(href);
         }}
         title={href}
       >
         {children}
+      </a>
+    );
+  },
+  img({ src, alt }) {
+    // Remote images in model output can leak chat content through the URL (and the CSP blocks
+    // them anyway), so they become plain links the user can choose to open.
+    const url = typeof src === "string" ? src : "";
+    if (url.startsWith("data:image/")) return <img src={url} alt={alt ?? ""} />;
+    const label = alt || url || "image";
+    if (!isOpenableUrl(url)) return <span>[{label}]</span>;
+    return (
+      <a
+        href={url}
+        onClick={(e) => {
+          e.preventDefault();
+          void openUrl(url);
+        }}
+        title={url}
+      >
+        [image: {label}]
       </a>
     );
   },
@@ -50,7 +85,7 @@ export const Markdown = memo(function Markdown({ source, className }: MarkdownPr
   return (
     <div className={`md selectable ${className ?? ""}`}>
       <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components} skipHtml>
-        {source}
+        {escapeCurrency(source)}
       </ReactMarkdown>
     </div>
   );

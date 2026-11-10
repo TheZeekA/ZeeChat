@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Download, FolderOpen, Trash2 } from "lucide-react";
+import { Download, FolderOpen, Trash2, Upload } from "lucide-react";
 import { openPath } from "@tauri-apps/plugin-opener";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { exportAll } from "../../engine/export";
 import { db, fs, toAppError } from "../../engine/ipc";
 import { useChat } from "../../stores/chat";
@@ -19,6 +20,18 @@ export function DataTab() {
       const all = await db.listConversations(true);
       const path = await exportAll(all);
       setStatus(path ? `Exported ${all.length} chats to ${path}` : null);
+    } catch (e) {
+      setStatus(toAppError(e).message);
+    }
+  };
+
+  const doImport = async () => {
+    try {
+      const path = await openDialog({ multiple: false, filters: [{ name: "ZeeChat export", extensions: ["json"] }] });
+      if (typeof path !== "string") return;
+      const n = await db.importConversations(path);
+      await useConversations.getState().load();
+      setStatus(`Imported ${n} chat${n === 1 ? "" : "s"}.`);
     } catch (e) {
       setStatus(toAppError(e).message);
     }
@@ -50,6 +63,11 @@ export function DataTab() {
         <Row label="Export all chats" hint="Saves every conversation, including archived ones, as a JSON file.">
           <Button variant="secondary" size="sm" onClick={() => void doExport()}>
             <Download className="h-4 w-4" /> Export
+          </Button>
+        </Row>
+        <Row label="Import chats" hint="Adds the chats from a ZeeChat JSON export. Existing chats are kept; a chat already here is imported as a copy.">
+          <Button variant="secondary" size="sm" onClick={() => void doImport()}>
+            <Upload className="h-4 w-4" /> Import…
           </Button>
         </Row>
         <Row label="Data folder" hint="Where the chat database lives.">

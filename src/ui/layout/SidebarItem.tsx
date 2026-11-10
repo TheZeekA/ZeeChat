@@ -35,14 +35,23 @@ export function SidebarItem({ conversation: c, active, onExport }: SidebarItemPr
 
   const commitRename = async () => {
     setRenaming(false);
-    if (draft.trim() && draft.trim() !== c.title) await store.rename(c.id, draft);
+    if (!draft.trim() || draft.trim() === c.title) return;
+    try {
+      await store.rename(c.id, draft);
+    } catch (e) {
+      useUi.getState().setNotice(`Couldn't rename the chat: ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   const remove = async () => {
     setConfirmDelete(false);
     const wasActive = useChat.getState().activeId === c.id;
-    await store.remove(c.id);
-    if (wasActive) useChat.getState().newChat();
+    try {
+      await store.remove(c.id);
+      if (wasActive) useChat.getState().newChat();
+    } catch (e) {
+      useUi.getState().setNotice(`Couldn't delete the chat: ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   return (

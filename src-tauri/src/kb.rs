@@ -295,6 +295,7 @@ pub fn chunk_text(text: &str, target: usize, overlap: usize) -> Vec<Chunk> {
 /// Reads a file for indexing: PDFs page by page (joined with form feeds, so chunks carry page numbers),
 /// everything else through the attachment extractor with a much higher text limit.
 pub fn text_for_index(name: &str, bytes: &[u8]) -> AppResult<String> {
+    files::ensure_attachment_size(bytes.len() as u64)?;
     if infer::get(bytes).map(|t| t.mime_type()) == Some("application/pdf") {
         let pages = files::guard_extract(|| {
             pdf_extract::extract_text_from_mem_by_pages(bytes).map_err(|e| AppError::parse(format!("Could not read PDF: {e}")))
@@ -542,7 +543,7 @@ impl Db {
     /// Renames / changes the embedding model. A different provider or model invalidates every stored
     /// vector: embeddings are cleared and the documents go back to "indexing" (the caller re-embeds).
     pub fn kb_update(&self, id: &str, name: &str, embed_provider_id: &str, embed_model: &str) -> AppResult<KnowledgeBase> {
-        self.with(|c| {
+        self.tx(|c| {
             let old = get_kb(c, id)?;
             c.execute(
                 "UPDATE knowledge_bases SET name = ?2, embed_provider_id = ?3, embed_model = ?4, updated_at = ?5 WHERE id = ?1",
@@ -557,7 +558,7 @@ impl Db {
 
     /// "Re-index all": clears every vector (and the recorded size) so the caller re-embeds all chunks.
     pub fn kb_reset_embeddings(&self, id: &str) -> AppResult<KnowledgeBase> {
-        self.with(|c| {
+        self.tx(|c| {
             reset_embeddings(c, id)?;
             get_kb(c, id)
         })
@@ -889,6 +890,7 @@ pub async fn kb_set_document_status(db: State<'_, Db>, doc_id: String, status: S
 #[tauri::command]
 pub async fn kb_prepare_document(db: State<'_, Db>, kb_id: String, path: String) -> AppResult<Prepared> {
     let (name, size, text) = tauri::async_runtime::spawn_blocking(move || -> AppResult<(String, i64, String)> {
+        files::ensure_attachment_size(std::fs::metadata(&path)?.len())?;
         let bytes = std::fs::read(&path)?;
         let name = std::path::Path::new(&path)
             .file_name()

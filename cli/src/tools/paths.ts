@@ -1,0 +1,95 @@
+// The path guard: is a path the model gave inside the project folder?
+//
+// "Inside" is decided on real paths: `..` is resolved, and symlinks/junctions are followed via
+// `fs.realpath` of the nearest existing ancestor (the rest of a path that does not exist yet is
+// appended). Windows paths compare case-insensitively, on separator boundaries.
+
+import fs from "node:fs/promises";
+import path from "node:path";
+import { denialText, type PermissionGate } from "../permissions/types";
+
+/** How many links a not-yet-existing path may pass through before we give up and call it outside. */
+const MAX_LINKS = 40;
+
+const norm = (p: string) => path.resolve(p).replace(/[\\/]+$/, "").toLowerCase();
+
+/** True when `p` is `root` or below it (both absolute). */
+export function isInside(root: string, p: string): boolean {
+  const r = norm(root);
+  const q = norm(p);
+  if (q === r) return true;
+  // A drive root ("c:") keeps no trailing separator after norm; add one either way.
+  return q.startsWith(r + path.sep) || q.startsWith(r + "/");
+}
+
+const isMissing = (e: unknown) => {
+  const code = (e as NodeJS.ErrnoException)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+};
+
+/** The real path of `abs`, following links in every existing part. `null` if it cannot be decided. */
+async function realish(abs: string, depth = 0): Promise<string | null> {
+  if (depth > MAX_LINKS) return null;
+  const rest: string[] = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      const real = await fs.realpath(cur);
+      return rest.length ? path.join(real, ...rest.reverse()) : real;
+    } catch (e) {
+      if (!isMissing(e)) return null;
+    }
+    // `cur` does not resolve. A dangling link still exists: follow it by hand.
+    try {
+      const st = await fs.lstat(cur);
+      if (st.isSymbolicLink()) {
+        const target = path.resolve(path.dirname(cur), await fs.readlink(cur));
+        return realish(rest.length ? path.join(target, ...[...rest].reverse()) : target, depth + 1);
+      }
+      return null; // exists but realpath failed: don't guess
+    } catch (e) {
+      if (!isMissing(e)) return null;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return abs; // nothing on the way exists (e.g. a missing drive): compare as given
+    rest.push(path.basename(cur));
+    cur = parent;
+  }
+}
+
+/** Resolves `p` against `root` and decides whether it is inside it. `abs` is the real path. */
+export async function resolvePath(root: string, p: string): Promise<{ abs: string; inside: boolean }> {
+  const given = path.resolve(root, p);
+  const realRoot = (await realish(path.resolve(root))) ?? path.resolve(root);
+  const real = await realish(given);
+  if (real === null) return { abs: given, inside: false };
+  return { abs: real, inside: isInside(realRoot, real) };
+}
+
+/** How a path is shown to the model and the user: relative to the root when inside, else absolute. */
+export function displayPath(root: string, abs: string, inside: boolean): string {
+  if (!inside) return abs;
+  const rel = path.relative(root, abs).split(path.sep).join("/");
+  return rel || ".";
+}
+
+export type Guarded = { ok: true; abs: string; inside: boolean; shown: string } | { ok: false; result: string };
+
+/**
+ * Resolves a tool's path argument; outside the folder it asks the user (even for reads) and turns a
+ * denial into the tool result.
+ */
+export async function guardPath(
+  root: string,
+  permissions: PermissionGate,
+  tool: string,
+  p: string,
+): Promise<Guarded> {
+  const realRoot = (await realish(path.resolve(root))) ?? path.resolve(root);
+  const { abs, inside } = await resolvePath(root, p);
+  if (!inside) {
+    const d = await permissions.askOutside(tool, abs);
+    if (d.kind === "deny") return { ok: false, result: denialText(d) };
+  }
+  return { ok: true, abs, inside, shown: displayPath(realRoot, abs, inside) };
+}

@@ -16,6 +16,7 @@ const ollama: ProviderConfig = {
 
 it("preloads Ollama models unless switched off", () => {
   expect(shouldPreload(ollama, {})).toBe(true);
+  expect(shouldPreload({ ...ollama, baseUrl: "https://ollama.com" }, {})).toBe(false);
   expect(shouldPreload(ollama, { preloadOnSelect: false })).toBe(false);
   expect(shouldPreload({ kind: "openai" }, {})).toBe(false);
 });

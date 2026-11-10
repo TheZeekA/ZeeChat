@@ -29,6 +29,8 @@ interface NotebooksState {
   activeId: string | null;
   generating: boolean;
   error?: string;
+  /** A background save failure (the editor content is not on disk yet). */
+  saveError?: string;
   /** Usage/timing of the last generation (shown under the editor). */
   usage?: UsageEvent;
   /** Undo target; cleared by the next user edit. */
@@ -50,6 +52,7 @@ interface NotebooksState {
   /** Restores the text from before the last generation. */
   undo(): void;
   clearError(): void;
+  clearSaveError(): void;
   /** Writes pending edits now. */
   flush(): Promise<void>;
 }
@@ -78,8 +81,10 @@ export const useNotebooks = create<NotebooksState>((set, get) => {
     if (!n) return;
     try {
       await api.update(n);
+      if (get().saveError) set({ saveError: undefined });
     } catch (e) {
       console.error("Failed to save notebook", e);
+      set({ saveError: `Couldn't save "${n.title}": ${toAppError(e).message}` });
     }
   };
   const schedule = (id: string) => {
@@ -113,14 +118,14 @@ export const useNotebooks = create<NotebooksState>((set, get) => {
       const now = Date.now();
       const n: Notebook = { id: nanoid(), title: UNTITLED_NOTEBOOK, content: "", ...defaultTarget(), createdAt: now, updatedAt: now };
       await api.create(n);
-      set({ items: [n, ...get().items], activeId: n.id, error: undefined, usage: undefined, last: null });
+      set({ items: [n, ...get().items], activeId: n.id, error: undefined, saveError: undefined, usage: undefined, last: null });
       return n;
     },
 
     open(id) {
       if (get().activeId === id) return;
       if (get().generating) get().stop();
-      set({ activeId: id, error: undefined, usage: undefined, last: null });
+      set({ activeId: id, error: undefined, saveError: undefined, usage: undefined, last: null });
     },
 
     close() {
@@ -217,6 +222,10 @@ export const useNotebooks = create<NotebooksState>((set, get) => {
 
     clearError() {
       set({ error: undefined });
+    },
+
+    clearSaveError() {
+      set({ saveError: undefined });
     },
 
     async flush() {

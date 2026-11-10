@@ -11,7 +11,10 @@ pub fn append(dir: &Path, file: &str, line: &str) -> std::io::Result<()> {
     let path = dir.join(file);
     if let Ok(meta) = std::fs::metadata(&path) {
         if meta.len() > MAX_LOG_BYTES {
-            let _ = std::fs::rename(&path, dir.join(format!("{file}.1")));
+            // Windows rename does not replace an existing target: remove the previous rotation first.
+            let rotated = dir.join(format!("{file}.1"));
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(&path, rotated);
         }
     }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
@@ -63,6 +66,17 @@ mod tests {
         assert!(lines[0].ends_with("hello"));
         assert!(lines[0].starts_with("20"), "line should start with an ISO timestamp: {}", lines[0]);
         assert!(lines[1].ends_with("world"));
+    }
+
+    #[test]
+    fn rotates_at_the_size_limit_and_keeps_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        append(&logs, "frontend.log", &"x".repeat(MAX_LOG_BYTES as usize)).unwrap();
+        append(&logs, "frontend.log", "after rotation").unwrap();
+        assert!(logs.join("frontend.log.1").exists());
+        let text = std::fs::read_to_string(logs.join("frontend.log")).unwrap();
+        assert!(text.contains("after rotation"));
     }
 
     #[test]

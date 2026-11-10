@@ -22,6 +22,7 @@ export const GEN_PARAM_KEYS: readonly ParamKey[] = [
   "numCtx",
   "keepAlive",
   "think",
+  "reasoningBudget",
   "dryMultiplier",
   "dryBase",
   "dryAllowedLength",
@@ -157,6 +158,25 @@ export function supportedParams(kind: ProviderKind, flavor?: ProviderFlavor): Re
 }
 export const REASONING_SERIES_RE = /^(o[1-9](-|$)|gpt-5)/i;
 
+const EFFORT_RANK = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const effortRank = (l: string) => EFFORT_RANK.indexOf(l) + 1 || EFFORT_RANK.length + 1;
+
+/** Distinct, lower-cased effort levels ordered low → high (unknown names last). */
+export function sortEffortLevels(levels: string[]): string[] {
+  return [...new Set(levels.map((l) => l.toLowerCase()))].sort((a, b) => effortRank(a) - effortRank(b));
+}
+
+/**
+ * The levels a chat template listed when it rejected the requested effort ("Unexpected reasoning effort high.
+ * Supported types are xhigh (default), medium, and low."), or undefined for any other error.
+ */
+export function rejectedEffortLevels(message: string): string[] | undefined {
+  const m = /reasoning effort[\s\S]*?supported (?:types|values|levels|efforts)\s*(?:are\b|:)\s*:?\s*([^.\n]+)/i.exec(message);
+  if (!m) return undefined;
+  const levels = sortEffortLevels(m[1].replace(/\([^)]*\)/g, "").split(/,|\bor\b|\band\b/i).map((l) => l.trim().replace(/^['"]|['"]$/g, "")).filter((l) => /^[\w-]+$/.test(l)));
+  return levels.length ? levels : undefined;
+}
+
 /** Effort levels offered in the think picker (empty = on/off only). */
 export function thinkLevelsFor(kind: ProviderKind, flavor: ProviderFlavor | undefined, model: ModelInfo | undefined, modelId: string): string[] {
   if (model?.thinkLevels?.length) return model.thinkLevels;
@@ -171,9 +191,24 @@ export function canThink(kind: ProviderKind, flavor: ProviderFlavor | undefined,
   return model?.reasoning === true || thinkLevelsFor(kind, flavor, model, modelId).length > 0 || isLlamaServer(flavor);
 }
 
-/** Ollama only accepts the level strings a model declares; anything else degrades to plain "on". */
+/**
+ * Whether a per-model reasoning budget can be honoured: Gemini enforces it itself (thinkingBudget); a thinking
+ * model on a local server has its thinking ended once it passes the budget — llama.cpp / llama-swap through
+ * the reasoning control, Ollama / LM Studio by stopping and continuing without thinking. Hosted
+ * OpenAI-compatible APIs can do neither; Anthropic thinking isn't wired up.
+ */
+export function reasoningBudgetSupported(kind: ProviderKind, flavor: ProviderFlavor | undefined, model: ModelInfo | undefined, modelId: string): boolean {
+  if (kind === "gemini") return true;
+  const endable = kind === "ollama" || (kind === "openai" && (isLlamaServer(flavor) || flavor === "lmstudio"));
+  return endable && canThink(kind, flavor, model, modelId);
+}
+
+/**
+ * Ollama, and any model whose levels are known (a llama.cpp chat template's own list), only accept the
+ * level strings declared; anything else degrades to plain "on" (the model's default effort).
+ */
 export function normalizeThink(think: ThinkSetting | undefined, kind: ProviderKind, model: ModelInfo | undefined): ThinkSetting | undefined {
-  if (typeof think !== "string" || kind !== "ollama") return think;
+  if (typeof think !== "string" || (kind !== "ollama" && !model?.thinkLevels?.length)) return think;
   return model?.thinkLevels?.includes(think) ? think : true;
 }
 

@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ZeeChat",
-  "version": "2.0.3",
+  "version": "2.0.17",
   "identifier": "com.zeechat.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && npm run build:cli && cargo build --release --manifest-path src-tauri/Cargo.toml --bin zeechat-host",
     "frontendDist": "../dist"
   },
   "app": {
@@ -21,7 +21,32 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "media-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "frame-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      },
+      "devCsp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "media-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost ws://localhost:1420",
+        "object-src": "'none'",
+        "frame-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      }
     }
   },
   "bundle": {
@@ -39,7 +64,15 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../cli/dist/zeechat.exe": "cli/zeechat.exe",
+      "target/release/zeechat-host.exe": "cli/zeechat-host.exe"
+    },
     "windows": {
+      "wix": {
+        "fragmentPaths": ["installer/path.wxs"],
+        "componentRefs": ["ZeeChatCliPath"]
+      },
       "nsis": {
         "installMode": "perMachine",
         "installerHooks": "installer/hooks.nsh",

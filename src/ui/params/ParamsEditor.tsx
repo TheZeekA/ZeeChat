@@ -12,7 +12,7 @@ type NumberKey = {
   [K in ParamKey]-?: NonNullable<GenParams[K]> extends number ? K : never;
 }[ParamKey];
 
-interface NumberFieldDef {
+export interface NumberFieldDef {
   key: NumberKey;
   label: string;
   hint?: string;
@@ -20,6 +20,8 @@ interface NumberFieldDef {
   max?: number;
   step?: number;
   integer?: boolean;
+  /** Placeholder when nothing applies (default "default"). */
+  empty?: string;
 }
 
 const BASIC: NumberFieldDef[] = [
@@ -76,7 +78,7 @@ export function ParamRow({ label, hint, htmlFor, children, reset }: { label: str
   );
 }
 
-function NumberField({
+export function NumberField({
   def,
   value,
   inherited,
@@ -108,7 +110,7 @@ function NumberField({
         max={def.max}
         step={def.step}
         className={cn("w-28", value === undefined && "text-tertiary")}
-        placeholder={inherited !== undefined ? fmt(inherited) : "default"}
+        placeholder={inherited !== undefined ? fmt(inherited) : (def.empty ?? "default")}
         value={text}
         onChange={(e) => {
           setText(e.target.value);

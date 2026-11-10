@@ -35,6 +35,13 @@ test("transcript labels roles, omits reasoning and shortens long messages evenly
   expect(long).toContain("[…]");
 });
 
+test("the transcript stays within its character budget even with many messages", () => {
+  const many = Array.from({ length: 100 }, (_, i) => msg(i % 2 ? "assistant" : "user", "x".repeat(100)));
+  const out = transcriptOf(many, 1000);
+  expect(out.length).toBeLessThanOrEqual(1000);
+  expect(out).toContain("[…]");
+});
+
 test("asks the target model for a summary with the previous one folded in, thinking off", async () => {
   const a = adapter([
     { type: "reasoning", delta: "hmm" },

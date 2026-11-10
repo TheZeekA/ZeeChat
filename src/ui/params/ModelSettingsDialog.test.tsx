@@ -54,6 +54,27 @@ test("hosted OpenAI-compatible providers only offer standard fields", () => {
   expect(screen.queryByLabelText(/keep loaded/i)).not.toBeInTheDocument();
 });
 
+test("a reasoning budget is offered for thinking and Gemini models, and saved with the model", async () => {
+  const onSave = vi.fn();
+  render(<ModelSettingsDialog open onClose={() => {}} provider={ollama} model={qwen} onSave={onSave} />);
+  fireEvent.change(screen.getByLabelText(/^reasoning budget$/i), { target: { value: "4000" } });
+  fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith({ reasoningBudget: 4000 }));
+});
+
+test("no reasoning budget for models that can't think or servers that can't end thinking; Gemini always", () => {
+  const { unmount } = render(<ModelSettingsDialog open onClose={() => {}} provider={ollama} model={{ id: "llama3", reasoning: false }} onSave={() => {}} />);
+  expect(screen.queryByLabelText(/^reasoning budget$/i)).not.toBeInTheDocument();
+  unmount();
+  const groq: ProviderConfig = { ...ollama, kind: "openai", flavor: "generic", baseUrl: "https://api.groq.com/openai/v1", models: [{ id: "o3-mini" }] };
+  const second = render(<ModelSettingsDialog open onClose={() => {}} provider={groq} model={groq.models[0]} onSave={() => {}} />);
+  expect(screen.queryByLabelText(/^reasoning budget$/i)).not.toBeInTheDocument();
+  second.unmount();
+  const gemini: ProviderConfig = { ...ollama, kind: "gemini", baseUrl: "https://generativelanguage.googleapis.com", models: [{ id: "gemini-2.5-flash" }] };
+  render(<ModelSettingsDialog open onClose={() => {}} provider={gemini} model={gemini.models[0]} onSave={() => {}} />);
+  expect(screen.getByLabelText(/^reasoning budget$/i)).toBeInTheDocument();
+});
+
 test("edits are saved cleaned; reset all clears them", async () => {
   const onSave = vi.fn();
   const onClose = vi.fn();
