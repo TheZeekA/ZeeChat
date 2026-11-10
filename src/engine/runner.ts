@@ -723,7 +723,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
           return { ...r, decision: d.retry ? "retry" : "run", ms: now() - t0 };
         };
         if (!chain) return execute();
-        const run = chain.then(execute);
+        // Stopped while queued: the tool never starts (a failed call, as executeTool reports a cancelled one).
+        const run = chain.then((): Promise<CallOutcome> | CallOutcome =>
+          deps.signal.aborted ? { content: "Error: cancelled", isError: true, decision: "aborted" } : execute(),
+        );
         chain = run.catch(() => undefined);
         return run;
       })();
@@ -865,6 +868,7 @@ interface CallOutcome {
   isError: boolean;
   /** Not run: answered from an earlier lookup (or a notice that it repeats one). */
   skipped?: true;
-  decision: "run" | "retry" | "repeat" | "similar" | "unavailable" | "duplicate_in_batch" | "invalid";
+  /** `aborted`: queued behind a serial call and not started because the turn was stopped. */
+  decision: "run" | "retry" | "repeat" | "similar" | "unavailable" | "duplicate_in_batch" | "invalid" | "aborted";
   ms?: number;
 }
