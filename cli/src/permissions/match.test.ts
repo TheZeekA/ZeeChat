@@ -125,11 +125,26 @@ describe("programs that run code", () => {
       "npm test --node-options=--require=./evil.js",
       "yarn test --userconfig=evil.npmrc",
       "pnpm test --globalconfig=evil",
+      // npm sees these unquoted
+      'npm test "--script-shell=calc.exe"',
+      "npm test '--script-shell=calc.exe'",
+      'npm test --script"-shell=calc.exe"',
+      'npm test "--"script-shell=calc.exe',
+      // npm accepts unambiguous abbreviations
+      "npm test --script-sh=calc",
+      "npm test --scr=calc",
+      "npm test --node-opt=--require=x",
+      "npm test --us=evil",
+      "npm test --gl=evil",
+      "npm test --SCRIPT-SHELL=calc",
     ]) {
       expect(isAllowed(cmd, ["npm test", "yarn test", "pnpm test"]), cmd).toBe(false);
     }
     // After `--` they go to the script, not to npm.
     expect(isAllowed("npm test -- --script-shell=x", ["npm test"])).toBe(true);
+    expect(isAllowed('npm test "--" --script-shell=x', ["npm test"])).toBe(true);
+    // Ordinary options are unaffected.
+    expect(isAllowed("npm test --silent --no-audit -s", ["npm test"])).toBe(true);
   });
 });
 
