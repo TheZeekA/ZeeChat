@@ -11,6 +11,8 @@ export interface PermissionGate {
   askMcp(tool: string, args: unknown): Promise<Decision>;
   /** Denies the open prompt and any queued asks (the turn was stopped). */
   cancelPending?(): void;
+  /** Forgets this session's approvals (a fresh session started); saved shell rules stay. */
+  resetSession?(): void;
 }
 
 /** What the terminal UI is asked to show; Task 10's `Gate` builds these. */
