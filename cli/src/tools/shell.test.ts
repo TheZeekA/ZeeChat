@@ -162,13 +162,25 @@ describe("shell tool", () => {
     expect(missing.split(/\r?\n/)).toEqual(["Exit code: 0", "missing"]);
     const plain = await t.run({ command: "Write-Output a; return" }, ctx());
     expect(plain.split(/\r?\n/)).toEqual(["Exit code: 0", "a"]);
-    const failed = await t.run({ command: "Get-Item no-such-file.txt; return" }, ctx());
+    const sameLine = await t.run({ command: "Get-Item no-such-file.txt; return" }, ctx());
+    expect(sameLine.split(/\r?\n/)[0]).toBe("Exit code: 1");
+    // The guard sits on the return's own line, so an error on another line never echoes it.
+    const failed = await t.run({ command: "Get-Item no-such-file.txt\nreturn" }, ctx());
     expect(failed.split(/\r?\n/)[0]).toBe("Exit code: 1");
     expect(failed).not.toContain("__zcOk");
     // A return inside a nested function only leaves that function.
     const nested = await t.run({ command: "function f { return 'from f' }; f; Write-Output after" }, ctx());
     expect(nested.split(/\r?\n/)).toEqual(["Exit code: 0", "from f", "after"]);
   }, 30000);
+
+  it("errors after a top-level return keep their line numbers", async () => {
+    const { t } = tool();
+    const out = await t.run({ command: "if ($false) { return }\nGet-Item no-such-file.txt" }, ctx());
+    expect(out.split(/\r?\n/)[0]).toBe("Exit code: 1");
+    expect(out).toContain("At line:2 char:1");
+    expect(out).toContain("+ Get-Item no-such-file.txt");
+    expect(out).not.toContain("__zcOk");
+  }, 20000);
 
   it("formatted table output is not lost", async () => {
     const { t } = tool();
