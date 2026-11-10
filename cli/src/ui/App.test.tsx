@@ -216,6 +216,29 @@ describe("App", () => {
     expect(lastFrame()).not.toContain("Run a shell command");
   });
 
+  it("fits a long command's prompt on a 24-row screen and lets PgDn read it to the end", async () => {
+    const { stdin, lastFrame, prompts } = setup();
+    await tick(10);
+    const detail = Array.from({ length: 30 }, (_, i) => `echo line${i + 1}`).join("\n");
+    const answer = prompts.ask({ kind: "shell", title: "Run a shell command", detail, options: [{ value: "once", label: "Allow once" }, { value: "deny", label: "Deny" }] });
+    await tick();
+    let frame = lastFrame() ?? "";
+    expect(frame.split("\n").length).toBeLessThanOrEqual(24);
+    expect(frame).toContain("ZeeChat");
+    expect(frame).toContain("PgUp/PgDn to read all");
+    expect(frame).not.toContain("Allow once");
+    await tick(400);
+    for (let i = 0; i < 12; i++) {
+      stdin.write("\x1b[6~");
+      await tick(10);
+    }
+    frame = lastFrame() ?? "";
+    expect(frame).toContain("echo line30");
+    expect(frame).toContain("1. Allow once");
+    stdin.write("1");
+    await expect(answer).resolves.toEqual({ option: "once" });
+  });
+
   it("closes the model picker when a permission prompt arrives, and Esc still stops", async () => {
     const { stdin, lastFrame, prompts, sessions } = setup();
     await tick(10);
