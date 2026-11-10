@@ -207,9 +207,27 @@ describe("App", () => {
     await tick();
     expect(lastFrame()).toContain("Run a shell command");
     stdin.write("1");
+    await tick(20);
+    expect(lastFrame()).toContain("Run a shell command");
+    await tick(400);
+    stdin.write("1");
     await expect(answer).resolves.toEqual({ option: "once" });
     await tick();
     expect(lastFrame()).not.toContain("Run a shell command");
+  });
+
+  it("closes the model picker when a permission prompt arrives, and Esc still stops", async () => {
+    const { stdin, lastFrame, prompts, sessions } = setup();
+    await tick(10);
+    await type(stdin, "/model");
+    expect(lastFrame()).toContain("Choose a model");
+    void prompts.ask({ kind: "shell", title: "Run a shell command", detail: "npm test", options: [{ value: "once", label: "Allow once" }, { value: "deny", label: "Deny" }] });
+    await tick();
+    expect(lastFrame()).not.toContain("Choose a model");
+    expect(lastFrame()).toContain("Run a shell command");
+    stdin.write("\x1b");
+    await tick();
+    expect(sessions[0].stop).toHaveBeenCalled();
   });
 
   it("closes the permission prompt when its signal aborts", async () => {

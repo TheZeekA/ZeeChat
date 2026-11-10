@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { plain, wrapLine, seg } from "./lines";
+import { clean, plain, wrapLine, seg } from "./lines";
 import { markdownLines } from "./Markdown";
 
 describe("markdownLines", () => {
@@ -9,6 +9,12 @@ describe("markdownLines", () => {
     expect(lines[0].find((s) => s.text === "GET /health")?.bold).toBe(true);
     expect(lines[3].find((s) => s.text === "two")?.color).toBe("cyan");
     expect(lines[5][0].color).toBe("cyan");
+  });
+});
+
+describe("clean", () => {
+  it("drops C0 and C1 control characters", () => {
+    expect(clean("a\x1b[31mb\u009b31mc\u0085d\te")).toBe("a[31mb31mcd  e");
   });
 });
 

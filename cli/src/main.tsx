@@ -158,12 +158,7 @@ async function main(argv: string[]): Promise<number> {
     const params = agentConvParams(p, m.modelId, config.settings);
     return contextLimitFor(p, m.modelId, config.settings, params ? { params } : undefined);
   };
-  const laterNotices = (config.settings.mcpServers ?? []).some((s) => s.enabled)
-    ? startMcp(config).then((r) => r.errors.map((e) => `An MCP server didn't start: ${e}`))
-    : undefined;
-
-  // ---- the screen ----
-  await yogaReady;
+  // ---- exit paths (registered before MCP servers start, so even an early Ctrl+C stops them) ----
   let app: Instance | undefined;
   let exiting: Promise<number> | undefined;
   const shutdown = (code: number, message?: string): Promise<number> => {
@@ -200,6 +195,13 @@ async function main(argv: string[]): Promise<number> {
   process.on("unhandledRejection", crash);
   host.on("fatal", (p) => exitWith(1, `zeechat: ${(p as { message?: string })?.message ?? "the backend stopped"}\n${REINSTALL}`));
 
+  const laterNotices = (config.settings.mcpServers ?? []).some((s) => s.enabled)
+    ? startMcp(config).then((r) => r.errors.map((e) => `An MCP server didn't start: ${e}`))
+    : undefined;
+
+  // ---- the screen ----
+  await yogaReady;
+  if (exiting) return exiting;
   enterScreen();
   muteConsole();
   app = render(

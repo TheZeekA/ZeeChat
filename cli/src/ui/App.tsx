@@ -114,7 +114,15 @@ export function App(props: AppProps) {
   const ctrlC = useRef(0);
   const hintTimer = useRef<NodeJS.Timeout | undefined>(undefined);
 
-  useEffect(() => prompts.subscribe(setPrompt), [prompts]);
+  // A permission prompt takes over from the model picker (so it has the keys and Esc still stops).
+  useEffect(
+    () =>
+      prompts.subscribe((p) => {
+        setPrompt(p);
+        if (p) setPicker(false);
+      }),
+    [prompts],
+  );
   useEffect(() => () => clearTimeout(hintTimer.current), []);
 
   const addNotice = useCallback((text: string, tone: "info" | "warn" | "error" = "info") => {
@@ -238,7 +246,7 @@ export function App(props: AppProps) {
       hintTimer.current = setTimeout(() => setHint(undefined), CTRL_C_MS);
       return;
     }
-    if (picker) return;
+    if (picker && !prompt) return;
     if (k.kind === "escape") session.current!.stop();
     else if (k.kind === "pageup") scroll(-(viewH - 1));
     else if (k.kind === "pagedown") scroll(viewH - 1);

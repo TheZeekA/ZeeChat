@@ -34,6 +34,21 @@ describe("key decoder", () => {
     expect(d.decode("\x1b[201~")).toEqual([{ kind: "text", text: "a\nb", paste: true }]);
   });
 
+  it("ends a bracketed paste whose end marker never comes", () => {
+    const d = createKeyDecoder();
+    expect(d.decode("\x1b[200~", 0)).toEqual([]);
+    expect(d.decode("abc", 10)).toEqual([]);
+    expect(d.decode("\x1b", 2000)).toEqual([{ kind: "text", text: "abc", paste: true }, { kind: "escape" }]);
+    expect(d.decode("\x03", 2001)).toEqual([{ kind: "ctrlc" }]);
+  });
+
+  it("ends a bracketed paste that grows too large", () => {
+    const d = createKeyDecoder();
+    d.decode("\x1b[200~", 0);
+    expect(d.decode("a".repeat(1_100_000), 1)).toHaveLength(1);
+    expect(d.decode("\x03", 2)).toEqual([{ kind: "ctrlc" }]);
+  });
+
   it("handles backspace inside typed text", () => {
     expect(createKeyDecoder().decode("ab\x7fc")).toEqual([
       { kind: "text", text: "ab" },

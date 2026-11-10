@@ -56,8 +56,8 @@ export function truncate(s: string, width: number): string {
   return out + "…";
 }
 
-/** Tabs to spaces and control characters dropped, so widths are what the terminal shows. */
-export const clean = (s: string) => s.replace(/\t/g, "  ").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+/** Tabs to spaces and control characters (C0, DEL, C1) dropped, so widths are what the terminal shows. */
+export const clean = (s: string) => s.replace(/\t/g, "  ").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 
 /**
  * Wraps one styled line to `width` columns, breaking after the last space that fits (or mid-word
