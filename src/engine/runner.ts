@@ -414,12 +414,16 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       if (m) history[i] = m;
     }
   };
-  /** The turn no longer fits (pruneToolResults): it ends with CONTEXT_FULL_MESSAGE as the reply. */
-  const contextFull = () => {
+  /**
+   * The turn no longer fits (pruneToolResults): it ends with CONTEXT_FULL_MESSAGE as the reply. When a
+   * provider error led here, its message follows, so an error that only looked like an overflow is not lost.
+   */
+  const contextFull = (providerError?: string) => {
     setMeta({ error: undefined });
     // A new paragraph after earlier text (callers that join the text parts would otherwise run it on).
     const hasText = assistant.parts.some((p) => p.type === "text" && p.text.trim());
-    assistant.parts.push({ type: "text", text: hasText ? `\n\n${CONTEXT_FULL_MESSAGE}` : CONTEXT_FULL_MESSAGE });
+    const said = providerError?.trim() ? `\n\n(Provider said: ${providerError.trim().slice(0, 1000)})` : "";
+    assistant.parts.push({ type: "text", text: (hasText ? `\n\n${CONTEXT_FULL_MESSAGE}` : CONTEXT_FULL_MESSAGE) + said });
     return finish({ finishReason: "context_overflow" });
   };
 
@@ -611,7 +615,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       if (reasoningPart || (textPart && textPart !== prefillPart) || sawToolCall) return undefined;
       setMeta({ error: undefined });
       const pruned = overflowRetried ? undefined : pruneOlderTurnToolResults(history);
-      if (!pruned?.pruned) return { end: await contextFull() };
+      if (!pruned?.pruned) return { end: await contextFull(msg) };
       keepPruned(pruned.messages);
       return streamRound(round, finalizing, true);
     };
