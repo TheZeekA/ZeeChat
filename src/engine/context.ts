@@ -200,6 +200,80 @@ export function fitToContext(history: Message[], opts: FitOptions): FitResult {
   return { messages, dropped, total, tokens, fits: tokens <= opts.budget };
 }
 
+// ---- in-turn pruning (agent turns) --------------------------------------------------
+
+/** What a pruned tool result says instead of its output. */
+export const PRUNED_TOOL_RESULT = "[output removed to save space; call the tool again if needed]";
+
+/** Provider errors that mean the prompt was too long for the model's context window. */
+export const CONTEXT_OVERFLOW_RE = /context length|context window|maximum context|too many tokens|prompt is too long|reduce the length|input is too long/i;
+
+const isPrunedResult = (m: Message) => toolResultsOf(m).every((r) => r.content === PRUNED_TOOL_RESULT);
+
+/**
+ * Indexes of the current turn's tool messages (after the last user message; the whole history when there
+ * is none) that still hold output, oldest first.
+ */
+function unprunedTurnToolResults(history: Message[]): number[] {
+  let start = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role === "user") {
+      start = i + 1;
+      break;
+    }
+  }
+  const out: number[] = [];
+  for (let i = start; i < history.length; i++) {
+    const m = history[i];
+    if (m.role === "tool" && toolResultsOf(m).length && !isPrunedResult(m)) out.push(i);
+  }
+  return out;
+}
+
+/** A copy of a tool message whose every result reads PRUNED_TOOL_RESULT (ids, names and order kept). */
+const prunedCopy = (m: Message): Message => ({
+  ...m,
+  parts: m.parts.map((p) => (p.type === "tool_result" ? { ...p, content: PRUNED_TOOL_RESULT } : p)),
+});
+
+/**
+ * Fits the current turn into the budget by pruning its tool output: the tool messages after the last user
+ * message, oldest first, get their results replaced with PRUNED_TOOL_RESULT until the total fits. Nothing
+ * is removed (every tool call keeps its result), earlier turns are untouched and the input is not mutated.
+ * `pruned` counts tool messages pruned by this call; `fits` is false when pruning all of them is not enough.
+ */
+export function pruneTurnToolResults(
+  history: Message[],
+  opts: { budget: number; fixed: number; count?: TokenCounter },
+): { messages: Message[]; pruned: number; fits: boolean } {
+  const count = opts.count ?? estimateMessageTokens;
+  let total = opts.fixed + history.reduce((n, m) => n + count(m), 0);
+  if (total <= opts.budget) return { messages: history, pruned: 0, fits: true };
+  const messages = history.slice();
+  let pruned = 0;
+  for (const i of unprunedTurnToolResults(history)) {
+    if (total <= opts.budget) break;
+    const copy = prunedCopy(history[i]);
+    total += count(copy) - count(history[i]);
+    messages[i] = copy;
+    pruned++;
+  }
+  return { messages: pruned ? messages : history, pruned, fits: total <= opts.budget };
+}
+
+/**
+ * After a provider rejected a request as too long: prunes the older half of the current turn's tool
+ * messages that still hold output (ceil(n / 2) of them, oldest first). Same guarantees as pruneTurnToolResults.
+ */
+export function pruneOlderTurnToolResults(history: Message[]): { messages: Message[]; pruned: number } {
+  const idx = unprunedTurnToolResults(history);
+  if (!idx.length) return { messages: history, pruned: 0 };
+  const messages = history.slice();
+  const pruned = Math.ceil(idx.length / 2);
+  for (const i of idx.slice(0, pruned)) messages[i] = prunedCopy(history[i]);
+  return { messages, pruned };
+}
+
 /** User/assistant messages among `dropped` (what the "left out" notice counts). */
 export const countDroppedTurns = (dropped: Message[]) => dropped.filter((m) => m.role === "user" || m.role === "assistant").length;
 

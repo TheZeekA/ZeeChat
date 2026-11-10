@@ -4,6 +4,7 @@
 import { nanoid } from "nanoid";
 import {
   calibrationRatio,
+  CONTEXT_OVERFLOW_RE,
   contextBudget,
   countDroppedTurns,
   droppedNotice,
@@ -14,6 +15,8 @@ import {
   fitToContext,
   overflowPolicyFor,
   planSummary,
+  pruneOlderTurnToolResults,
+  pruneTurnToolResults,
   scaledCounter,
   summaryAllowance,
   withSummary,
@@ -68,6 +71,8 @@ export const MAX_TOOL_ROUNDS = 8;
 export const MAX_TOOL_REPAIRS = 2;
 /** Rounds in a row that learn nothing (every call empty, failed or skipped) before the turn is finished. */
 export const MAX_STALLED_ROUNDS = 3;
+/** The reply of a turn that no longer fits the context window, even with its tool output pruned (pruneToolResults). */
+export const CONTEXT_FULL_MESSAGE = "The context window is full. Type /new to continue in a fresh session.";
 
 /** Transient per-stream state for the UI (never persisted). */
 export interface LiveState {
@@ -152,6 +157,13 @@ export interface RunnerDeps {
    * the tool guidance are not added).
    */
   systemPrompt?: string;
+  /**
+   * Keep long turns inside the context window by pruning this turn's tool output (oldest first) when the
+   * request would not fit, and once more (the older half) when the provider rejects a request as too long,
+   * which is then re-sent once. A turn that still does not fit ends with CONTEXT_FULL_MESSAGE as its reply.
+   * Default: off (requests are sent as fitToContext leaves them; provider errors end the turn).
+   */
+  pruneToolResults?: boolean;
   signal: AbortSignal;
   now?: () => number;
   newId?: () => string;
@@ -394,8 +406,26 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   /** Tokens of the retrieved excerpts (always sent with the latest user message). */
   const retrievedTokens = retrieval?.block ? retrieval.tokens : 0;
 
-  /** Fits the history into the context window per the overflow policy; a string = refuse to send. */
-  const prepare = async (firstRound: boolean): Promise<{ system?: string; messages: Message[] } | string> => {
+  /** pruneToolResults: pruned copies of this turn's tool messages replace the originals for the rest of the turn. */
+  const keepPruned = (pruned: Message[]) => {
+    const byId = new Map(pruned.filter((m) => m.role === "tool").map((m) => [m.id, m]));
+    for (let i = 0; i < history.length; i++) {
+      const m = history[i].role === "tool" ? byId.get(history[i].id) : undefined;
+      if (m) history[i] = m;
+    }
+  };
+  /** The turn no longer fits (pruneToolResults): it ends with CONTEXT_FULL_MESSAGE as the reply. */
+  const contextFull = () => {
+    setMeta({ error: undefined });
+    assistant.parts.push({ type: "text", text: CONTEXT_FULL_MESSAGE });
+    return finish({ finishReason: "context_overflow" });
+  };
+
+  /**
+   * Fits the history into the context window per the overflow policy; a string = refuse to send,
+   * `full` = it doesn't fit even with this turn's tool output pruned (pruneToolResults).
+   */
+  const prepare = async (firstRound: boolean): Promise<{ system?: string; messages: Message[] } | string | { full: true }> => {
     let system = baseSystem;
     let messages = history;
     const toolTokens = estimateToolTokens(toolDefs);
@@ -411,6 +441,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       }
       count ??= scaledCounter(calibrationRatio(history, deps.conv.modelId, fixed));
       let fit = fitToContext(history, { budget, fixed, count });
+      /** The fixed tokens `fit` was computed with. */
+      let fitFixed = fixed;
       if (policy === "stop" && fit.total > budget) {
         return (
           `This conversation no longer fits in the context window (about ${fit.total.toLocaleString()} tokens; ` +
@@ -423,7 +455,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       if (fit.dropped.length && policy === "summarize" && summaryError) extra.push(summaryError);
       else if (fit.dropped.length && policy === "summarize" && deps.summarize) {
         const allowance = summaryAllowance(budget);
-        fit = fitToContext(history, { budget, fixed: fixed + allowance, count });
+        fitFixed = fixed + allowance;
+        fit = fitToContext(history, { budget, fixed: fitFixed, count });
         const plan = planSummary(fit.dropped, summary);
         if (plan.kind === "reuse") {
           system = withSummary(system, plan.summary.text);
@@ -447,6 +480,13 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         }
       }
       messages = fit.messages;
+      if (deps.pruneToolResults && !fit.fits) {
+        // fitToContext never drops the current turn: its tool output is what has to give.
+        const pruned = pruneTurnToolResults(messages, { budget, fixed: fitFixed, count });
+        if (!pruned.fits) return { full: true };
+        if (pruned.pruned) keepPruned(pruned.messages);
+        messages = pruned.messages;
+      }
       const dropped = countDroppedTurns(fit.dropped);
       if (dropped) extra.unshift(droppedNotice(dropped, summarized));
       setMeta({ contextDropped: dropped || undefined });
@@ -481,12 +521,14 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   /**
    * One inference request: streams its text/reasoning into the assistant message and collects its tool
    * calls. `finalizing`: the turn's last request, made with tools disabled (any tool call is ignored).
+   * `overflowRetried`: this is the pruned re-send of a request the provider rejected as too long.
    */
-  const streamRound = async (round: number, finalizing: boolean): Promise<Streamed> => {
+  const streamRound = async (round: number, finalizing: boolean, overflowRetried = false): Promise<Streamed> => {
     const failed = (msg: string) => (finalizing ? `Couldn't write a final answer after the tool rounds: ${msg}` : msg);
     const prepared = await prepare(round === 1);
     if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
     if (typeof prepared === "string") return { end: await finish({ error: prepared, finishReason: "context_overflow" }) };
+    if ("full" in prepared) return { end: await contextFull() };
 
     // `reasoning` is only set for models that may think (see effectiveThink): Ollama 400s otherwise, and an
     // explicit false matters because thinking models (qwen3, deepseek-r1…) think when the flag is omitted.
@@ -556,6 +598,20 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       params.reasoning = true;
       deps.onThinkLevels?.(levels);
       return true;
+    };
+    /**
+     * pruneToolResults: the provider rejected the prompt as too long before any output. The older half of
+     * this turn's remaining tool output is pruned and this request re-sent, once; a second overflow (or
+     * nothing left to prune) ends the turn with CONTEXT_FULL_MESSAGE. Undefined = not handled here.
+     */
+    const overflowed = async (msg: string): Promise<Streamed | undefined> => {
+      if (!deps.pruneToolResults || !CONTEXT_OVERFLOW_RE.test(msg)) return undefined;
+      if (reasoningPart || (textPart && textPart !== prefillPart) || sawToolCall) return undefined;
+      setMeta({ error: undefined });
+      const pruned = overflowRetried ? undefined : pruneOlderTurnToolResults(history);
+      if (!pruned?.pruned) return { end: await contextFull() };
+      keepPruned(pruned.messages);
+      return streamRound(round, finalizing, true);
     };
     awaitingToken = true;
     if (live.progress || live.completionId) setLive({});
@@ -659,16 +715,22 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
-      if (effortRejected(msg)) return streamRound(round, finalizing);
+      if (effortRejected(msg)) return streamRound(round, finalizing, overflowRetried);
+      const overflow = await overflowed(msg);
+      if (overflow) return overflow;
       return { end: await finish({ error: failed(msg), finishReason: "error" }) };
     }
 
     if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
     if (errored && effortRejected(errorMessage)) {
       setMeta({ error: undefined });
-      return streamRound(round, finalizing);
+      return streamRound(round, finalizing, overflowRetried);
     }
-    if (errored) return { end: await finish({ finishReason: "error" }) };
+    if (errored) {
+      const overflow = await overflowed(errorMessage);
+      if (overflow) return overflow;
+      return { end: await finish({ finishReason: "error" }) };
+    }
     // Whitespace-only text (e.g. the "\n\n" a template leaves after a closed think block) is not part of the
     // reply: kept, it adds blank lines between tool rounds and at the top of a copied reply.
     if (textPart && textPart !== prefillPart && !textPart.text.trim()) {
