@@ -1,0 +1,270 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { setHost } from "@tauri-apps/api/core";
+import type { RunnerDeps } from "../../../src/engine/runner";
+import { normalizeSettings } from "../../../src/engine/settingsDefaults";
+import type { ChatRequest, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "../../../src/engine/types";
+import { HostClient } from "../host/client";
+import { createFakeHost, type FakeHost } from "../host/fakeHost";
+import type { Decision, PermissionGate } from "../permissions/types";
+import type { LoadedConfig } from "../config/load";
+import { startMcp, stopMcp } from "./mcp";
+import { AgentSession, sessionDir, type SessionUi } from "./session";
+
+let tmp: string;
+let folder: string;
+let dataDir: string;
+let fake: FakeHost;
+let client: HostClient;
+
+beforeEach(async () => {
+  tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "zc-session-")));
+  folder = path.join(tmp, "Proj");
+  dataDir = path.join(tmp, "data");
+  await fs.mkdir(folder);
+  fake = createFakeHost((req, h) => {
+    if (req.cmd === "mcp_start") return h.reply(req.id, [{ name: "lookup", description: "Look up", parameters: { type: "object", properties: {} } }]);
+    if (req.cmd === "mcp_call_tool") return h.reply(req.id, { content: "found it", isError: false });
+    if (req.cmd === "mcp_stop") return h.reply(req.id, null);
+    if (req.cmd === "get_secret") return h.reply(req.id, JSON.stringify({ TOKEN: "env-secret" }));
+    h.fail(req.id, "unknown", req.cmd);
+  });
+  client = new HostClient(fake.proc);
+  setHost(client);
+});
+
+afterEach(async () => {
+  await stopMcp(config());
+  setHost(undefined);
+  await client.stop();
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+const cfg = (tools?: boolean): ProviderConfig => ({
+  id: "p",
+  kind: "openai",
+  name: "Prov",
+  baseUrl: "https://api.example.com",
+  hasApiKey: true,
+  enabled: true,
+  models: [{ id: "m", label: "Model M", ...(tools === undefined ? {} : { tools }) }],
+});
+
+function config(tools?: boolean, settings: Record<string, unknown> = {}): LoadedConfig {
+  return {
+    settings: normalizeSettings({
+      tools: { calculator: { enabled: false } },
+      mcpServers: [{ id: "srv", name: "Server", command: "srv.exe", args: [], env: {}, envKeys: ["TOKEN"], enabled: true }],
+      ...settings,
+    }),
+    providers: [{ cfg: cfg(tools), apiKey: "sk-test" }],
+  };
+}
+
+function fakeGate(answer: Decision = { kind: "allow" }) {
+  const calls: Array<{ tool: string; args: unknown }> = [];
+  const gate: PermissionGate = {
+    askEdit: async () => answer,
+    askShell: async () => answer,
+    askOutside: async () => answer,
+    askMcp: async (tool, args) => {
+      calls.push({ tool, args });
+      return answer;
+    },
+  };
+  return { gate, calls };
+}
+
+function recordingUi() {
+  const notices: string[] = [];
+  const assistants: Message[] = [];
+  const ui: SessionUi = { onAssistant: (m) => assistants.push(m), onToolMessage: () => {}, onNotice: (t) => notices.push(t) };
+  return { ui, notices, assistants };
+}
+
+/** A runTurn stand-in: records the deps and answers "done". */
+function fakeRunTurn() {
+  const seen: RunnerDeps[] = [];
+  const run = async (deps: RunnerDeps): Promise<Message> => {
+    seen.push(deps);
+    const m: Message = {
+      id: "a1",
+      conversationId: deps.conv.id,
+      role: "assistant",
+      createdAt: 2,
+      parentId: deps.messages[deps.messages.length - 1].id,
+      parts: [{ type: "text", text: "done" }],
+    };
+    deps.onAssistant(m);
+    await deps.persist(m);
+    return m;
+  };
+  return { run, seen };
+}
+
+function session(opts: { tools?: boolean; gate?: PermissionGate; runTurn?: (d: RunnerDeps) => Promise<Message>; config?: LoadedConfig } = {}) {
+  return new AgentSession({
+    folder,
+    config: opts.config ?? config(opts.tools),
+    host: client,
+    gate: opts.gate ?? fakeGate().gate,
+    shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+    model: { providerId: "p", modelId: "m" },
+    dataDir,
+    runTurn: opts.runTurn ?? fakeRunTurn().run,
+  });
+}
+
+describe("AgentSession", () => {
+  it("send runs a turn with agent options", async () => {
+    const { run, seen } = fakeRunTurn();
+    const s = session({ runTurn: run });
+    await s.send("fix the bug", recordingUi().ui);
+    expect(seen).toHaveLength(1);
+    const d = seen[0];
+    expect(d.maxToolRounds).toBe(200);
+    expect(d.maxToolRepairs).toBe(5);
+    expect(d.maxStalledRounds).toBe(0);
+    expect(d.serialToolCalls).toBe(true);
+    expect(d.pruneToolResults).toBe(true);
+    expect(d.systemPrompt).toContain(folder);
+    expect(d.systemPrompt).toContain("PowerShell 7");
+    expect(d.apiKey).toBe("sk-test");
+    expect(d.conv.params?.overflow).toBe("summarize");
+    expect(typeof d.summarize).toBe("function");
+    expect(d.retrieve).toBeUndefined();
+    const names = d.tools.map((t) => t.definition.name);
+    expect(names).toEqual(expect.arrayContaining(["read", "list", "glob", "grep", "edit", "write", "shell", "web_search", "fetch_url", "get_current_datetime"]));
+    expect(names).not.toContain("calculator");
+    expect(d.messages.map((m) => m.role)).toEqual(["user"]);
+    expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+
+    // the system prompt is byte-stable across turns
+    await s.send("and again", recordingUi().ui);
+    expect(seen[1].systemPrompt).toBe(d.systemPrompt);
+    expect(seen[1].messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(seen[1].messages[2].parentId).toBe("a1");
+    await s.dispose();
+  });
+
+  it("session file written atomically and readable", async () => {
+    const s = session();
+    await s.send("hello", recordingUi().ui);
+    await s.dispose();
+    const hash = createHash("sha1").update(path.resolve(folder).toLowerCase()).digest("hex").slice(0, 12);
+    const dir = path.join(dataDir, "cli", "sessions", hash);
+    expect(await fs.readdir(dir)).toEqual([`${s.id}.json`]);
+    const saved = JSON.parse(await fs.readFile(path.join(dir, `${s.id}.json`), "utf8"));
+    expect(saved).toMatchObject({ id: s.id, folder, providerId: "p", modelId: "m" });
+    expect(typeof saved.createdAt).toBe("number");
+    expect(typeof saved.updatedAt).toBe("number");
+    expect(saved.messages.map((m: Message) => m.role)).toEqual(["user", "assistant"]);
+    expect(JSON.stringify(saved)).not.toContain("sk-test");
+  });
+
+  it("mcp tool asks before running", async () => {
+    const started = await startMcp(config());
+    expect(started.errors).toEqual([]);
+    expect(started.tools.map((t) => t.definition.name)).toEqual(["mcp__srv__lookup"]);
+    expect(fake.requests.find((r) => r.cmd === "mcp_start")?.args).toMatchObject({ config: { id: "srv", env: { TOKEN: "env-secret" } } });
+
+    const { run, seen } = fakeRunTurn();
+    const denied = fakeGate({ kind: "deny", reason: "not now" });
+    const s = session({ runTurn: run, gate: denied.gate });
+    await s.send("look it up", recordingUi().ui);
+    const tool = seen[0].tools.find((t) => t.definition.name === "mcp__srv__lookup")!;
+    expect(tool).toBeDefined();
+    const out = await tool.run({ q: 1 }, { settings: config().settings });
+    expect(out).toContain("declined");
+    expect(denied.calls).toEqual([{ tool: "mcp__srv__lookup", args: { q: 1 } }]);
+    expect(fake.requests.some((r) => r.cmd === "mcp_call_tool")).toBe(false);
+
+    const allowed = fakeGate();
+    const s2 = session({ runTurn: run, gate: allowed.gate });
+    await s2.send("again", recordingUi().ui);
+    const tool2 = seen[1].tools.find((t) => t.definition.name === "mcp__srv__lookup")!;
+    await expect(tool2.run({}, { settings: config().settings })).resolves.toBe("found it");
+    expect(allowed.calls).toHaveLength(1);
+    await s.dispose();
+    await s2.dispose();
+  });
+
+  it("a server that fails to start is reported, not fatal", async () => {
+    fake = createFakeHost((req, h) => {
+      if (req.cmd === "mcp_start") return h.fail(req.id, "io", "spawn failed");
+      h.reply(req.id, null);
+    });
+    await client.stop();
+    client = new HostClient(fake.proc);
+    setHost(client);
+    const started = await startMcp(config());
+    expect(started.tools).toEqual([]);
+    expect(started.errors).toEqual(["Server: spawn failed"]);
+  });
+
+  it("tools:false model emits notice", async () => {
+    const { run, seen } = fakeRunTurn();
+    const s = session({ tools: false, runTurn: run });
+    const { ui, notices } = recordingUi();
+    await s.send("hi", ui);
+    expect(notices).toContain("Model M can't use tools, so it can chat but not read or change files. Pick another model with /model.");
+    expect(seen).toHaveLength(1);
+    await s.dispose();
+  });
+
+  it("runs with the engine's runTurn and a scripted adapter", async () => {
+    const scripts: StreamEvent[][] = [
+      [
+        { type: "tool_call", index: 0, id: "c1", name: "get_current_datetime", argsDelta: "{}" },
+        { type: "done", finishReason: "tool_calls" },
+      ],
+      [{ type: "text", delta: "It is now." }, { type: "done", finishReason: "stop" }],
+    ];
+    const requests: ChatRequest[] = [];
+    let n = 0;
+    const adapter: ProviderAdapter = {
+      kind: "openai",
+      listModels: async () => [],
+      async *chat(_c, _k, req) {
+        requests.push(req);
+        for (const e of scripts[n++]) yield e;
+      },
+    };
+    const s = new AgentSession({
+      folder,
+      config: config(),
+      host: client,
+      gate: fakeGate().gate,
+      shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+      model: { providerId: "p", modelId: "m" },
+      dataDir,
+      adapterFor: () => adapter,
+    });
+    await s.send("what time is it?", recordingUi().ui);
+    await s.dispose();
+    expect(requests[0].system).toContain(folder);
+    expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
+    const saved = JSON.parse(await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8"));
+    expect(saved.messages).toEqual(JSON.parse(JSON.stringify(s.messages)));
+  });
+
+  it("stop aborts the running turn", async () => {
+    let signal: AbortSignal | undefined;
+    const s = session({
+      runTurn: (d) =>
+        new Promise<Message>((resolve) => {
+          signal = d.signal;
+          d.signal.addEventListener("abort", () => resolve({ id: "a", conversationId: d.conv.id, role: "assistant", createdAt: 1, parts: [] }));
+        }),
+    });
+    const p = s.send("long job", recordingUi().ui);
+    await new Promise((r) => setTimeout(r, 10));
+    s.stop();
+    await p;
+    expect(signal?.aborted).toBe(true);
+    await s.dispose();
+  });
+});
