@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSI only (bundle.windows.wix.fragmentPaths / componentRefs): puts <install dir>\cli, the folder
+  holding the terminal program zeechat.exe, on the machine PATH. Windows Installer's Environment
+  table appends the one entry (Part="last") and removes exactly that entry on uninstall
+  (Permanent="no"), whatever its length; the NSIS installer does the same through
+  zeechat-host.exe (installer/hooks.nsh). [INSTALLDIR] ends with a backslash.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="ZeeChatCliPath" Guid="5E1C7C3A-8B0D-4C55-9F43-6A2D1E7B9C40" Win64="yes" KeyPath="yes">
+        <Environment Id="ZeeChatCliPathEntry" Name="PATH" Action="set" Part="last" System="yes" Permanent="no" Value="[INSTALLDIR]cli" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

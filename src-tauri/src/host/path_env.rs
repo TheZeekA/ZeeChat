@@ -13,6 +13,9 @@ const NAME: &str = "Path";
 
 /// Appends `dir` unless an equivalent entry exists. Returns whether the value was changed.
 /// `dir` must not be empty or contain `;`, `"` or NUL (`InvalidInput`).
+///
+/// A trailing `;` is kept after the new entry (`a;` becomes `a;dir;`), so that
+/// [`remove_from_path`] gives back the original value byte for byte.
 pub fn add_to_path(key: &RegKey, dir: &str) -> io::Result<bool> {
     validate(dir)?;
     let dir = dir.trim();
@@ -25,7 +28,7 @@ pub fn add_to_path(key: &RegKey, dir: &str) -> io::Result<bool> {
     let (new, vtype) = if blank {
         (dir.to_string(), REG_EXPAND_SZ)
     } else if current.ends_with(';') {
-        (format!("{current}{dir}"), vtype)
+        (format!("{current}{dir};"), vtype)
     } else {
         (format!("{current};{dir}"), vtype)
     };
@@ -33,15 +36,16 @@ pub fn add_to_path(key: &RegKey, dir: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Removes every entry equivalent to `dir` (and any empty segments, only when something matched).
-/// Returns whether the value was changed. Same `dir` rules as [`add_to_path`].
+/// Removes every entry equivalent to `dir`, each with its separator. Every other segment, empty
+/// ones included, is kept as it is, so removing what [`add_to_path`] added restores the value
+/// byte for byte. Returns whether the value was changed. Same `dir` rules as [`add_to_path`].
 pub fn remove_from_path(key: &RegKey, dir: &str) -> io::Result<bool> {
     validate(dir)?;
     let (current, vtype) = read(key)?;
     if !current.split(';').any(|e| same_entry(e, dir)) {
         return Ok(false);
     }
-    let new: Vec<&str> = current.split(';').filter(|e| !e.is_empty() && !same_entry(e, dir)).collect();
+    let new: Vec<&str> = current.split(';').filter(|e| !same_entry(e, dir)).collect();
     write(key, &new.join(";"), vtype)?;
     Ok(true)
 }

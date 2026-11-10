@@ -6,14 +6,20 @@
 .DESCRIPTION
   1. Preflight: SignTool, the certificate in CurrentUser\My (present, private
      key usable, Code Signing EKU, not expired) and a throwaway test signature.
-  2. tauri build with src-tauri\tauri.signed-release.conf.json merged in. The
-     Tauri bundler signs zeechat.exe before packaging it, then signs each
-     installer. A signing failure fails the build. The bundler then restores
-     the unsigned target\release\zeechat.exe, which this script signs as well.
-  3. Verifies the loose executable, each installer and the executable embedded
-     in each installer (extracted with 7-Zip, never installed). Tauri patches
-     the bundle type into zeechat.exe and re-signs it before each bundle, so
-     the embedded copies are checked individually, not by hash equality.
+  2. tauri build with src-tauri\tauri.signed-release.conf.json merged in.
+     beforeBuildCommand builds the terminal program (cli\dist\zeechat.exe) and
+     the release zeechat-host.exe; the release config's beforeBundleCommand
+     (sign-cli-executables.ps1) signs both in place, so the installers ship
+     them signed as cli\zeechat.exe and cli\zeechat-host.exe. The Tauri bundler
+     signs zeechat.exe before packaging it, then signs each installer. A
+     signing failure fails the build. The bundler then restores the unsigned
+     target\release\zeechat.exe, which this script signs as well.
+  3. Verifies the loose executables (zeechat.exe and both terminal
+     executables), each installer and the executables embedded in each
+     installer (extracted with 7-Zip, never installed). Tauri patches the
+     bundle type into zeechat.exe and re-signs it before each bundle, so its
+     embedded copies are checked individually, not by hash equality; the
+     embedded terminal executables must equal their loose files.
 
   Exits nonzero on any failure. See docs/windows-code-signing.md.
 
