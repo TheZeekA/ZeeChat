@@ -1,0 +1,69 @@
+// Which model a session uses, and the per-model context choices for agent work.
+
+import { resolveParams } from "../../../src/engine/params";
+import { isOllamaCloud } from "../../../src/engine/providers";
+import type { GenParams, ProviderConfig, Settings } from "../../../src/engine/types";
+import type { LoadedConfig } from "./load";
+import type { CliState, ModelRef } from "./state";
+
+/** Local context windows below this get a warning: too small for reading files and running tools. */
+export const SMALL_CONTEXT = 16384;
+
+function has(cfg: LoadedConfig, providerId: string | undefined, modelId: string | undefined): ModelRef | undefined {
+  if (!providerId || !modelId) return undefined;
+  const p = cfg.providers.find((x) => x.cfg.id === providerId);
+  return p?.cfg.models.some((m) => m.id === modelId) ? { providerId, modelId } : undefined;
+}
+
+/** `<provider name or id>/<model id>`; model ids may contain "/" themselves, so every split is tried. */
+function fromFlag(cfg: LoadedConfig, flag: string): ModelRef | undefined {
+  for (let i = flag.indexOf("/"); i > 0; i = flag.indexOf("/", i + 1)) {
+    const who = flag.slice(0, i).trim().toLowerCase();
+    const modelId = flag.slice(i + 1).trim();
+    for (const { cfg: p } of cfg.providers) {
+      if (p.id.toLowerCase() !== who && p.name.trim().toLowerCase() !== who) continue;
+      const found = has(cfg, p.id, modelId);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Launch model: `--model <provider>/<model>` (undefined when it names nothing known), else the model
+ * last used in the terminal, else the desktop default, else the first enabled model.
+ */
+export function pickModel(cfg: LoadedConfig, state: CliState, flag?: string): ModelRef | undefined {
+  if (flag !== undefined) return fromFlag(cfg, flag);
+  const last = state.lastModel;
+  const fromState = has(cfg, last?.providerId, last?.modelId);
+  if (fromState) return fromState;
+  const def = has(cfg, cfg.settings.defaultProviderId, cfg.settings.defaultModelId);
+  if (def) return def;
+  for (const { cfg: p } of cfg.providers) {
+    if (p.models.length) return { providerId: p.id, modelId: p.models[0].id };
+  }
+  return undefined;
+}
+
+/**
+ * Per-session params for the agent: Ollama Cloud gets the model's whole window (no local memory to
+ * protect) unless the user set a context length themselves; everything else keeps the desktop's
+ * window (a different num_ctx would make a local server reload the model).
+ */
+export function agentConvParams(p: ProviderConfig, modelId: string, settings: Settings): GenParams | undefined {
+  if (!isOllamaCloud(p)) return undefined;
+  const model = p.models.find((m) => m.id === modelId);
+  if (!model?.contextLength || model.contextLength <= 0) return undefined;
+  if (resolveParams({ modelId, model, settings }).numCtx) return undefined;
+  return { numCtx: model.contextLength };
+}
+
+/** One-time warning for a local model whose window is too small for agent work. */
+export function smallContextWarning(limit: number | undefined, local: boolean): string | undefined {
+  if (!local || limit === undefined || limit >= SMALL_CONTEXT) return undefined;
+  return (
+    `This model's context window is ${limit.toLocaleString("en-US")} tokens, which is small for agent work. ` +
+    "Raise it in ZeeChat → Settings → General → Default context length."
+  );
+}
