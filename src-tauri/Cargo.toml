@@ -4,6 +4,7 @@ version = "2.0.17"
 description = "ZeeChat - a ChatGPT-style desktop client for local and hosted LLMs"
 authors = ["ZeeChat"]
 edition = "2021"
+default-run = "zeechat"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -13,6 +14,11 @@ edition = "2021"
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "zeechat_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# The terminal's windowless backend (src/main.rs stays the desktop binary, `zeechat`).
+[[bin]]
+name = "zeechat-host"
+path = "src/bin/zeechat-host.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
