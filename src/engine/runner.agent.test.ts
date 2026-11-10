@@ -339,8 +339,18 @@ test("second overflow ends the turn with CONTEXT_FULL_MESSAGE", async () => {
   const final = await runTurn(makeDeps(adapter, { tools: [tool], pruneToolResults: true }));
   expect(requests).toHaveLength(4);
   expect(prunedIn(requests[3])).toBe(1);
-  expect(textOf(final)).toBe(CONTEXT_FULL_MESSAGE);
+  expect(textOf(final)).toBe(`${CONTEXT_FULL_MESSAGE}\n\n(Provider said: Error 400: prompt is too long: 9000 tokens > 8192 maximum)`);
   expect(final.meta?.error).toBeUndefined();
+  expect(final.meta?.finishReason).toBe("context_overflow");
+});
+
+test("a turn ended as context-full after a provider error keeps the provider's message", async () => {
+  // Not a context overflow, but it matches CONTEXT_OVERFLOW_RE ("maximum number of tokens"): the real
+  // error must not be lost behind CONTEXT_FULL_MESSAGE.
+  const msg = "Invalid argument: max_tokens exceeds the maximum number of tokens allowed for this model (8192).";
+  const adapter = fakeAdapter([[{ type: "error", message: msg }]]);
+  const final = await runTurn(makeDeps(adapter, { pruneToolResults: true }));
+  expect(textOf(final)).toBe(`${CONTEXT_FULL_MESSAGE}\n\n(Provider said: ${msg})`);
   expect(final.meta?.finishReason).toBe("context_overflow");
 });
 
@@ -372,7 +382,7 @@ test("CONTEXT_FULL_MESSAGE starts a new paragraph after earlier text", async () 
   const adapter = fakeAdapter([chatty, overflowEvent()]);
   const final = await runTurn(makeDeps(adapter, { tools: [tool], pruneToolResults: true }));
   expect(adapter.requests).toHaveLength(3);
-  expect(textOf(final)).toBe(`Reading it.\n\n${CONTEXT_FULL_MESSAGE}`);
+  expect(textOf(final)).toBe(`Reading it.\n\n${CONTEXT_FULL_MESSAGE}\n\n(Provider said: ${(overflowEvent()[0] as { message: string }).message})`);
   expect(final.meta?.error).toBeUndefined();
 });
 
