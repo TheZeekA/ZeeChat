@@ -7,6 +7,15 @@ import { guardPath } from "./paths";
 
 const LIMIT = 500;
 
+/**
+ * A glob (for the host's globset) matching exactly `name`: each glob character is put in a class
+ * of its own (`[[]`, `[]]`, `[{]`, `[}]`, `[*]`, `[?]`). Backslash escapes are off on Windows, and
+ * `!` is only special right after `[`, so it needs nothing.
+ */
+export function globLiteral(name: string): string {
+  return name.replace(/[[\]{}*?]/g, (c) => `[${c}]`);
+}
+
 interface GrepResult {
   matches: Array<{ file: string; line: number; text: string }>;
   truncated: boolean;
@@ -43,7 +52,7 @@ export function createGrepTool(deps: FileToolDeps): Tool {
           // A single file: search its folder for that name only.
           dir = path.dirname(g.abs);
           onlyFile = path.basename(g.abs);
-          include = onlyFile;
+          include = globLiteral(onlyFile);
           shown = g.inside ? path.posix.dirname(g.shown) : dir;
         }
       } catch {

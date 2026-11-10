@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Tool, ToolContext } from "../../../src/engine/tools/types";
 import type { Decision, PermissionGate } from "../permissions/types";
 import { createFileTools, type FileToolDeps } from "./files";
+import { globLiteral } from "./grep";
 
 let tmp: string;
 let root: string;
@@ -296,6 +297,26 @@ describe("glob and grep", () => {
     expect(await t.run("grep", { pattern: "(" })).toMatch(/^Error: .*regex/);
     reply = { matches: [], truncated: false };
     expect(await t.run("grep", { pattern: "zzz" })).toBe("No matches found.");
+  });
+
+  it("grep on a single file escapes glob characters in its name", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const invoke = (async (_cmd: string, args: Record<string, unknown> = {}) => {
+      calls.push(args);
+      return { matches: [], truncated: false };
+    }) as Invoke;
+    const names = ["[id].tsx", "[...slug].tsx", "{a,b}.ts", "!x.ts"];
+    for (const name of names) await put(path.join("app", name), "t\n");
+    const t = tools(fakeGate(), invoke);
+    for (const name of names) await t.run("grep", { pattern: "t", path: `app/${name}` });
+    expect(calls.map((c) => c.include)).toEqual(["[[]id[]].tsx", "[[]...slug[]].tsx", "[{]a,b[}].ts", "!x.ts"]);
+    expect(globLiteral("a*b?.ts")).toBe("a[*]b[?].ts");
+  });
+
+  it("grep on a single file reports that file's matches", async () => {
+    await put(path.join("app", "[id].tsx"), "t\n");
+    const invoke = (async () => ({ matches: [{ file: "[id].tsx", line: 1, text: "t" }, { file: "sub/[id].tsx", line: 1, text: "t" }], truncated: false })) as Invoke;
+    expect(await tools(fakeGate(), invoke).run("grep", { pattern: "t", path: "app/[id].tsx" })).toBe("app/[id].tsx:1: t");
   });
 
   it("grep asks for a folder outside", async () => {
