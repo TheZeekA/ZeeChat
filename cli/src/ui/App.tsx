@@ -248,8 +248,9 @@ export function App(props: AppProps) {
     }
     if (picker && !prompt) return;
     if (k.kind === "escape") session.current!.stop();
-    else if (k.kind === "pageup") scroll(-(viewH - 1));
-    else if (k.kind === "pagedown") scroll(viewH - 1);
+    // While a permission prompt is open, PgUp/PgDn scroll its detail instead.
+    else if (k.kind === "pageup" && !prompt) scroll(-(viewH - 1));
+    else if (k.kind === "pagedown" && !prompt) scroll(viewH - 1);
     else if (k.kind === "wheelup") scroll(-WHEEL_LINES);
     else if (k.kind === "wheeldown") scroll(WHEEL_LINES);
     else if (k.kind === "tab" && !prompt) setDetails((d) => !d);
@@ -292,7 +293,7 @@ export function App(props: AppProps) {
             request={prompt.request}
             width={width}
             onAnswer={(a) => prompt.answer(a)}
-            maxDetailLines={Math.max(3, rows - CHROME_ROWS - 14)}
+            maxRows={Math.max(8, rows - CHROME_ROWS - 1)}
             onRows={setOverlayRows}
           />
         )}

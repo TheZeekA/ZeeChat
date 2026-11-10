@@ -2,9 +2,13 @@
 // diff / command / path / arguments, and the options the Gate offers (plus "Deny and tell it why"
 // when denying is offered). Up/Down and Enter, or the option's number (see PROMPT_GUARD_MS for
 // which keys count).
+//
+// The detail is wrapped first and then fitted to the rows the prompt has (`maxRows`). When it does
+// not fit, PgUp/PgDn scroll it, and until its last line has been on screen only the deny options
+// are offered (Deny first): nothing can be allowed unseen.
 
 import { Box } from "ink";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { PromptAnswer, PromptChoice, PromptRequest } from "../permissions/types";
 import { addedLines, diffLines } from "./Diff";
 import { useKeys } from "./keys";
@@ -15,8 +19,8 @@ export interface PermissionPromptProps {
   request: PromptRequest;
   width: number;
   onAnswer(a: PromptAnswer): void;
-  /** Most rows for the diff or command (the rest is cut with a note). */
-  maxDetailLines?: number;
+  /** Most rows the whole prompt may take, border included; a longer detail scrolls. */
+  maxRows?: number;
   onRows?(rows: number): void;
   /** Keys are ignored this long after the prompt appears (default PROMPT_GUARD_MS). */
   guardMs?: number;
@@ -37,19 +41,50 @@ function choices(req: PromptRequest): Choice[] {
   return list;
 }
 
+const isAllow = (c: Choice) => c.value !== "deny" && c.value !== "reason";
+
 const looksLikeDiff = (s: string) => /^(Index: |={10,}|--- |@@ )/m.test(s);
 
-function detailLines(req: PromptRequest, max: number): Line[] {
-  if (req.kind === "edit") return looksLikeDiff(req.detail) ? diffLines(req.detail, max) : addedLines(req.detail, max);
-  const lines = req.detail.replace(/\r\n/g, "\n").split("\n").map((l) => [seg(clean(l), req.kind === "shell" ? { bold: true } : {})]);
-  if (lines.length <= max) return lines;
-  return [...lines.slice(0, max - 1), [seg(`… ${lines.length - max + 1} more lines`, { dim: true })]];
+/** The whole detail, unwrapped and uncut. */
+function detailLines(req: PromptRequest): Line[] {
+  if (req.kind === "edit") return looksLikeDiff(req.detail) ? diffLines(req.detail) : addedLines(req.detail);
+  return req.detail.replace(/\r\n/g, "\n").split("\n").map((l) => [seg(clean(l), req.kind === "shell" ? { bold: true } : {})]);
 }
 
-export function PermissionPrompt({ request, width, onAnswer, maxDetailLines = 20, onRows, guardMs = PROMPT_GUARD_MS }: PermissionPromptProps) {
-  const list = choices(request);
+/** Border (2), title and the blank row before the options. */
+const FIXED_ROWS = 4;
+
+export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRows, guardMs = PROMPT_GUARD_MS }: PermissionPromptProps) {
+  const all = choices(request);
+  const inner = Math.max(10, width - 4);
+  const detail = useMemo(() => wrapLines(detailLines(request), inner), [request, inner]);
+
+  // Rows for the detail: what is left once the title and every option have theirs. When it is cut,
+  // one of them shows where the view is.
+  const budget = Math.max(2, maxRows - FIXED_ROWS - all.length);
+  const cut = detail.length > budget;
+  const view = cut ? budget - 1 : detail.length;
+  const step = Math.max(1, view - 1);
+  const lastTop = Math.max(0, detail.length - view);
+  const [offset, setOffset] = useState(0);
+  const top = Math.min(offset, lastTop);
+  const [seenEnd, setSeenEnd] = useState(false);
+  const unlocked = !cut || seenEnd || top + view >= detail.length;
+  // Until the whole detail has been seen only the deny options are offered, Deny first.
+  const list = unlocked ? all : all.filter((c) => !isAllow(c));
+
   const [sel, setSel] = useState(0);
+  const at = Math.min(sel, list.length - 1);
   const [reason, setReason] = useState<string | undefined>(undefined);
+
+  const scrollTo = (next: number) => {
+    const t = Math.max(0, Math.min(lastTop, next));
+    setOffset(t);
+    if (!unlocked && t + view >= detail.length) {
+      setSeenEnd(true);
+      setSel(0);
+    }
+  };
 
   const choose = (c: Choice) => {
     if (c.value === "reason") setReason("");
@@ -64,6 +99,8 @@ export function PermissionPrompt({ request, width, onAnswer, maxDetailLines = 20
     if (Date.now() - shownAt < guardMs) return;
     if (k.kind === "text" && k.paste) return;
     if (k.kind === "enter" && !alone) return;
+    if (k.kind === "pageup") return scrollTo(top - step);
+    if (k.kind === "pagedown") return scrollTo(top + step);
     if (reason !== undefined) {
       if (k.kind === "text") setReason(reason + k.text.replace(/\n/g, " "));
       else if (k.kind === "backspace") setReason(Array.from(reason).slice(0, -1).join(""));
@@ -76,24 +113,25 @@ export function PermissionPrompt({ request, width, onAnswer, maxDetailLines = 20
     }
     if (k.kind === "up") setSel((s) => (s + list.length - 1) % list.length);
     else if (k.kind === "down" || k.kind === "tab") setSel((s) => (s + 1) % list.length);
-    else if (k.kind === "enter") choose(list[sel]);
+    else if (k.kind === "enter" && list[at]) choose(list[at]);
     else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text)) {
       const c = list[Number(k.text) - 1];
       if (c) choose(c);
     }
   });
 
-  const inner = Math.max(10, width - 4);
-  const lines: Line[] = [
-    [seg(clean(request.title), { bold: true })],
-    ...wrapLines(detailLines(request, maxDetailLines), inner),
-    [],
-  ];
+  const lines: Line[] = [[seg(clean(request.title), { bold: true })], ...detail.slice(top, top + view)];
+  if (cut) {
+    const where = `${top + view}/${detail.length} lines`;
+    lines.push([seg(unlocked ? `PgUp/PgDn to scroll · ${where}` : `PgUp/PgDn to read all · ${where}`, { dim: true })]);
+  }
+  lines.push([]);
   if (reason === undefined) {
     list.forEach((c, i) => {
-      const on = i === sel;
+      const on = i === at;
       lines.push([seg(on ? `${GLYPH.prompt} ` : "  ", { bold: true }), seg(`${i + 1}. ${clean(c.label)}`, on ? { bold: true } : {})]);
     });
+    if (!unlocked) lines.push([seg("Allowing is offered once you have read to the end.", { dim: true })]);
   } else {
     lines.push([seg("Tell it why (Enter to deny):", { bold: true })]);
     lines.push(...wrapLines([[seg(reason), seg(" ", { inverse: true })]], inner));

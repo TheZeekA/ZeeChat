@@ -133,4 +133,97 @@ describe("PermissionPrompt", () => {
     expect(frame).toContain("+new");
     expect(frame).toContain("Allow all edits this session");
   });
+
+  describe("a detail longer than the space it has", () => {
+    const long = (n: number): PromptRequest => ({
+      ...shell(true),
+      detail: Array.from({ length: n }, (_, i) => `echo line${i + 1}`).join("\n"),
+    });
+    const PGDN = "\x1b[6~";
+    const PGUP = "\x1b[5~";
+
+    it("shows a scroll hint and hides the allow options until the end has been seen", () => {
+      const frame = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={() => {}} />).lastFrame() ?? "";
+      expect(frame).toContain("echo line1");
+      expect(frame).not.toContain("echo line30");
+      expect(frame).toMatch(/PgUp\/PgDn to read all · \d+\/30 lines/);
+      expect(frame).not.toContain("Allow once");
+      expect(frame).toContain("1. Deny");
+      expect(frame).toContain("2. Deny and tell it why");
+    });
+
+    it("keeps the prompt within maxRows", () => {
+      const frame = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={() => {}} />).lastFrame() ?? "";
+      expect(frame.split("\n").length).toBeLessThanOrEqual(14);
+    });
+
+    it("denies on Enter while the detail is cut", async () => {
+      const onAnswer = vi.fn();
+      const { stdin } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "deny" });
+    });
+
+    it("cannot allow by number while the detail is cut", async () => {
+      const onAnswer = vi.fn();
+      const { stdin } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      stdin.write("3");
+      await tick(20);
+      expect(onAnswer).not.toHaveBeenCalled();
+    });
+
+    it("offers allow once the end has been scrolled to, even after scrolling back up", async () => {
+      const onAnswer = vi.fn();
+      const { stdin, lastFrame } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      for (let i = 0; i < 10; i++) {
+        stdin.write(PGDN);
+        await tick(10);
+      }
+      expect(lastFrame()).toContain("echo line30");
+      expect(lastFrame()).toContain("30/30 lines");
+      expect(lastFrame()).toContain("1. Allow once");
+      stdin.write(PGUP);
+      await tick(10);
+      expect(lastFrame()).toContain("1. Allow once");
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+    });
+
+    it("wraps a long single line within the cap", () => {
+      const req: PromptRequest = { ...shell(true), detail: "x".repeat(2000) };
+      const frame = render(<PermissionPrompt request={req} width={80} maxRows={14} onAnswer={() => {}} />).lastFrame() ?? "";
+      expect(frame.split("\n").length).toBeLessThanOrEqual(14);
+      expect(frame).toMatch(/PgUp\/PgDn to read all/);
+      expect(frame).not.toContain("Allow once");
+    });
+
+    it("cuts a long diff the same way", () => {
+      const detail = "--- a\n+++ a\n@@ -1 +1,40 @@\n" + Array.from({ length: 40 }, (_, i) => `+new${i + 1}`).join("\n");
+      const req: PromptRequest = {
+        kind: "edit",
+        title: "Edit a",
+        detail,
+        options: [
+          { value: "once", label: "Allow once" },
+          { value: "session", label: "Allow all edits this session" },
+          { value: "deny", label: "Deny" },
+        ],
+      };
+      const frame = render(<PermissionPrompt request={req} width={80} maxRows={14} onAnswer={() => {}} />).lastFrame() ?? "";
+      expect(frame).not.toContain("+new40");
+      expect(frame).not.toContain("Allow all edits");
+      expect(frame).toMatch(/\/41 lines/);
+    });
+
+    it("needs no scrolling when everything fits", () => {
+      const frame = render(<PermissionPrompt request={long(3)} width={80} maxRows={14} onAnswer={() => {}} />).lastFrame() ?? "";
+      expect(frame).not.toContain("PgUp/PgDn");
+      expect(frame).toContain("1. Allow once");
+    });
+  });
 });
