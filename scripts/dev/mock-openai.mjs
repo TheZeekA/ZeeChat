@@ -4,6 +4,8 @@
 //   mentions "search" and tools are offered, first returns a web_search tool call,
 //   then (on the follow-up with a tool result) streams a summary. Mentioning "think"
 //   adds reasoning_content deltas; mentioning "code" streams a python fence + table.
+//   With the terminal agent's tools (read/edit/shell) and "agent-smoke" in the last user message:
+//   read hello.txt, edit world → ZeeChat, shell `Get-Content hello.txt`, then "Done." (one per round).
 import http from "node:http";
 
 const sse = (res, obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
@@ -45,7 +47,34 @@ http
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }));
         return;
       }
-      if (/title/i.test(text) && json.max_tokens && json.max_tokens <= 64) {
+      const toolNames = hasTools ? json.tools.map((t) => t.function?.name) : [];
+      const agentTools = ["read", "edit", "shell"].every((n) => toolNames.includes(n));
+      if (agentTools && /agent-smoke/i.test(text)) {
+        // Terminal agent smoke (scripts/dev/cli-smoke.ps1): one tool call per round, chosen by how
+        // many tool results follow the last user message; a declined call ends the turn.
+        const lastUserIdx = msgs.lastIndexOf(lastUser);
+        const results = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "tool");
+        const lastResult = typeof last?.content === "string" ? last.content : "";
+        const script = [
+          ["read", { path: "hello.txt" }],
+          ["edit", { path: "hello.txt", old_string: "world", new_string: "ZeeChat" }],
+          ["shell", { command: "Get-Content hello.txt" }],
+        ];
+        if (last?.role === "tool" && /^The user declined/.test(lastResult)) {
+          await say("Understood, I will not do that. Your answer was: " + lastResult);
+        } else if (results.length < script.length) {
+          const [name, args] = script[results.length];
+          const id = `call_smoke${results.length + 1}`;
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: "" } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        } else {
+          await say("Done.");
+        }
+      } else if (/title/i.test(text) && json.max_tokens && json.max_tokens <= 64) {
         await say("Mock Chat Title");
       } else if (last?.role === "tool") {
         await say("Based on the search results, here is a summary: **the tool loop works**. Sources: " + (last.content ?? "").slice(0, 80));

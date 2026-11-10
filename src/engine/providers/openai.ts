@@ -6,11 +6,12 @@ import { readAllText, streamRequest } from "../http";
 import { alignTokens, createTokenDecoder, isLogprobsRejection, LOGPROBS_NOTICE, logprobsRejected, markLogprobsRejected, TOP_LOGPROBS, withoutLogprobs, type RawLogprob } from "../logprobs";
 import { isLlamaServer } from "../flavor";
 import { isLlamaSwapListing, listStatus, llamaServerBase, parseLaunchCmd, runningModels, type SwapListEntry } from "../llamaswap";
-import { REASONING_SERIES_RE } from "../params";
+import { REASONING_SERIES_RE, sortEffortLevels } from "../params";
 import { markSlotsUnknown } from "../slots";
 import { createSseParser } from "../sse";
 import { createThinkSplitter, thinkEvents } from "../think";
 import {
+  createStreamCheck,
   fetchJson,
   guessCapabilities,
   imagesOf,
@@ -81,11 +82,15 @@ export function buildOpenAIBody(req: ChatRequest, flavor: ProviderFlavor = "gene
     stream_options: { include_usage: true },
     messages,
   };
-  if (req.tools?.length) {
+  // llama.cpp and LM Studio don't stop a model from writing a tool call when tool_choice is "none" (it is
+  // only left unparsed), and a prompt that still lists the tools invites one: leave them out instead.
+  const noToolsInPrompt = req.toolChoice === "none" && (isLlamaServer(flavor) || flavor === "lmstudio");
+  if (req.tools?.length && !noToolsInPrompt) {
     body.tools = req.tools.map((t) => ({
       type: "function",
       function: { name: t.name, description: t.description, parameters: t.parameters },
     }));
+    if (req.toolChoice) body.tool_choice = req.toolChoice;
   }
   const set = (key: string, v: unknown) => {
     if (v !== undefined) body[key] = v;
@@ -275,17 +280,29 @@ export async function* parseOpenAIStream(body: AsyncIterable<Uint8Array>, opts: 
     usage = mergeUsage(usage, chunk);
   };
 
+  const check = createStreamCheck();
   for await (const bytes of body) {
+    check.bytes(bytes);
     for (const msg of sse.push(bytes)) {
+      check.message();
       yield* handle(msg.data);
       if (done) break;
     }
     if (done) break;
   }
   if (!done) {
-    for (const msg of sse.flush()) yield* handle(msg.data);
+    for (const msg of sse.flush()) {
+      check.message();
+      yield* handle(msg.data);
+    }
   }
   yield* thinkEvents(think.flush());
+  // Servers that omit [DONE] still send a finish_reason; neither means the reply was cut off.
+  const unfinished = check.end(done || finish !== undefined);
+  if (unfinished) {
+    yield unfinished;
+    return;
+  }
   if (usage) yield usage;
   yield { type: "done", finishReason: finish ?? "stop" };
 }
@@ -314,6 +331,29 @@ interface LlamaProps {
   n_ctx?: number;
   default_generation_settings?: { n_ctx?: number };
   modalities?: { vision?: boolean };
+  chat_template?: string;
+}
+
+/**
+ * Effort levels a chat template accepts, from its own guard (`reasoning_effort not in ('xhigh', 'medium',
+ * 'low')`), ordered low → high. Empty when the template doesn't restrict them.
+ */
+export function thinkLevelsFromTemplate(template: string | undefined): string[] {
+  if (typeof template !== "string") return [];
+  const m = /reasoning_effort\s*(?:\|\s*\w+\s*)?(?:not\s+)?in\s*[([]([^)\]]*)[)\]]/.exec(template);
+  if (!m) return [];
+  return sortEffortLevels([...m[1].matchAll(/["']([\w-]+)["']/g)].map((q) => q[1]));
+}
+
+/** Context length, vision and think levels from a llama-server /props answer. */
+function propsInfo(props: LlamaProps): Partial<ModelInfo> {
+  const out: Partial<ModelInfo> = {};
+  const ctx = props.default_generation_settings?.n_ctx ?? props.n_ctx;
+  if (typeof ctx === "number" && ctx > 0) out.contextLength = ctx;
+  if (typeof props.modalities?.vision === "boolean") out.vision = props.modalities.vision;
+  const levels = thinkLevelsFromTemplate(props.chat_template);
+  if (levels.length) out.thinkLevels = levels;
+  return out;
 }
 
 interface LmsEntry {
@@ -394,9 +434,9 @@ async function llamaSwapModels(cfg: ProviderConfig, apiKey: string | undefined, 
       const base = await llamaServerBase(cfg, apiKey, id);
       const props = base ? await probeUrl<LlamaProps>(cfg, apiKey, joinUrl(base, "/props")) : undefined;
       if (isLlamaProps(props)) {
-        const n = props!.default_generation_settings?.n_ctx ?? props!.n_ctx;
-        if (!m.contextLength && typeof n === "number" && n > 0) m.contextLength = n;
-        if (typeof props!.modalities?.vision === "boolean") m.vision = props!.modalities.vision;
+        const { contextLength, ...info } = propsInfo(props!);
+        Object.assign(m, info);
+        if (!m.contextLength && contextLength) m.contextLength = contextLength;
       }
     }
     models.push(m);
@@ -409,13 +449,8 @@ async function enrichModels(cfg: ProviderConfig, apiKey: string | undefined, mod
   if (cfg.flavor === "llamacpp") {
     const props = await probe<LlamaProps>(cfg, apiKey, "/props");
     if (!isLlamaProps(props)) return models;
-    const ctx = props!.default_generation_settings?.n_ctx ?? props!.n_ctx;
-    const vision = props!.modalities?.vision;
-    return models.map((m) => ({
-      ...m,
-      ...(typeof ctx === "number" && ctx > 0 ? { contextLength: ctx } : {}),
-      ...(typeof vision === "boolean" ? { vision } : {}),
-    }));
+    const info = propsInfo(props!);
+    return models.map((m) => ({ ...m, ...info }));
   }
   if (cfg.flavor === "lmstudio") {
     const lms = await lmStudioModels(cfg, apiKey);

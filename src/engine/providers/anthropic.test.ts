@@ -152,6 +152,13 @@ test("listModels maps ids and display names with vision and tools", async () => 
   ]);
 });
 
+test("listModels takes the context window from max_input_tokens when the API reports it", async () => {
+  fakeHttp(200, '{"data":[{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","max_input_tokens":1000000,"max_tokens":128000}]}');
+  expect(await anthropicAdapter.listModels(cfg, "k")).toEqual([
+    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", vision: true, tools: true, contextLength: 1000000 },
+  ]);
+});
+
 test("maps top_p, top_k and stop sequences; never seed or local-only params", () => {
   const body = buildAnthropicBody({
     model: "claude-sonnet-4-5",

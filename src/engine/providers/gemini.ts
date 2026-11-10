@@ -2,7 +2,7 @@
 
 import type { ChatRequest, ModelInfo, ProviderAdapter, ProviderConfig, StreamEvent } from "../types";
 import { createSseParser } from "../sse";
-import { fetchJson, fileAsText, joinUrl, openStream } from "./common";
+import { createStreamCheck, fetchJson, fileAsText, joinUrl, openStream } from "./common";
 
 type GPart = Record<string, unknown>;
 interface GContent {
@@ -113,6 +113,7 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
         })),
       },
     ];
+    if (req.toolChoice === "none") body.toolConfig = { functionCallingConfig: { mode: "NONE" } };
   }
   const gen: Record<string, unknown> = {};
   if (req.temperature !== undefined) gen.temperature = req.temperature;
@@ -122,6 +123,7 @@ export function buildGeminiBody(req: ChatRequest): Record<string, unknown> {
   if (req.presencePenalty !== undefined) gen.presencePenalty = req.presencePenalty;
   if (req.frequencyPenalty !== undefined) gen.frequencyPenalty = req.frequencyPenalty;
   if (req.seed !== undefined) gen.seed = req.seed;
+  if (req.reasoningBudget !== undefined) gen.thinkingConfig = { thinkingBudget: req.reasoningBudget };
   if (req.stop?.length) gen.stopSequences = req.stop;
   if (req.responseFormat) {
     gen.responseMimeType = "application/json";
@@ -206,15 +208,25 @@ export async function* parseGeminiStream(body: AsyncIterable<Uint8Array>): Async
     }
   };
 
+  const check = createStreamCheck();
   for await (const bytes of body) {
+    check.bytes(bytes);
     for (const msg of sse.push(bytes)) {
+      check.message();
       yield* handle(msg.data);
       if (stop) return;
     }
   }
   for (const msg of sse.flush()) {
+    check.message();
     yield* handle(msg.data);
     if (stop) return;
+  }
+  // Gemini ends every complete reply with a finishReason.
+  const unfinished = check.end(finish !== undefined);
+  if (unfinished) {
+    yield unfinished;
+    return;
   }
   if (usage) yield usage;
   yield { type: "done", finishReason: sawToolCall ? "tool_calls" : (finish ?? "stop") };

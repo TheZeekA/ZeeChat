@@ -14,7 +14,7 @@
 
 <p align="center">
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
-  <img alt="Version 2.0.3" src="https://img.shields.io/badge/version-2.0.3-FF1744">
+  <img alt="Version 2.0.17" src="https://img.shields.io/badge/version-2.0.17-FF1744">
   <img alt="Local first" src="https://img.shields.io/badge/local--first-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20LM%20Studio-2EA043">
   <img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB">
 </p>
@@ -344,6 +344,24 @@ Keys go straight into **Windows Credential Manager**. If a server doesn't list i
 
 ---
 
+## Use ZeeChat in the terminal
+
+ZeeChat also comes as a coding agent for the terminal. Open PowerShell or Windows Terminal in any project folder and run:
+
+```powershell
+zeechat                           # the model you used last
+zeechat --model "My Ollama/qwen3:8b"   # or pick one: <provider>/<model>
+```
+
+The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window after installing so it picks that up. The terminal uses the providers, keys and models you set up in the desktop app, so add a provider there first. It works in that folder: it can read and search files, edit them and run PowerShell commands, and shows each step as it goes.
+
+- **Permissions:** every edit shows a diff and every command is shown before it runs. Allow it once, allow all edits for the session, or deny it (optionally telling the model why). For commands you trust, *Always allow* remembers them for that folder. A long command or diff scrolls with PgUp/PgDn, and allowing it is only offered once you have read to the end.
+- **MCP tools:** the terminal asks before each MCP tool call. In this version an MCP tool can be allowed once or for the rest of the session only; there is no *Always allow* for MCP tools yet. Session approvals (edits and MCP tools) end with `/new`.
+- **Commands:** `/model` switches model, `/new` starts a fresh session in the same folder, `/help` lists the keys, `/exit` quits.
+- **Keys:** Enter sends, Ctrl+J adds a line, Esc stops the reply, PgUp/PgDn scroll, Tab shows diffs and command output, Ctrl+C twice quits.
+
+---
+
 ## Privacy
 
 - **No telemetry, no analytics, no account.** ZeeChat doesn't phone home.
@@ -376,7 +394,8 @@ npm install
 npm run tauri dev        # run the app with hot reload
 npm test                 # TypeScript tests (Vitest)
 cargo test --manifest-path src-tauri/Cargo.toml   # Rust tests
-npm run tauri build      # NSIS installer in src-tauri/target/release/bundle/nsis/
+npm run tauri build      # unsigned NSIS installer in src-tauri/target/release/bundle/nsis/
+npm run release:windows  # signed NSIS + MSI release, verified (see docs/windows-code-signing.md)
 ```
 
 **Architecture:** a Rust core (Tauri 2) owns networking (a single streaming HTTP command with cancellation), SQLite persistence with FTS search, Credential Manager secrets, file text extraction, GPU detection, web search and MCP server processes. The React/TypeScript front end owns the provider adapters (OpenAI-compatible, Ollama, Anthropic, Gemini), the tool-calling loop, context management, retrieval and the UI. See `docs/superpowers/specs/` and `docs/superpowers/plans/` for the design.

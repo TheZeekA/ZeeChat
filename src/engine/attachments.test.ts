@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { files } from "./ipc";
 import { open } from "@tauri-apps/plugin-dialog";
-import { partFromExtracted, partsFromFiles, partsFromPaths, pickFiles, ACCEPTED_EXTENSIONS } from "./attachments";
+import { partFromExtracted, partsFromFiles, partsFromPaths, pickFiles, ACCEPTED_EXTENSIONS, MAX_ATTACHMENT_BYTES } from "./attachments";
 
 beforeEach(() => {
   vi.mocked(files.extractFile).mockReset();
@@ -51,6 +51,20 @@ test("pickFiles opens a multi-select dialog with document and image filters", as
   expect(ACCEPTED_EXTENSIONS).toContain("pdf");
   vi.mocked(open).mockResolvedValue(null);
   expect(await pickFiles()).toEqual({ parts: [], errors: [] });
+});
+
+test("an oversized pasted file is rejected without being read", async () => {
+  const file = {
+    name: "huge.bin",
+    type: "application/octet-stream",
+    size: MAX_ATTACHMENT_BYTES + 1,
+    arrayBuffer: vi.fn(),
+  } as unknown as File;
+  const r = await partsFromFiles([file]);
+  expect(files.extractBytes).not.toHaveBeenCalled();
+  expect(file.arrayBuffer).not.toHaveBeenCalled();
+  expect(r.parts).toHaveLength(0);
+  expect(r.errors[0]).toMatch(/too large/i);
 });
 
 test("partsFromFiles reads browser File objects as base64 and sends them for extraction", async () => {

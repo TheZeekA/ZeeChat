@@ -46,6 +46,8 @@ export const db = {
   updateConversation: (conversation: Conversation) => call<void>("update_conversation", { conversation }),
   deleteConversation: (id: string) => call<void>("delete_conversation", { id }),
   deleteAllConversations: () => call<void>("delete_all_conversations"),
+  /** Imports a JSON chat export; returns how many chats were added. */
+  importConversations: (path: string) => call<number>("import_conversations", { path }),
   /** Every message of the conversation (all branches), oldest first. */
   listMessages: (conversationId: string) => call<Message[]>("list_messages", { conversationId }),
   appendMessage: (message: Message) => call<void>("append_message", { message }),

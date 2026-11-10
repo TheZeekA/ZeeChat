@@ -36,6 +36,11 @@ export interface GenParams {
   /** Ollama `keep_alive` ("5m", "1h", "-1" = forever, "0" = unload right away). */
   keepAlive?: string;
   think?: ThinkSetting;
+  /**
+   * Most thinking tokens per request. Gemini: `thinkingConfig.thinkingBudget` (0 = no thinking). Local
+   * servers: the runner ends the thinking once it passes this ("Answer now"); see reasoningBudgetSupported.
+   */
+  reasoningBudget?: number;
   // llama.cpp only
   dryMultiplier?: number;
   dryBase?: number;
@@ -58,6 +63,11 @@ export interface ModelInfo {
   thinkLevels?: string[];
   /** Size of the weights on disk, when the server reports it. */
   sizeBytes?: number;
+  /**
+   * Seen in a reply: with thinking switched off the model still thought (true) or didn't (false). Learned by
+   * ZeeChat, not reported by the server; undefined = not seen yet.
+   */
+  ignoresThinkOff?: boolean;
   /** User's per-model generation overrides (Model settings dialog). */
   params?: GenParams;
 }
@@ -137,7 +147,8 @@ export interface Conversation {
 
 export type Role = "system" | "user" | "assistant" | "tool";
 
-export type ToolCallStatus = "pending" | "running" | "done" | "error";
+/** `skipped`: not run because it repeated a lookup already made in the turn (the model got a notice instead). */
+export type ToolCallStatus = "pending" | "running" | "done" | "error" | "skipped";
 
 /** One generated token and its log-probability, with the top alternatives the server reported. */
 export interface TokenProb {
@@ -247,7 +258,13 @@ export interface McpServerConfig {
   name: string;
   command: string;
   args: string[];
+  /**
+   * Environment for the process. Persisted settings keep this empty: the values (often tokens)
+   * live in Credential Manager under `mcp-env:<id>` and are filled in when the server starts.
+   */
   env: Record<string, string>;
+  /** Names of the variables stored in Credential Manager (for display; values are not here). */
+  envKeys?: string[];
   cwd?: string;
   enabled: boolean;
 }
@@ -374,6 +391,12 @@ export interface ChatRequest extends Omit<GenParams, "think"> {
   messages: Message[];
   system?: string;
   tools?: ToolDefinition[];
+  /**
+   * "none": the model must answer without calling tools (the turn's final request after its tool budget).
+   * `tools` stay in the request so the prompt (and its cache) is unchanged; adapters without a no-tools
+   * switch leave the definitions out instead.
+   */
+  toolChoice?: "none";
   reasoning?: ThinkSetting;
   /**
    * Text the reply must start with (assistant prefill / "continue"). Adapters that support it send it

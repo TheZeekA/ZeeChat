@@ -188,3 +188,113 @@ FunctionEnd
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.ZeeGuiInit
 ; Picked up by the next MUI_PAGE_* Tauri declares, which is MUI_PAGE_WELCOME.
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ZeeWelcomeShow
+
+; Credential Manager cleanup
+; --------------------------
+; API keys, extra-header values and MCP environment variables live in Windows
+; Credential Manager as generic credentials named "<key>.ZeeChat" (keyring
+; crate: "<user>.<service>"). When the user ticks Tauri's "Delete the
+; application data" box, remove them together with the data folder, so no
+; tokens are left behind after an uninstall. Updates never reach this branch.
+;
+;   Push "<CredEnumerateW filter, e.g. *.ZeeChat>"
+;   Call un.ZeeDeleteCredentials
+Function un.ZeeDeleteCredentials
+  Exch $R0            ; filter
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+
+  ; CredEnumerateW(filter, 0, &count, &PCREDENTIALW*) -> BOOL
+  System::Call 'advapi32::CredEnumerateW(w R0, i 0, *i .r0, *p .r1) i .r2'
+  ${If} $2 <> 0
+    StrCpy $3 0
+    ${While} $3 < $0
+      IntOp $4 $3 * ${NSIS_PTR_SIZE}
+      IntPtrOp $4 $1 + $4
+      System::Call '*$4(p .r5)'              ; PCREDENTIALW
+      System::Call '*$5(i, i .r6, w .r7)'    ; Flags, Type, TargetName
+      System::Call 'advapi32::CredDeleteW(w r7, i r6, i 0)'
+      IntOp $3 $3 + 1
+    ${EndWhile}
+    System::Call 'advapi32::CredFree(p r1)'
+  ${EndIf}
+
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+  Pop $R0
+FunctionEnd
+
+; Terminal command on the PATH
+; ---------------------------
+; <install dir>\cli holds the terminal program (zeechat.exe) and its backend
+; (zeechat-host.exe); that folder, and only it, goes on the machine PATH, so
+; `zeechat` in a terminal never resolves to the windowed app. The edit is done
+; by zeechat-host.exe, not with NSIS string operations: NSIS strings are cut at
+; NSIS_MAX_STRLEN, which is a known way to wipe a long PATH. It is idempotent,
+; keeps REG_EXPAND_SZ and broadcasts WM_SETTINGCHANGE. nsExec runs the console
+; program without flashing a console window; its exit code is only logged, as
+; a PATH problem must not fail or roll back the desktop install.
+; ZEE_PATH_EXTRA_ARGS is for the hook test harness only (it passes the
+; debug-only --path-key); the shipped installer leaves it empty.
+!ifndef ZEE_PATH_EXTRA_ARGS
+  !define ZEE_PATH_EXTRA_ARGS ""
+!endif
+
+; Tauri only checks that the desktop exe is not running. The terminal program
+; and its backend lock their files too, so check them (same prompt: close it
+; or cancel) before files are copied over them on install / update.
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\cli\zeechat.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\cli\zeechat-host.exe" "${PRODUCTNAME}"
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  Push $0
+  nsExec::ExecToLog '"$INSTDIR\cli\zeechat-host.exe" --add-to-path "$INSTDIR\cli"${ZEE_PATH_EXTRA_ARGS}'
+  Pop $0
+  ${If} $0 != "0"
+    DetailPrint "Could not add $INSTDIR\cli to the PATH (zeechat-host: $0)."
+  ${EndIf}
+  Pop $0
+!macroend
+
+; Runs before the files are deleted (the exe must still exist). An update
+; (/UPDATE) reinstalls into the same folder, so the entry stays.
+; Tauri's "app is running" check (whose Cancel aborts the uninstall) comes
+; after this hook, so it is done here first: a cancel then aborts before the
+; PATH is touched, and Tauri's own check that follows is a no-op. The terminal
+; executables are checked too, as they are deleted with the rest.
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\cli\zeechat.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\cli\zeechat-host.exe" "${PRODUCTNAME}"
+  ${If} $UpdateMode <> 1
+    Push $0
+    nsExec::ExecToLog '"$INSTDIR\cli\zeechat-host.exe" --remove-from-path "$INSTDIR\cli"${ZEE_PATH_EXTRA_ARGS}'
+    Pop $0
+    ${If} $0 != "0"
+      DetailPrint "Could not remove $INSTDIR\cli from the PATH (zeechat-host: $0)."
+    ${EndIf}
+    Pop $0
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    Push "*.ZeeChat"
+    Call un.ZeeDeleteCredentials
+  ${EndIf}
+!macroend
