@@ -38,6 +38,19 @@ export function hostExePath(): string {
   return process.env.ZEECHAT_HOST || path.join(path.dirname(process.execPath), "zeechat-host.exe");
 }
 
+/**
+ * Calls a channel or event callback from the stdout handler. A throw there would escape as an
+ * uncaught exception and end the program, and stop the rest of the chunk being read; it is
+ * dropped instead (never logged: the payload can hold secrets).
+ */
+function safely(fn: (v: unknown) => void, v: unknown): void {
+  try {
+    fn(v);
+  } catch {
+    // The callback's own failure; the protocol stream is fine.
+  }
+}
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export class HostClient {
@@ -171,7 +184,8 @@ export class HostClient {
     }
     if (!isObject(msg)) return;
     if (typeof msg.channel === "number") {
-      this.channels.get(msg.channel)?.(msg.event);
+      const fn = this.channels.get(msg.channel);
+      if (fn) safely(fn, msg.event);
       return;
     }
     if (typeof msg.id === "number") {
@@ -200,7 +214,7 @@ export class HostClient {
   }
 
   private emit(event: string, payload: unknown) {
-    for (const fn of [...(this.listeners.get(event) ?? [])]) fn(payload);
+    for (const fn of [...(this.listeners.get(event) ?? [])]) safely(fn, payload);
   }
 
   private emitFatal(message: string) {

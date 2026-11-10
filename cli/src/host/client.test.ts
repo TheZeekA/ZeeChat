@@ -51,6 +51,37 @@ describe("HostClient", () => {
     expect(seen).toHaveLength(3);
   });
 
+  it("a throwing channel or event callback does not escape, and later lines still arrive", async () => {
+    const fake = createFakeHost();
+    const client = new HostClient(fake.proc);
+    const uncaught = vi.fn();
+    process.on("uncaughtException", uncaught);
+    try {
+      const bad = client.openChannel(() => {
+        throw new Error("boom");
+      });
+      const seen: unknown[] = [];
+      const good = client.openChannel((e) => seen.push(e));
+      const events: unknown[] = [];
+      client.on("mcp-exited", () => {
+        throw new Error("boom too");
+      });
+      client.on("mcp-exited", (p) => events.push(p));
+      fake.channel(bad, { n: 1 });
+      fake.channel(good, { n: 2 });
+      fake.event("mcp-exited", { id: "a" });
+      const p = client.invoke("x");
+      await vi.waitFor(() => expect(fake.requests).toHaveLength(1));
+      fake.reply(fake.requests[0].id, "ok");
+      await expect(p).resolves.toBe("ok");
+      expect(seen).toEqual([{ n: 2 }]);
+      expect(events).toEqual([{ id: "a" }]);
+      expect(uncaught).not.toHaveBeenCalled();
+    } finally {
+      process.off("uncaughtException", uncaught);
+    }
+  });
+
   it("on receives app events and the returned function unsubscribes", async () => {
     const fake = createFakeHost();
     const client = new HostClient(fake.proc);
