@@ -132,13 +132,94 @@ describe("shell tool", () => {
   it("timeout kills", async () => {
     const { t } = tool();
     const started = Date.now();
-    const out = await t.run({ command: "$PID | Out-File -Encoding ascii shellpid.txt; Start-Sleep 30", timeout_ms: 1500 }, ctx());
+    const out = await t.run({ command: "$PID | Out-File -Encoding ascii shellpid.txt; Start-Sleep 30", timeout_ms: 4000 }, ctx());
     const pid = await readPid("shellpid.txt")();
     if (pid) spawnedPids.push(pid);
-    expect(out.split(/\r?\n/)[0]).toBe("Timed out after 1.5 s");
-    expect(Date.now() - started).toBeLessThan(10000);
+    expect(out.split(/\r?\n/)[0]).toBe("Timed out after 4 s");
+    expect(Date.now() - started).toBeLessThan(12000);
     expect(pid && alive(pid)).toBe(false);
   }, 20000);
+
+  it("cmdlet errors are plain readable text without wrapper internals", async () => {
+    const { t } = tool();
+    for (const [command, text] of [
+      ["Get-Item no-such-file.txt", "Cannot find path"],
+      ["Write-Error 'bad thing'", "bad thing"],
+      ["Write-Output (", "Missing closing"],
+    ]) {
+      const out = await t.run({ command }, ctx());
+      expect(out.split(/\r?\n/)[0]).toBe("Exit code: 1");
+      expect(out).toContain(text);
+      for (const internal of ["CLIXML", "__zcOk", "FromBase64String", "_x000D_", "LASTEXITCODE"]) {
+        expect(out).not.toContain(internal);
+      }
+    }
+  }, 30000);
+
+  it("formatted table output is not lost", async () => {
+    const { t } = tool();
+    const out = await t.run({ command: "Get-Location" }, ctx());
+    expect(out.split(/\r?\n/)[0]).toBe("Exit code: 0");
+    expect(out).toContain("Path");
+    expect(out.toLowerCase()).toContain(root.toLowerCase());
+  }, 20000);
+
+  it("a trailing backtick cannot swallow the exit code check", async () => {
+    const { t } = tool();
+    const out = await t.run({ command: "Write-Output tick `" }, ctx());
+    expect(out.split(/\r?\n/)).toEqual(["Exit code: 0", "tick"]);
+  }, 20000);
+
+  it("long commands run; too-long commands are an error, not a crash", async () => {
+    const { t, asked } = tool();
+    const ok = await t.run({ command: `Write-Output END # ${"x".repeat(15000)}` }, ctx());
+    expect(ok.split(/\r?\n/)).toEqual(["Exit code: 0", "END"]);
+    const long = await t.run({ command: `Write-Output END # ${"x".repeat(40000)}` }, ctx());
+    expect(long).toMatch(/^Error: command too long/);
+    expect(asked).toHaveLength(1);
+  }, 20000);
+
+  it("processes left holding the output are killed when the shell exits", async () => {
+    const { t } = tool();
+    const command =
+      "$p = Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 60' -PassThru -NoNewWindow; " +
+      "$p.Id | Out-File -Encoding ascii orphan.txt; Write-Output started";
+    const started = Date.now();
+    const out = await t.run({ command }, ctx());
+    const orphan = await readPid("orphan.txt")();
+    expect(orphan).toBeDefined();
+    spawnedPids.push(orphan!);
+    expect(out.split(/\r?\n/)).toEqual(["Exit code: 0", "started"]);
+    expect(Date.now() - started).toBeLessThan(10000);
+    await waitFor(async () => (!alive(orphan!) ? true : undefined), 2000);
+  }, 20000);
+
+  it("a failed tree kill still ends the turn", async () => {
+    const { g } = gate();
+    const t = createShellTool({ root, shell: { exe: PS }, permissions: g, killTree: async () => {} });
+    const ac = new AbortController();
+    const command =
+      "$p = Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 60' -PassThru -NoNewWindow; " +
+      "$p.Id | Out-File -Encoding ascii childpid.txt; Wait-Process -Id $p.Id";
+    const running = t.run({ command }, ctx(ac.signal));
+    spawnedPids.push(await waitFor(readPid("childpid.txt"), 15000));
+    ac.abort();
+    const t0 = Date.now();
+    const out = await running;
+    expect(out.split(/\r?\n/)[0]).toBe("Stopped by the user");
+    expect(Date.now() - t0).toBeLessThan(4000);
+  }, 30000);
+
+  it("a missing project folder is named in the error", async () => {
+    const { g, asked } = gate();
+    const gone = path.join(root, "gone");
+    const t = createShellTool({ root: gone, shell: { exe: PS }, permissions: g });
+    const out = await t.run({ command: "Write-Output hi" }, ctx());
+    expect(out).toMatch(/^Error: /);
+    expect(out).toContain(gone);
+    expect(out).not.toContain(PS);
+    expect(asked).toHaveLength(0);
+  });
 
   it("abort kills the process tree", async () => {
     const { t } = tool();
