@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -82,6 +82,23 @@ struct UrlArg {
 #[derive(Deserialize)]
 struct LineArg {
     line: String,
+}
+
+#[derive(Deserialize)]
+struct FsGlobArgs {
+    dir: String,
+    pattern: String,
+    limit: usize,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FsGrepArgs {
+    dir: String,
+    pattern: String,
+    include: Option<String>,
+    #[serde(default)]
+    case_insensitive: bool,
+    limit: usize,
 }
 
 pub(crate) async fn dispatch(ctx: &Arc<Ctx>, cmd: &str, a: Value) -> AppResult<Value> {
@@ -157,6 +174,19 @@ pub(crate) async fn dispatch(ctx: &Arc<Ctx>, cmd: &str, a: Value) -> AppResult<V
             // Like the desktop's `log_line`: logging never fails the caller.
             let _ = blocking(move || Ok(crate::logs::append(&dir, "cli.log", &line)?)).await;
             Ok(Value::Null)
+        }
+        "fs_glob" => {
+            let FsGlobArgs { dir, pattern, limit } = args(cmd, a)?;
+            to_value(blocking(move || super::search_fs::glob(Path::new(&dir), &pattern, limit)).await?)
+        }
+        "fs_grep" => {
+            let FsGrepArgs { dir, pattern, include, case_insensitive, limit } = args(cmd, a)?;
+            to_value(
+                blocking(move || {
+                    super::search_fs::grep(Path::new(&dir), &pattern, include.as_deref(), case_insensitive, limit)
+                })
+                .await?,
+            )
         }
         "app_data_dir" => Ok(Value::String(ctx.data_dir.to_string_lossy().to_string())),
         _ => Err(AppError::parse(format!("unknown command: {cmd}"))),
