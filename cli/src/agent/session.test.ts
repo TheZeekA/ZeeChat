@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -9,7 +9,9 @@ import { normalizeSettings } from "../../../src/engine/settingsDefaults";
 import type { ChatRequest, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "../../../src/engine/types";
 import { HostClient } from "../host/client";
 import { createFakeHost, type FakeHost } from "../host/fakeHost";
-import type { Decision, PermissionGate } from "../permissions/types";
+import { Gate } from "../permissions/gate";
+import { PermissionStore } from "../permissions/store";
+import type { Decision, PermissionGate, PromptAnswer } from "../permissions/types";
 import type { LoadedConfig } from "../config/load";
 import { startMcp, stopMcp } from "./mcp";
 import { AgentSession, sessionDir, type SessionUi } from "./session";
@@ -105,7 +107,9 @@ function fakeRunTurn() {
   return { run, seen };
 }
 
-function session(opts: { tools?: boolean; gate?: PermissionGate; runTurn?: (d: RunnerDeps) => Promise<Message>; config?: LoadedConfig } = {}) {
+function session(
+  opts: { tools?: boolean; gate?: PermissionGate; runTurn?: (d: RunnerDeps) => Promise<Message>; config?: LoadedConfig; disposeTimeoutMs?: number } = {},
+) {
   return new AgentSession({
     folder,
     config: opts.config ?? config(opts.tools),
@@ -115,6 +119,7 @@ function session(opts: { tools?: boolean; gate?: PermissionGate; runTurn?: (d: R
     model: { providerId: "p", modelId: "m" },
     dataDir,
     runTurn: opts.runTurn ?? fakeRunTurn().run,
+    disposeTimeoutMs: opts.disposeTimeoutMs,
   });
 }
 
@@ -249,6 +254,121 @@ describe("AgentSession", () => {
     expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
     const saved = JSON.parse(await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8"));
     expect(saved.messages).toEqual(JSON.parse(JSON.stringify(s.messages)));
+  });
+
+  describe("stop while a permission prompt is open", () => {
+    const cases: Array<{ kind: string; call: { name: string; args: Record<string, unknown> }; mcp?: boolean }> = [
+      { kind: "edit", call: { name: "write", args: { path: "new.txt", content: "x" } } },
+      { kind: "shell", call: { name: "shell", args: { command: "New-Item marker.txt" } } },
+      { kind: "mcp", call: { name: "mcp__srv__lookup", args: { q: 1 } }, mcp: true },
+    ];
+    for (const c of cases) {
+      it(`${c.kind}: the turn ends aborted, the tool does not run, the prompt closes`, async () => {
+        if (c.mcp) await startMcp(config());
+        const prompts: Array<{ kind: string; signal?: AbortSignal }> = [];
+        const store = new PermissionStore(path.join(dataDir, "cli", "permissions.json"));
+        await store.load();
+        const gate = new Gate(folder, store, (req, signal) => {
+          prompts.push({ kind: req.kind, signal });
+          return new Promise<PromptAnswer>(() => {}); // never answered
+        });
+        const adapter: ProviderAdapter = {
+          kind: "openai",
+          listModels: async () => [],
+          async *chat() {
+            yield { type: "tool_call", index: 0, id: "c1", name: c.call.name, argsDelta: JSON.stringify(c.call.args) };
+            yield { type: "done", finishReason: "tool_calls" };
+          },
+        };
+        const s = new AgentSession({
+          folder,
+          config: config(),
+          host: client,
+          gate,
+          shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+          model: { providerId: "p", modelId: "m" },
+          dataDir,
+          adapterFor: () => adapter,
+        });
+        const done = s.send("go", recordingUi().ui);
+        await vi.waitFor(() => expect(prompts).toHaveLength(1));
+        expect(prompts[0].kind).toBe(c.kind);
+        const t0 = Date.now();
+        s.stop();
+        await done;
+        expect(Date.now() - t0).toBeLessThan(1000);
+        expect(prompts[0].signal?.aborted).toBe(true);
+        const last = s.messages.filter((m) => m.role === "assistant").pop();
+        expect(last?.meta?.finishReason).toBe("aborted");
+        expect(await fs.readdir(folder)).toEqual([]);
+        expect(fake.requests.some((r) => r.cmd === "mcp_call_tool")).toBe(false);
+        await s.dispose();
+      });
+    }
+  });
+
+  it("a gate without cancelPending still lets a stopped turn end, and dispose is bounded", async () => {
+    const hanging: PermissionGate = {
+      askEdit: () => new Promise(() => {}),
+      askShell: () => new Promise(() => {}),
+      askOutside: () => new Promise(() => {}),
+      askMcp: () => new Promise(() => {}),
+    };
+    const adapter: ProviderAdapter = {
+      kind: "openai",
+      listModels: async () => [],
+      async *chat() {
+        yield { type: "tool_call", index: 0, id: "c1", name: "shell", argsDelta: JSON.stringify({ command: "dir" }) };
+        yield { type: "done", finishReason: "tool_calls" };
+      },
+    };
+    const s = new AgentSession({
+      folder,
+      config: config(),
+      host: client,
+      gate: hanging,
+      shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+      model: { providerId: "p", modelId: "m" },
+      dataDir,
+      adapterFor: () => adapter,
+    });
+    const done = s.send("go", recordingUi().ui);
+    await new Promise((r) => setTimeout(r, 30));
+    s.stop();
+    await done;
+    expect(s.messages.filter((m) => m.role === "assistant").pop()?.meta?.finishReason).toBe("aborted");
+
+    // A turn that ignores the signal entirely: dispose still returns.
+    const stuck = session({ runTurn: () => new Promise<Message>(() => {}), disposeTimeoutMs: 50 });
+    void stuck.send("x", recordingUi().ui);
+    await new Promise((r) => setTimeout(r, 10));
+    const t0 = Date.now();
+    await stuck.dispose();
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+
+  it("stop cancels queued sends", async () => {
+    const { run, seen } = fakeRunTurn();
+    let release: (() => void) | undefined;
+    const s = session({
+      runTurn: async (d) => {
+        if (!seen.length) await new Promise<void>((r) => (release = r));
+        return run(d);
+      },
+    });
+    const first = s.send("one", recordingUi().ui);
+    const second = s.send("two", recordingUi().ui);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    s.stop();
+    release!();
+    await first;
+    await second;
+    expect(seen).toHaveLength(1);
+    expect(s.messages.filter((m) => m.role === "user")).toHaveLength(1);
+    // later sends run normally
+    await s.send("three", recordingUi().ui);
+    expect(seen).toHaveLength(2);
+    await s.dispose();
   });
 
   it("stop aborts the running turn", async () => {

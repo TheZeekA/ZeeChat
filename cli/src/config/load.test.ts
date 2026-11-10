@@ -63,6 +63,32 @@ describe("loadConfig", () => {
     expect(cfg.settings.generation.defaultNumCtx).toBe(8192);
   });
 
+  it("unreadable or malformed secrets become warnings that never contain their content", async () => {
+    const fake = createFakeHost((req, h) => {
+      if (req.cmd === "list_providers") return h.reply(req.id, providers);
+      if (req.cmd === "get_settings") return h.reply(req.id, {});
+      if (req.cmd === "get_secret" && req.args.key === "provider-headers:a") return h.reply(req.id, "{not json sk-header-leak");
+      if (req.cmd === "get_secret" && req.args.key === "provider:o") return h.fail(req.id, "io", "vault says sk-vault-leak");
+      if (req.cmd === "get_secret") return h.reply(req.id, secrets[String(req.args.key)] ?? null);
+      h.fail(req.id, "unknown", req.cmd);
+    });
+    client = new HostClient(fake.proc);
+    setHost(client);
+    const cfg = await loadConfig();
+    expect(cfg.providers.map((p) => p.cfg.id)).toEqual(["a", "o"]);
+    expect(cfg.providers[0].cfg.headers).toEqual({ "x-extra": "" });
+    expect(cfg.warnings).toEqual([
+      "The extra header values saved for Anthropic are unreadable; they are left out.",
+      "Couldn't read the API key for Ollama from Credential Manager.",
+    ]);
+    expect(JSON.stringify(cfg)).not.toMatch(/leak/);
+  });
+
+  it("no warnings when everything reads", async () => {
+    start();
+    expect((await loadConfig()).warnings).toEqual([]);
+  });
+
   it("skips disabled providers", async () => {
     const fake = start();
     const cfg = await loadConfig();

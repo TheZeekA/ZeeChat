@@ -172,6 +172,33 @@ describe("Gate", () => {
     expect(await gate.askShell("npm test")).toEqual({ kind: "allow" });
   });
 
+  it("cancelPending denies the open prompt and the queued asks, then prompts normally again", async () => {
+    const asked: PromptRequest[] = [];
+    const signals: Array<AbortSignal | undefined> = [];
+    const store = new PermissionStore(file);
+    await store.load();
+    const gate = new Gate(folder, store, (req, signal) => {
+      asked.push(req);
+      signals.push(signal);
+      // The first prompt is never answered; later ones are.
+      return asked.length > 1 ? Promise.resolve({ option: "once" }) : new Promise<PromptAnswer>(() => {});
+    });
+    const first = gate.askEdit(path.join(folder, "a.ts"), "d");
+    const second = gate.askMcp("mcp__s__t", {});
+    await new Promise((r) => setTimeout(r, 20));
+    expect(asked).toHaveLength(1);
+
+    gate.cancelPending();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(await first).toEqual({ kind: "deny" });
+    expect(await second).toEqual({ kind: "deny" });
+    expect(asked).toHaveLength(1); // the queued ask was never shown
+
+    expect(await gate.askShell("npm test")).toEqual({ kind: "allow" });
+    expect(asked.map((r) => r.kind)).toEqual(["edit", "shell"]);
+    expect(signals[1]?.aborted).toBe(false);
+  });
+
   it("deny reason reaches the model text", async () => {
     const { gate } = await makeGate({ option: "deny", reason: "  use pnpm instead  " }, { option: "deny", reason: "  " });
     const d = await gate.askShell("npm install");
