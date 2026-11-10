@@ -602,6 +602,17 @@ function Invoke-ZeeReleaseVerification {
                         $failures.Add("Could not verify ${label}: $($_.Exception.Message)")
                     }
                 }
+                # Tauri also installs every extra Cargo bin in the install root
+                # (zeechat-host.exe next to zeechat.exe). It is not on the PATH,
+                # but it ships, so it must be signed too.
+                $label = "zeechat-host.exe (install root) inside $($i.File.Name)"
+                try {
+                    $embedded = Get-ZeeEmbeddedExecutable -Installer $i.File.FullName -Kind $i.Kind -SevenZip $sevenZip -WorkDir $work -FileName 'zeechat-host.exe'
+                    $einfo = Get-ZeeSignatureInfo -Path $embedded -SignTool $SignTool -Config $Config
+                    $results.Add([pscustomobject]@{ Artifact = $label; Info = $einfo; Note = 'embedded; extra Cargo bin bundled by Tauri' })
+                } catch {
+                    $failures.Add("Could not verify ${label}: $($_.Exception.Message)")
+                }
             }
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
