@@ -33,6 +33,15 @@ export class Gate implements PermissionGate {
     this.cancel = new AbortController();
   }
 
+  /**
+   * Forgets "Allow all edits this session" and the MCP tools allowed this session: a fresh session
+   * (/new) starts with none. Saved shell rules are kept.
+   */
+  resetSession(): void {
+    this.sessionEdits = false;
+    this.sessionMcp.clear();
+  }
+
   askEdit(file: string, diff: string): Promise<Decision> {
     return this.serial(async () => {
       const inside = this.isInside(file);
