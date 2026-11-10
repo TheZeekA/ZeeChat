@@ -11,6 +11,28 @@ export interface PermissionGate {
   askMcp(tool: string, args: unknown): Promise<Decision>;
 }
 
+/** What the terminal UI is asked to show; Task 10's `Gate` builds these. */
+export type PromptChoice = "once" | "session" | "always" | "deny";
+
+export interface PromptOption {
+  value: PromptChoice;
+  label: string;
+}
+
+export interface PromptRequest {
+  kind: "edit" | "shell" | "outside" | "mcp";
+  title: string;
+  /** The diff, the full command, the path, or the MCP arguments. */
+  detail: string;
+  options: PromptOption[];
+}
+
+export interface PromptAnswer {
+  option: PromptChoice;
+  /** Optional free text when denying ("deny and tell it why"). */
+  reason?: string;
+}
+
 /** The tool result sent to the model when the user declines. */
 export function denialText(d: { reason?: string }): string {
   const reason = d.reason?.trim();
