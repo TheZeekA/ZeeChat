@@ -252,6 +252,14 @@ FunctionEnd
   !define ZEE_PATH_EXTRA_ARGS ""
 !endif
 
+; Tauri only checks that the desktop exe is not running. The terminal program
+; and its backend lock their files too, so check them (same prompt: close it
+; or cancel) before files are copied over them on install / update.
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\cli\zeechat.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\cli\zeechat-host.exe" "${PRODUCTNAME}"
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   Push $0
   nsExec::ExecToLog '"$INSTDIR\cli\zeechat-host.exe" --add-to-path "$INSTDIR\cli"${ZEE_PATH_EXTRA_ARGS}'
@@ -264,7 +272,14 @@ FunctionEnd
 
 ; Runs before the files are deleted (the exe must still exist). An update
 ; (/UPDATE) reinstalls into the same folder, so the entry stays.
+; Tauri's "app is running" check (whose Cancel aborts the uninstall) comes
+; after this hook, so it is done here first: a cancel then aborts before the
+; PATH is touched, and Tauri's own check that follows is a no-op. The terminal
+; executables are checked too, as they are deleted with the rest.
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\cli\zeechat.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\cli\zeechat-host.exe" "${PRODUCTNAME}"
   ${If} $UpdateMode <> 1
     Push $0
     nsExec::ExecToLog '"$INSTDIR\cli\zeechat-host.exe" --remove-from-path "$INSTDIR\cli"${ZEE_PATH_EXTRA_ARGS}'
