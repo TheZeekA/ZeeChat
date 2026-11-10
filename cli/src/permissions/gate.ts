@@ -14,12 +14,24 @@ export class Gate implements PermissionGate {
   private sessionEdits = false;
   /** MCP tools allowed for this session. */
   private sessionMcp = new Set<string>();
+  /** Aborted by cancelPending(): every ask made before then is denied, shown or still queued. */
+  private cancel = new AbortController();
 
+  /**
+   * `prompt` gets an AbortSignal that fires when the prompt is cancelled (the turn was stopped): the
+   * UI should close it then; its answer is ignored.
+   */
   constructor(
     private readonly folder: string,
     private readonly store: PermissionStore,
-    private readonly prompt: (req: PromptRequest) => Promise<PromptAnswer>,
+    private readonly prompt: (req: PromptRequest, signal?: AbortSignal) => Promise<PromptAnswer>,
   ) {}
+
+  /** Denies the open prompt (its signal fires) and every queued ask; later asks prompt as usual. */
+  cancelPending(): void {
+    this.cancel.abort();
+    this.cancel = new AbortController();
+  }
 
   askEdit(file: string, diff: string): Promise<Decision> {
     return this.serial(async () => {
@@ -83,15 +95,35 @@ export class Gate implements PermissionGate {
     });
   }
 
-  /** Asks, turning an answer that wasn't offered into a plain denial. */
+  /** The signal of the ask being run by `serial` (set while it runs). */
+  private current: AbortSignal | undefined;
+
+  /** Asks, turning an answer that wasn't offered (or a cancelled prompt) into a plain denial. */
   private async ask(req: PromptRequest): Promise<PromptAnswer> {
-    const a = await this.prompt(req);
+    const signal = this.current ?? this.cancel.signal;
+    if (signal.aborted) return { option: "deny" };
+    const a = await new Promise<PromptAnswer>((resolve, reject) => {
+      const onAbort = () => resolve({ option: "deny" });
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.prompt(req, signal).then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    });
+    if (signal.aborted) return { option: "deny" };
     if (!req.options.some((o) => o.value === a.option)) return { option: "deny" };
     return a;
   }
 
-  private serial<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn);
+  /** Runs asks one at a time; an ask cancelled while it waited is denied without prompting. */
+  private serial(fn: () => Promise<Decision>): Promise<Decision> {
+    const signal = this.cancel.signal;
+    const run = this.queue.then(async () => {
+      if (signal.aborted) return { kind: "deny" } as Decision;
+      this.current = signal;
+      try {
+        return await fn();
+      } finally {
+        this.current = undefined;
+      }
+    });
     this.queue = run.catch(() => {});
     return run;
   }
