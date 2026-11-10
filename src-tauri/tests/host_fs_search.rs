@@ -168,3 +168,20 @@ fn grep_truncates_multibyte_on_char_boundary() {
     let r = grep(d.path(), "é", None, false, 10).unwrap();
     assert_eq!(r.matches[0].text, "é".repeat(500));
 }
+
+/// The terminal's grep tool searches one file by passing its name as `include`, with glob
+/// characters put in classes (`[[]`, `[]]`, `[{]`, `[}]`, `[*]`, `[?]`): those must match literally.
+#[test]
+fn grep_include_with_class_escaped_name_matches_literally() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "[id].tsx", b"needle\n");
+    write(d.path(), "[...slug].tsx", b"needle\n");
+    write(d.path(), "{a,b}.ts", b"needle\n");
+    write(d.path(), "i.tsx", b"needle\n");
+    write(d.path(), "a.ts", b"needle\n");
+    for (inc, want) in [("[[]id[]].tsx", "[id].tsx"), ("[[]...slug[]].tsx", "[...slug].tsx"), ("[{]a,b[}].ts", "{a,b}.ts")] {
+        let r = grep(d.path(), "needle", Some(inc), false, 100).unwrap();
+        let files: Vec<_> = r.matches.iter().map(|m| m.file.as_str()).collect();
+        assert_eq!(files, vec![want], "include {inc}");
+    }
+}
