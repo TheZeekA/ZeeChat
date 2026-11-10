@@ -6,6 +6,7 @@
 
 mod dispatch;
 pub mod protocol;
+pub mod search_fs;
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
