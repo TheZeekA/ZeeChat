@@ -344,6 +344,23 @@ Keys go straight into **Windows Credential Manager**. If a server doesn't list i
 
 ---
 
+## Use ZeeChat in the terminal
+
+ZeeChat also comes as a coding agent for the terminal. Open PowerShell or Windows Terminal in any project folder and run:
+
+```powershell
+zeechat                           # the model you used last
+zeechat --model "My Ollama/qwen3:8b"   # or pick one: <provider>/<model>
+```
+
+The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window after installing so it picks that up. The terminal uses the providers, keys and models you set up in the desktop app, so add a provider there first. It works in that folder: it can read and search files, edit them and run PowerShell commands, and shows each step as it goes.
+
+- **Permissions:** every edit shows a diff and every command is shown before it runs. Allow it once, allow all edits for the session, or deny it (optionally telling the model why). For commands you trust, *Always allow* remembers them for that folder.
+- **Commands:** `/model` switches model, `/new` starts a fresh session in the same folder, `/help` lists the keys, `/exit` quits.
+- **Keys:** Enter sends, Ctrl+J adds a line, Esc stops the reply, PgUp/PgDn scroll, Tab shows diffs and command output, Ctrl+C twice quits.
+
+---
+
 ## Privacy
 
 - **No telemetry, no analytics, no account.** ZeeChat doesn't phone home.
