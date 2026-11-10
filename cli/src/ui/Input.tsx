@@ -1,0 +1,191 @@
+// The message box. Enter sends; Ctrl+J, Alt+Enter or a trailing `\` adds a line; a paste never
+// sends. Enter that comes in the same chunk as text (or right after a multi-character chunk) waits
+// PASTE_MS: if more text follows, it was a line break inside a paste that the terminal split.
+
+import { Box } from "ink";
+import { useEffect, useReducer, useRef } from "react";
+import { useKeys, type Key } from "./keys";
+import { StyledLine, charWidth, seg, type Line } from "./lines";
+import { ACCENT, GLYPH } from "./theme";
+
+const PASTE_MS = 30;
+
+export interface InputProps {
+  active: boolean;
+  width: number;
+  /** Called with the text on Enter; return false to keep the text in the box. */
+  onSubmit(text: string): boolean | void;
+  /** Most rows shown (the box scrolls to the cursor beyond that). */
+  maxRows?: number;
+  /** Told how many rows the box takes, for the layout. */
+  onRows?(rows: number): void;
+  placeholder?: string;
+}
+
+interface Editor {
+  text: string;
+  cursor: number;
+}
+
+/** Start and end offsets of the line holding `pos`. */
+function lineAt(text: string, pos: number): [number, number] {
+  const start = text.lastIndexOf("\n", pos - 1) + 1;
+  const nl = text.indexOf("\n", pos);
+  return [start, nl < 0 ? text.length : nl];
+}
+
+export function edit(ed: Editor, k: Key): Editor {
+  const { text, cursor } = ed;
+  switch (k.kind) {
+    case "text":
+      return { text: text.slice(0, cursor) + k.text + text.slice(cursor), cursor: cursor + k.text.length };
+    case "newline":
+      return { text: text.slice(0, cursor) + "\n" + text.slice(cursor), cursor: cursor + 1 };
+    case "backspace": {
+      if (cursor === 0) return ed;
+      const step = cursor >= 2 && /[\udc00-\udfff]/.test(text[cursor - 1]) ? 2 : 1;
+      return { text: text.slice(0, cursor - step) + text.slice(cursor), cursor: cursor - step };
+    }
+    case "delete": {
+      if (cursor >= text.length) return ed;
+      const step = /[\ud800-\udbff]/.test(text[cursor]) ? 2 : 1;
+      return { text: text.slice(0, cursor) + text.slice(cursor + step), cursor };
+    }
+    case "left":
+      return { text, cursor: Math.max(0, cursor - (cursor >= 2 && /[\udc00-\udfff]/.test(text[cursor - 1]) ? 2 : 1)) };
+    case "right":
+      return { text, cursor: Math.min(text.length, cursor + (/[\ud800-\udbff]/.test(text[cursor] ?? "") ? 2 : 1)) };
+    case "home":
+      return { text, cursor: lineAt(text, cursor)[0] };
+    case "end":
+      return { text, cursor: lineAt(text, cursor)[1] };
+    case "up":
+    case "down": {
+      const [start, end] = lineAt(text, cursor);
+      const col = cursor - start;
+      if (k.kind === "up") {
+        if (start === 0) return { text, cursor: 0 };
+        const [ps, pe] = lineAt(text, start - 1);
+        return { text, cursor: Math.min(ps + col, pe) };
+      }
+      if (end === text.length) return { text, cursor: text.length };
+      const [ns, ne] = lineAt(text, end + 1);
+      return { text, cursor: Math.min(ns + col, ne) };
+    }
+    case "clearline": {
+      const [start] = lineAt(text, cursor);
+      return { text: text.slice(0, start) + text.slice(cursor), cursor: start };
+    }
+    default:
+      return ed;
+  }
+}
+
+/** The box's rows, wrapped to `width`, with the cursor shown as an inverse cell when `cursor`. */
+function rows(ed: Editor, width: number, showCursor: boolean): { rows: Line[]; cursorRow: number } {
+  const out: Line[] = [];
+  let cursorRow = 0;
+  const logical = ed.text.split("\n");
+  let offset = 0;
+  const avail = Math.max(4, width - 2);
+  logical.forEach((ln, li) => {
+    const prefix = li === 0 ? seg(`${GLYPH.prompt} `, { color: ACCENT, bold: true }) : seg("  ");
+    let row: Line = [prefix];
+    let used = 0;
+    const push = (s: string, cursorHere: boolean) => {
+      const w = Math.max(1, charWidth(s.codePointAt(0) ?? 32));
+      if (used + w > avail) {
+        out.push(row);
+        row = [seg("  ")];
+        used = 0;
+      }
+      if (cursorHere) cursorRow = out.length;
+      row.push(cursorHere ? seg(s, { inverse: true }) : seg(s));
+      used += w;
+    };
+    const chars = Array.from(ln);
+    let pos = offset;
+    for (const ch of chars) {
+      push(ch, showCursor && pos === ed.cursor);
+      pos += ch.length;
+    }
+    if (showCursor && ed.cursor === offset + ln.length) push(" ", true);
+    out.push(row);
+    offset += ln.length + 1;
+  });
+  return { rows: out, cursorRow };
+}
+
+export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder }: InputProps) {
+  const ed = useRef<Editor>({ text: "", cursor: 0 });
+  const [, bump] = useReducer((x: number) => x + 1, 0);
+  const pending = useRef<NodeJS.Timeout | undefined>(undefined);
+  const lastChunk = useRef(0);
+  const submitRef = useRef(onSubmit);
+  submitRef.current = onSubmit;
+
+  useEffect(() => () => clearTimeout(pending.current), []);
+
+  const submit = () => {
+    const { text, cursor } = ed.current;
+    if (cursor === text.length && text.endsWith("\\")) {
+      ed.current = { text: text.slice(0, -1) + "\n", cursor: text.length };
+      return;
+    }
+    if (!text.trim()) return;
+    if (submitRef.current(text) !== false) ed.current = { text: "", cursor: 0 };
+  };
+
+  /** A waiting Enter: as a line break (more text came) or sent now (another key came). */
+  const settle = (asNewline: boolean) => {
+    if (!pending.current) return;
+    clearTimeout(pending.current);
+    pending.current = undefined;
+    if (asNewline) ed.current = edit(ed.current, { kind: "newline" });
+    else submit();
+  };
+
+  useKeys((k) => {
+    const now = Date.now();
+    if (k.kind === "text") {
+      settle(true);
+      ed.current = edit(ed.current, k);
+      if (k.text.length > 1 || k.paste) lastChunk.current = now;
+    } else if (k.kind === "enter") {
+      settle(true);
+      if (k.trailing || now - lastChunk.current < PASTE_MS) {
+        pending.current = setTimeout(() => {
+          pending.current = undefined;
+          submit();
+          bump();
+        }, PASTE_MS);
+      } else submit();
+    } else if (k.kind === "newline" || k.kind === "backspace") {
+      settle(true);
+      ed.current = edit(ed.current, k);
+    } else {
+      settle(false);
+      ed.current = edit(ed.current, k);
+    }
+    bump();
+  }, active);
+
+  const empty = ed.current.text === "";
+  const view = empty && placeholder
+    ? { rows: [[seg(`${GLYPH.prompt} `, { color: ACCENT, bold: true }), ...(active ? [seg(" ", { inverse: true })] : []), seg(placeholder, { dim: true })]], cursorRow: 0 }
+    : rows(ed.current, width, active);
+  const first = Math.max(0, Math.min(view.cursorRow - maxRows + 1, view.rows.length - maxRows));
+  const shown = view.rows.slice(first, first + maxRows);
+
+  useEffect(() => {
+    onRows?.(shown.length);
+  }, [shown.length, onRows]);
+
+  return (
+    <Box flexDirection="column" width={width}>
+      {shown.map((r, i) => (
+        <StyledLine key={i} line={r} />
+      ))}
+    </Box>
+  );
+}

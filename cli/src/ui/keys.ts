@@ -1,0 +1,161 @@
+// Keyboard input. Ink's own useInput hands over a chunk of several keys as one string, so text
+// followed by Enter in one chunk (a paste, or fast typing) would not be seen as Enter. This reads
+// Ink's raw input events (escape sequences already split off by Ink) and turns them into keys:
+// - text with a line break followed by more text is a paste (never sent);
+// - text ending in Enter is text then Enter (`trailing`, which the input waits on briefly in case
+//   the paste continues in the next chunk);
+// - bracketed paste (`ESC[200~` … `ESC[201~`, switched on by main) is always one paste.
+
+import { useStdin } from "ink";
+import { useEffect, useRef } from "react";
+
+export type Key =
+  | { kind: "text"; text: string; paste?: boolean }
+  | { kind: "enter"; trailing?: boolean }
+  | {
+      kind:
+        | "newline"
+        | "backspace"
+        | "delete"
+        | "left"
+        | "right"
+        | "up"
+        | "down"
+        | "home"
+        | "end"
+        | "pageup"
+        | "pagedown"
+        | "wheelup"
+        | "wheeldown"
+        | "escape"
+        | "ctrlc"
+        | "tab"
+        | "clearline";
+    };
+
+type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" }>["kind"];
+
+const SEQUENCES: Record<string, Simple> = {
+  "\x1b": "escape",
+  "\x1b\x1b": "escape",
+  "\x1b\r": "newline",
+  "\x1b\x7f": "backspace",
+  "\x1b[3~": "delete",
+  "\x1b[5~": "pageup",
+  "\x1b[6~": "pagedown",
+  "\x1b[1~": "home",
+  "\x1b[7~": "home",
+  "\x1b[4~": "end",
+  "\x1b[8~": "end",
+};
+const ARROWS: Record<string, Simple> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end" };
+
+/** Pasted text: line breaks as `\n`, tabs as spaces, no other control characters, no final break. */
+function pasted(s: string): string {
+  return s
+    .replace(/\r\n?/g, "\n")
+    .replace(/\t/g, "    ")
+    .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "")
+    .replace(/\n+$/, "");
+}
+
+export function createKeyDecoder() {
+  let pasting = false;
+  let buf = "";
+
+  function sequence(ev: string): Key[] {
+    const simple = SEQUENCES[ev];
+    if (simple) return [{ kind: simple }];
+    const arrow = /^\x1b(?:\[|O|\[1;\d+)([ABCDHF])$/.exec(ev);
+    if (arrow) return [{ kind: ARROWS[arrow[1]] }];
+    const mouse = /^\x1b\[<(\d+);\d+;\d+[Mm]$/.exec(ev);
+    if (mouse) {
+      const b = Number(mouse[1]) & ~(4 | 8 | 16);
+      if (b === 64) return [{ kind: "wheelup" }];
+      if (b === 65) return [{ kind: "wheeldown" }];
+    }
+    return [];
+  }
+
+  function text(ev: string): Key[] {
+    if (ev === "\n") return [{ kind: "newline" }];
+    if (/[\r\n][^\r\n]/.test(ev)) {
+      const t = pasted(ev);
+      return t ? [{ kind: "text", text: t, paste: true }] : [];
+    }
+    const out: Key[] = [];
+    let run = "";
+    let typed = false;
+    const flush = () => {
+      if (run) out.push({ kind: "text", text: run });
+      run = "";
+    };
+    for (let i = 0; i < ev.length; i++) {
+      const ch = ev[i];
+      const code = ch.charCodeAt(0);
+      if (code >= 32 && code !== 0x7f) {
+        run += ch;
+        typed = true;
+        continue;
+      }
+      flush();
+      if (ch === "\r" || ch === "\n") {
+        if (ch === "\r" && ev[i + 1] === "\n") i++;
+        out.push(typed ? { kind: "enter", trailing: true } : { kind: "enter" });
+      } else if (ch === "\x7f" || ch === "\b") out.push({ kind: "backspace" });
+      else if (ch === "\x03") out.push({ kind: "ctrlc" });
+      else if (ch === "\t") out.push({ kind: "tab" });
+      else if (ch === "\x15") out.push({ kind: "clearline" });
+      else if (ch === "\x01") out.push({ kind: "home" });
+      else if (ch === "\x05") out.push({ kind: "end" });
+    }
+    flush();
+    return out;
+  }
+
+  return {
+    /** Keys in one raw input event from Ink. */
+    decode(ev: string): Key[] {
+      if (pasting) {
+        if (ev !== "\x1b[201~") {
+          buf += ev;
+          return [];
+        }
+        pasting = false;
+        const t = pasted(buf);
+        buf = "";
+        return t ? [{ kind: "text", text: t, paste: true }] : [];
+      }
+      if (ev === "\x1b[200~") {
+        pasting = true;
+        buf = "";
+        return [];
+      }
+      if (ev === "\x1b[201~") return [];
+      return ev.startsWith("\x1b") ? sequence(ev) : text(ev);
+    },
+  };
+}
+
+/** Calls `handler` with every key while `active` (raw mode on meanwhile). */
+export function useKeys(handler: (k: Key) => void, active = true): void {
+  const { setRawMode, internal_eventEmitter: events } = useStdin();
+  const ref = useRef(handler);
+  ref.current = handler;
+  useEffect(() => {
+    if (!active) return;
+    setRawMode(true);
+    return () => setRawMode(false);
+  }, [active, setRawMode]);
+  useEffect(() => {
+    if (!active || !events) return;
+    const decoder = createKeyDecoder();
+    const onInput = (data: string) => {
+      for (const k of decoder.decode(data)) ref.current(k);
+    };
+    events.on("input", onInput);
+    return () => {
+      events.removeListener("input", onInput);
+    };
+  }, [active, events]);
+}
