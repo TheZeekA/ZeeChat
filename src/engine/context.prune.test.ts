@@ -1,6 +1,6 @@
 // In-turn pruning of tool output (agent turns that outgrow the context window).
 
-import { PRUNED_TOOL_RESULT, pruneOlderTurnToolResults, pruneTurnToolResults, type TokenCounter } from "./context";
+import { CONTEXT_OVERFLOW_RE, PRUNED_TOOL_RESULT, pruneOlderTurnToolResults, pruneTurnToolResults, type TokenCounter } from "./context";
 import type { Message } from "./types";
 
 let n = 0;
@@ -134,4 +134,21 @@ test("pruneOlderTurnToolResults prunes the older half (rounded up) of the unprun
   const again = pruneOlderTurnToolResults(r.messages);
   expect(again.pruned).toBe(1);
   expect(pruneOlderTurnToolResults(again.messages)).toEqual({ messages: again.messages, pruned: 0 });
+});
+
+test("CONTEXT_OVERFLOW_RE recognises providers' too-long errors", () => {
+  for (const msg of [
+    "This model's maximum context length is 8192 tokens. Please reduce the length of the messages.",
+    "prompt is too long: 210000 tokens > 200000 maximum",
+    "input is too long for requested model",
+    "too many tokens in the request",
+    "the request exceeds the model's context window",
+    // llama.cpp server
+    "request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it",
+    // Gemini
+    "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+  ]) {
+    expect(CONTEXT_OVERFLOW_RE.test(msg)).toBe(true);
+  }
+  for (const msg of ["Error 401: invalid API key", "rate limit exceeded", "model not found"]) expect(CONTEXT_OVERFLOW_RE.test(msg)).toBe(false);
 });
