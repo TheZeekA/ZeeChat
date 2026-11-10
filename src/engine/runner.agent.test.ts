@@ -174,6 +174,39 @@ test("serialToolCalls runs calls in order without overlap", async () => {
   expect(parallel.results).toEqual(["a:done a", "b:done b"]);
 });
 
+test("serialToolCalls does not start queued calls after the turn is stopped", async () => {
+  const ctl = new AbortController();
+  const ran: string[] = [];
+  const tool: Tool = {
+    definition: { name: "shell", description: "shell", parameters: { type: "object", properties: { n: { type: "string" } } } },
+    async run(args) {
+      ran.push(String(args.n));
+      if (args.n === "a") ctl.abort();
+      return `ran ${String(args.n)}`;
+    },
+  };
+  const adapter = fakeAdapter([
+    [
+      { type: "tool_call", index: 0, id: "a", name: "shell", argsDelta: '{"n":"a"}' },
+      { type: "tool_call", index: 1, id: "b", name: "shell", argsDelta: '{"n":"b"}' },
+      { type: "done", finishReason: "tool_calls" },
+    ],
+    answer("ok"),
+  ]);
+  const toolMessages: Message[] = [];
+  const final = await runTurn(
+    makeDeps(adapter, { tools: [tool], serialToolCalls: true, signal: ctl.signal, onToolMessage: (m) => toolMessages.push(m) }),
+  );
+  expect(ran).toEqual(["a"]);
+  expect(final.meta?.finishReason).toBe("aborted");
+  // Every call keeps its result.
+  expect(toolMessages[0].parts).toEqual([
+    { type: "tool_result", toolCallId: "a", name: "shell", content: "ran a", isError: false },
+    { type: "tool_result", toolCallId: "b", name: "shell", content: "Error: cancelled", isError: true },
+  ]);
+  expect(final.parts.filter((p) => p.type === "tool_call").map((p) => (p.type === "tool_call" ? p.status : ""))).toEqual(["done", "error"]);
+});
+
 test("serialToolCalls keeps batch-duplicate handling for lookups", async () => {
   let runs = 0;
   const search: Tool = {
