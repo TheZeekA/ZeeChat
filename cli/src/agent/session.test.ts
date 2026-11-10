@@ -307,6 +307,15 @@ describe("AgentSession", () => {
     }
   });
 
+  it("a new session (/new) resets the gate's session approvals", async () => {
+    const resetSession = vi.fn();
+    const gate: PermissionGate = { ...fakeGate().gate, resetSession };
+    session({ gate });
+    expect(resetSession).toHaveBeenCalledTimes(1);
+    session({ gate });
+    expect(resetSession).toHaveBeenCalledTimes(2);
+  });
+
   it("a gate without cancelPending still lets a stopped turn end, and dispose is bounded", async () => {
     const hanging: PermissionGate = {
       askEdit: () => new Promise(() => {}),

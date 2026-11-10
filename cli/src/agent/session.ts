@@ -123,6 +123,8 @@ export class AgentSession {
       os: `Windows ${os.release()}`,
       ...opts.env,
     });
+    // A fresh session (at start and on /new) starts without the last one's session approvals.
+    opts.gate.resetSession?.();
     this.gate = this.stoppable(opts.gate);
     this.baseTools = [
       ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate }),

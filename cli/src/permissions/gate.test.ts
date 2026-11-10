@@ -50,6 +50,27 @@ describe("Gate", () => {
     expect(values(asked[0])).toEqual(["once", "session", "deny"]);
   });
 
+  it("resetSession forgets session edit and MCP approvals but keeps saved shell rules", async () => {
+    const { gate, asked } = await makeGate(
+      { option: "session" },
+      { option: "session" },
+      { option: "always" },
+      { option: "once" },
+      { option: "once" },
+    );
+    const a = path.join(folder, "a.ts");
+    await gate.askEdit(a, "d");
+    await gate.askMcp("mcp__srv__x", {});
+    await gate.askShell("npm test");
+    expect(asked).toHaveLength(3);
+    gate.resetSession();
+    expect(await gate.askShell("npm test")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(3);
+    await gate.askEdit(a, "d");
+    await gate.askMcp("mcp__srv__x", {});
+    expect(asked.map((r) => r.kind)).toEqual(["edit", "mcp", "shell", "edit", "mcp"]);
+  });
+
   it("edit prompt names a file in the folder relative to it, one outside in full", async () => {
     const { gate, asked } = await makeGate({ option: "once" }, { option: "once" });
     await gate.askEdit(path.join(folder, "src", "a.ts"), "d");
