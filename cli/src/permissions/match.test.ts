@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAllowed, splitCommand, suggestRule } from "./match";
+import { isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
 
 const rules = ["npm test", "git status"];
 
@@ -94,6 +94,42 @@ describe("isAllowed", () => {
     expect(isAllowed('npm test "a^b"', rules)).toBe(false);
     expect(isAllowed('npm test "a\nb"', rules)).toBe(false);
     expect(isAllowed("npm test; rm x", rules)).toBe(false);
+  });
+});
+
+describe("programs that run code", () => {
+  it("a one-word rule for a runtime never allows anything", () => {
+    expect(isAllowed(`node -e "require('child_process').execSync('calc')"`, ["node"])).toBe(false);
+    expect(isAllowed("node x.js", ["node"])).toBe(false);
+    expect(isAllowed("NODE.EXE x.js", ["node.exe"])).toBe(false);
+    expect(isAllowed("git -c alias.x=!calc x", ["git"])).toBe(false);
+    expect(isAllowed("npm exec calc", ["npm"])).toBe(false);
+    expect(isAllowed("npm.cmd exec calc", ["npm.cmd"])).toBe(false);
+    expect(isAllowed("python -c x", ["Python"])).toBe(false);
+    expect(isAllowed("npx -y pkg", ["npx"])).toBe(false);
+    expect(isBlanketRule("node")).toBe(true);
+    expect(isBlanketRule("npm test")).toBe(false);
+    expect(isBlanketRule("ls")).toBe(false);
+  });
+
+  it("two-word rules for runtimes keep working", () => {
+    expect(suggestRule("npm test -- --watch=false")).toBe("npm test");
+    expect(isAllowed("npm test -- --watch=false", ["npm test"])).toBe(true);
+    expect(isAllowed("git status", ["git status"])).toBe(true);
+  });
+
+  it("npm options that choose what runs are never auto-allowed", () => {
+    for (const cmd of [
+      "npm test --script-shell=calc.exe",
+      "npm test --script-shell calc.exe",
+      "npm test --node-options=--require=./evil.js",
+      "yarn test --userconfig=evil.npmrc",
+      "pnpm test --globalconfig=evil",
+    ]) {
+      expect(isAllowed(cmd, ["npm test", "yarn test", "pnpm test"]), cmd).toBe(false);
+    }
+    // After `--` they go to the script, not to npm.
+    expect(isAllowed("npm test -- --script-shell=x", ["npm test"])).toBe(true);
   });
 });
 

@@ -94,6 +94,17 @@ describe("Gate", () => {
     expect(store.rules(folder)).toEqual([]);
   });
 
+  it("always is not offered for a one-word rule that would allow a whole runtime", async () => {
+    const { gate, asked, store } = await makeGate({ option: "once" }, { option: "once" }, { option: "always" });
+    await gate.askShell("node x.js");
+    expect(values(asked[0])).toEqual(["once", "deny"]);
+    await gate.askShell("git status && node x.js");
+    expect(values(asked[1])).toEqual(["once", "deny"]);
+    await gate.askShell("npm test");
+    expect(values(asked[2])).toEqual(["once", "always", "deny"]);
+    expect(store.rules(folder)).toEqual(["npm test"]);
+  });
+
   it("an answer that was not offered is a denial", async () => {
     const { gate } = await makeGate({ option: "always" });
     expect(await gate.askShell("npm test > out.txt")).toEqual({ kind: "deny" });

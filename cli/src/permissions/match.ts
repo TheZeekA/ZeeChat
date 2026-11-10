@@ -143,14 +143,64 @@ export function suggestRule(part: string): string {
 export function isAllowed(cmd: string, rules: string[]): boolean {
   const parts = splitCommand(cmd);
   if (!parts || parts.length === 0) return false;
-  const ruleWords = rules.map(words).filter((w) => w.length > 0);
+  // A hand-edited permissions.json can't allow a whole runtime either.
+  const ruleWords = rules.filter((r) => !isBlanketRule(r)).map(words).filter((w) => w.length > 0);
   return parts.every((part) => {
     const w = words(part);
     return ruleWords.some((r) => matches(w, r));
   });
 }
 
+/**
+ * Programs whose arguments can run arbitrary code (`node -e`, `git -c alias.x=!cmd`,
+ * `npm exec`). A one-word rule for one of them would allow anything, so it is never offered
+ * and never honoured; two-word rules such as `npm test` and `git status` are fine.
+ */
+const RUNTIMES = new Set([
+  "node",
+  "python",
+  "python3",
+  "py",
+  "ruby",
+  "perl",
+  "php",
+  "deno",
+  "bun",
+  "npx",
+  "pnpx",
+  "bunx",
+  "dotnet",
+  "java",
+  "cscript",
+  "wscript",
+  "mshta",
+  "rundll32",
+  "regsvr32",
+  "msbuild",
+  "forfiles",
+  "schtasks",
+  "git",
+  "npm",
+  "yarn",
+  "pnpm",
+]);
+
+/** True for a one-word rule naming a program that runs code (see RUNTIMES). */
+export function isBlanketRule(rule: string): boolean {
+  const w = words(rule);
+  return w.length === 1 && RUNTIMES.has(commandName(w[0]));
+}
+
+const PACKAGE_MANAGERS = new Set(["npm", "yarn", "pnpm"]);
+/** Package-manager options that choose what runs (`--script-shell=calc.exe`). */
+const RUNNER_OPTIONS = ["--script-shell", "--node-options", "--userconfig", "--globalconfig"];
+
 function matches(part: string[], rule: string[]): boolean {
+  if (PACKAGE_MANAGERS.has(commandName(part[0]))) {
+    const end = part.indexOf("--");
+    const own = end === -1 ? part : part.slice(0, end);
+    if (own.some((w) => RUNNER_OPTIONS.some((o) => w.toLowerCase().startsWith(o)))) return false;
+  }
   if (part.length < rule.length) return false;
   if (part[0].toLowerCase() !== rule[0].toLowerCase()) return false;
   for (let i = 1; i < rule.length; i++) if (part[i] !== rule[i]) return false;

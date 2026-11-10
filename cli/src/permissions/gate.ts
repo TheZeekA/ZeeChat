@@ -2,7 +2,7 @@
 // goes through. Prompts are shown one at a time: a second ask waits for the first answer.
 
 import path from "node:path";
-import { isAllowed, splitCommand, suggestRule } from "./match";
+import { isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
 import type { PermissionStore } from "./store";
 import type { Decision, PermissionGate, PromptAnswer, PromptOption, PromptRequest } from "./types";
 
@@ -40,7 +40,8 @@ export class Gate implements PermissionGate {
       const parts = splitCommand(command);
       const rules = parts ? [...new Set(parts.map(suggestRule).filter(Boolean))] : [];
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
-      if (rules.length > 0) {
+      // No "always" when a part's rule would allow a whole runtime (`node`, `git`).
+      if (rules.length > 0 && !rules.some(isBlanketRule)) {
         options.push({ value: "always", label: `Always allow ${rules.map((r) => `\`${r}\``).join(", ")} in this folder` });
       }
       options.push(DENY);
