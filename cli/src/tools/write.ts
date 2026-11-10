@@ -4,7 +4,7 @@ import { denialText } from "../permissions/types";
 import { errMessage, strArg, type FileToolDeps } from "./common";
 import { changeSummary, makeDiff } from "./diff";
 import { guardPath } from "./paths";
-import { readTextFile, writeTextFile, type TextFile } from "./textfile";
+import { changedText, readTextFile, unchangedSince, writeTextFile, type TextFile } from "./textfile";
 
 const lineCount = (s: string) => (s === "" ? 0 : s.split("\n").length - (s.endsWith("\n") ? 1 : 0));
 
@@ -44,6 +44,7 @@ export function createWriteTool(deps: FileToolDeps): Tool {
         if (!existing) {
           const d = await deps.permissions.askEdit(g.abs, lf);
           if (d.kind === "deny") return denialText(d);
+          if (!(await unchangedSince(g.abs, undefined))) return changedText(g.shown);
           await writeTextFile(g.abs, lf, { bom: false });
           return `Created ${g.shown} (${lineCount(lf)} lines)`;
         }
@@ -53,6 +54,7 @@ export function createWriteTool(deps: FileToolDeps): Tool {
         const { diff, added, removed } = makeDiff(g.shown, existing.text, text);
         const d = await deps.permissions.askEdit(g.abs, diff);
         if (d.kind === "deny") return denialText(d);
+        if (!(await unchangedSince(g.abs, existing))) return changedText(g.shown);
         await writeTextFile(g.abs, text, { bom: existing.bom });
         return `Wrote ${g.shown}: ${changeSummary(added, removed)}`;
       } catch (e) {
