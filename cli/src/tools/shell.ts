@@ -74,6 +74,12 @@ export async function detectShell(
  * the wrapper text. The body ends with a line holding only `;` (so a trailing backtick can't
  * swallow what follows), then it records `$?` of the user's last statement.
  *
+ * A top-level `return` leaves the function before that line, so the command is parsed and
+ * `$global:__zcOk = $?` is inserted on its own line before each `return` whose scope is the
+ * command itself (not one inside a nested function or script block). That matches plain
+ * `-Command`, which reports the status of the statement before the `return`. Own lines keep
+ * the inserted text out of PowerShell's error position displays.
+ *
  * The output goes through `Out-Default` explicitly, because an `exit` straight after it would
  * otherwise drop formatted table output still buffered (`Get-Location` printed nothing).
  *
@@ -81,11 +87,18 @@ export async function detectShell(
  * An `exit n` inside the command wins. A parse error prints PowerShell's message and exits 1.
  */
 export function buildCommandArg(command: string): string {
-  const body = Buffer.from(`${command}\n;\n$global:__zcOk = $?`, "utf8").toString("base64");
+  const src = Buffer.from(command, "utf8").toString("base64");
   return [
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'",
-    `try { Set-Item function:shell ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${body}')))) } ` +
-      "catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; [Console]::Error.WriteLine($e.Message); exit 1 }",
+    `$__zcSrc = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${src}'))`,
+    "try { $__zcAst = [scriptblock]::Create($__zcSrc + [char]10 + ';').Ast } " +
+      "catch { $__zcE = $_.Exception; while ($__zcE.InnerException) { $__zcE = $__zcE.InnerException }; [Console]::Error.WriteLine($__zcE.Message); exit 1 }",
+    "$__zcRets = @($__zcAst.FindAll({ param($__zcA) if ($__zcA -isnot [Management.Automation.Language.ReturnStatementAst]) { return $false }; " +
+      "$__zcP = $__zcA.Parent; while ($__zcP -isnot [Management.Automation.Language.ScriptBlockAst]) { $__zcP = $__zcP.Parent }; " +
+      "[object]::ReferenceEquals($__zcP, $__zcAst) }, $true) | Sort-Object { $_.Extent.StartOffset } -Descending)",
+    "foreach ($__zcR in $__zcRets) { $__zcSrc = $__zcSrc.Insert($__zcR.Extent.StartOffset, [string][char]10 + '$global:__zcOk = $?' + [char]10) }",
+    "Set-Item function:shell ([scriptblock]::Create($__zcSrc + [char]10 + ';' + [char]10 + '$global:__zcOk = $?'))",
+    "Remove-Variable __zcSrc, __zcAst, __zcRets, __zcR -ErrorAction SilentlyContinue",
     "$global:LASTEXITCODE = 0; $global:__zcOk = $false",
     ". shell | Out-Default",
     "if ($global:__zcOk) { exit 0 }; if ($global:LASTEXITCODE) { exit $global:LASTEXITCODE }; exit 1",
@@ -187,7 +200,7 @@ export function createShellTool(deps: ShellToolDeps): Tool {
         `Run a ${which} command in the project folder and return its exit code and combined output. ` +
         "Each command runs fresh in the project folder: no state (current folder, variables, environment) carries over between commands, so chain steps in one command when they depend on each other. " +
         `Default timeout 120000 ms (2 minutes); timeout_ms may raise it to at most 600000 (10 minutes). ` +
-        "There is no input: interactive programs will fail or hang until the timeout. Background processes the command leaves attached to its output are stopped when it ends. Long output keeps its start and end.",
+        "There is no input: interactive programs will fail or hang until the timeout. If anything the command started keeps its output open after it exits, every process the command started is stopped; start long-running servers in a new window (Start-Process without -NoNewWindow) to keep them. Long output keeps its start and end.",
       parameters: {
         type: "object",
         properties: {
@@ -274,7 +287,8 @@ export function createShellTool(deps: ShellToolDeps): Tool {
         const finishSoon = () => {
           if (!settled && !forceTimer) forceTimer = setTimeout(finish, FORCE_FINISH_MS);
         };
-        // The shell has exited but something it started still holds the output pipes: kill it.
+        // The shell has exited but something it started still holds the output pipes: kill every
+        // process started during the command (not only the one holding the pipes).
         const reapOrphans = async () => {
           if (settled || child.pid === undefined) return;
           const pids = await orphanedDescendants(deps.shell.exe, child.pid, startedAt - 1000);
@@ -311,7 +325,7 @@ export function createShellTool(deps: ShellToolDeps): Tool {
         child.on("exit", (code) => {
           exitCode = code ?? 1;
           // If something the command started outlives it and keeps the pipes open, give it a
-          // moment to finish writing, then kill it.
+          // moment to finish writing, then kill every process started during the command.
           if (!stopped) graceTimer = setTimeout(() => void reapOrphans(), CLOSE_GRACE_MS);
         });
         child.on("close", finish);
