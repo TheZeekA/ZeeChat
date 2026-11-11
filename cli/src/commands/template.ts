@@ -2,7 +2,8 @@
 // (whitespace-split, quotes keep words together), `@path` (the file, inlined like an `@file`
 // mention) and `` !`command` `` (run through the shell tool, so it asks permission first; its
 // output, or the denial text, is inlined). Only the template is scanned: the arguments are
-// inserted as they are, never run or read. Without any `$` placeholder, the arguments are added
+// inserted as they are, and only run or read where the template puts them in a `` !`…` `` or
+// after an `@` (`@$1`). Without any `$` placeholder, the arguments are added
 // after the template.
 
 export interface TemplateDeps {
@@ -68,7 +69,9 @@ export async function expandTemplate(template: string, args: string, deps: Templ
         tail = TRAILING.exec(p)?.[0] ?? "";
         p = p.slice(0, p.length - tail.length);
       }
-      out += p ? (await deps.readMention(p)) + tail : m[0];
+      // `@$1`: the path the user typed (their own text, read like an `@file` they wrote).
+      p = fill(p);
+      out += p.trim() ? (await deps.readMention(p)) + tail : fill(m[0]);
     }
   }
   out += fill(template.slice(last));
