@@ -183,7 +183,7 @@ describe("loadSettings", () => {
     expect([...r.secretValues].sort()).toEqual(["Bearer hdr-secret", "hdr-secret", "mcp-env-literal", "shell-env-literal", "sk-secret-123"].sort());
   });
 
-  it("a substituted piece is a secret on its own; pieces outside secret fields are not", async () => {
+  it("a substituted piece is a secret on its own, in any field (R20)", async () => {
     await write(path.join(folder, "tok.txt"), "file-token-xyz\n");
     await write(
       projectFile,
@@ -198,7 +198,8 @@ describe("loadSettings", () => {
     expect(r.secretValues.has("pre-file-token-xyz-post")).toBe(true);
     expect(r.secretValues.has("mcp-piece")).toBe(true);
     expect(r.secretValues.has("ab")).toBe(false); // too short to mask safely
-    expect(r.secretValues.has("P/model-name")).toBe(false);
+    // Outside the api_key/headers/env fields too: a token can be anywhere `{env:}` reaches.
+    expect(r.secretValues.has("P/model-name")).toBe(true);
   });
 
   it("one bad provider, command or MCP server drops only that entry", async () => {

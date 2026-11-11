@@ -5,7 +5,10 @@ import path from "node:path";
 import { loadSettings } from "../settings/load";
 import { maskSecrets } from "../settings/mask";
 import type { ZSettings } from "../settings/schema";
-import { effectiveSettings } from "../trust/apply";
+import { normalizeSettings } from "../../../src/engine/settingsDefaults";
+import { startMcp } from "../agent/mcp";
+import { checkTrust, effectiveSettings } from "../trust/apply";
+import { TrustStore } from "../trust/store";
 import { renderConfig } from "../ui/ConfigView";
 import { plain } from "../ui/lines";
 import { settingsOrigins, settingsProviders, type SettingsOrigins } from "./settingsProviders";
@@ -144,6 +147,40 @@ describe("with the settings files", () => {
     expect(r.warnings).toEqual([
       `${globalFile()}: providers.Lit.api_key must come from {env:NAME} or {file:path}, not be written in the file.`,
     ]);
+  });
+
+  it("a value substituted into any field is masked: MCP command arguments, a base URL (R20)", async () => {
+    const project = path.join(folder, "zeechat-terminal-settings.json");
+    await write(
+      project,
+      JSON.stringify({
+        mcp: { servers: { x: { command: ["gh-mcp", "--token", "{env:GH_TOKEN}"] } } },
+        providers: { p: { kind: "openai-compatible", base_url: "https://h/?key={env:K}", models: ["m"] } },
+      }),
+    );
+    const env = { GH_TOKEN: "ghp-token-value-4242", K: "url-key-value-7777" };
+    const loaded = await loadSettings({ folder, dataDir, env, trustProject: true });
+    expect(loaded.secretValues.has("ghp-token-value-4242")).toBe(true);
+    expect(loaded.secretValues.has("url-key-value-7777")).toBe(true);
+    // The `/config` view.
+    const view = renderConfig(effectiveSettings(loaded), loaded.sources, loaded.secretValues).map(plain).join("\n");
+    expect(view).not.toContain("ghp-token-value-4242");
+    expect(view).not.toContain("url-key-value-7777");
+    expect(view).toContain('"••••"');
+    expect(view).toContain("https://h/?key=••••");
+    // An MCP server's start error (main masks it with the same set).
+    const started = await startMcp({ settings: normalizeSettings({}), providers: [] }, effectiveSettings(loaded).mcp, { PATH: "" });
+    expect(started.errors).toHaveLength(1);
+    const shown = maskSecrets(`An MCP server didn't start: ${started.errors[0]} (gh-mcp --token ghp-token-value-4242)`, loaded.secretValues);
+    expect(shown).not.toContain("ghp-token-value-4242");
+    expect(shown).toContain("--token ••••");
+    // The trust screen's labels.
+    const store = new TrustStore(path.join(dataDir, "cli", "trust.json"));
+    const check = await checkTrust(loaded, folder, store);
+    const labels = check.parts.map((p) => p.label).join("\n");
+    expect(labels).toContain("gh-mcp --token {env:GH_TOKEN}");
+    expect(labels).not.toContain("ghp-token-value-4242");
+    expect(labels).not.toContain("url-key-value-7777");
   });
 
   it("secrets never appear in warnings or config view", async () => {
