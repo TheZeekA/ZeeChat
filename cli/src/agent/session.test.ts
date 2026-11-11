@@ -197,6 +197,31 @@ describe("AgentSession", () => {
     await s2.dispose();
   });
 
+  it("fetch_url and web_search ask the gate with the URL / query before running", async () => {
+    const asked: Array<[string, string]> = [];
+    const gate: PermissionGate = {
+      ...fakeGate().gate,
+      askTool: async (tool, subject) => {
+        asked.push([tool, subject]);
+        return { kind: "deny", text: `This action is not allowed by the user's settings (rule "${tool}" in s.json).` };
+      },
+    };
+    const { run, seen } = fakeRunTurn();
+    const s = session({ runTurn: run, gate });
+    await s.send("look", recordingUi().ui);
+    const byName = (n: string) => seen[0].tools.find((t) => t.definition.name === n)!;
+    expect(await byName("fetch_url").run({ url: " https://example.com " }, { settings: config().settings })).toBe(
+      `This action is not allowed by the user's settings (rule "fetch_url" in s.json).`,
+    );
+    expect(await byName("web_search").run({ query: "zeechat" }, { settings: config().settings })).toContain('rule "web_search"');
+    expect(asked).toEqual([
+      ["fetch_url", "https://example.com"],
+      ["web_search", "zeechat"],
+    ]);
+    expect(fake.requests.filter((r) => /fetch|search/i.test(r.cmd))).toEqual([]);
+    await s.dispose();
+  });
+
   it("a server that fails to start is reported, not fatal", async () => {
     fake = createFakeHost((req, h) => {
       if (req.cmd === "mcp_start") return h.fail(req.id, "io", "spawn failed");

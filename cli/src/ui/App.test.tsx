@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Message } from "../../../src/engine/types";
 import type { SessionUi } from "../agent/session";
 import type { ModelRef } from "../config/state";
+import type { ListedRule } from "../permissions/gate";
 import { App, type ModelChoice, type SessionLike } from "./App";
 import { PromptBridge } from "./promptBridge";
 import { tick } from "./testkit";
@@ -140,6 +141,43 @@ describe("App", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("/model");
     expect(frame).toContain("/new");
+  });
+
+  it("/permissions lists the rules, d removes a saved one, Esc closes", async () => {
+    let rules: ListedRule[] = [
+      { tool: "shell", pattern: "npm test*", effect: "allow", source: "C:\\u\\s.json", saved: false },
+      { tool: "mcp", pattern: "mcp__gh__x", effect: "allow", source: "saved in permissions.json", saved: true },
+    ];
+    const remove = vi.fn(async (r: ListedRule) => {
+      rules = rules.filter((x) => x !== r);
+    });
+    const { stdin, lastFrame } = render(
+      <App
+        folder="C:\\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => fakeSession()}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        permissions={{ list: () => rules, remove }}
+      />,
+    );
+    await tick(10);
+    await type(stdin, "/permissions");
+    expect(lastFrame()).toContain("npm test*");
+    expect(lastFrame()).toContain("mcp__gh__x");
+    stdin.write("\x1b[B");
+    await tick(20);
+    stdin.write("d");
+    await tick();
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).not.toMatch(/allow\s+mcp\s+mcp__gh__x/);
+    expect(lastFrame()).toContain('Removed mcp "mcp__gh__x".');
+    stdin.write("\x1b");
+    await tick();
+    expect(lastFrame()).not.toContain("npm test*");
+    expect(lastFrame()).toContain("/help");
   });
 
   it("switches model with /model", async () => {

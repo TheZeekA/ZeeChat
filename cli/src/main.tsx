@@ -18,7 +18,8 @@ import { loadConfig, type LoadedConfig } from "./config/load";
 import { agentConvParams, pickModel } from "./config/model";
 import { CliState, type ModelRef } from "./config/state";
 import { HostClient, hostExePath, type HostError } from "./host/client";
-import { Gate } from "./permissions/gate";
+import { Gate, shellFamilyOf } from "./permissions/gate";
+import { validateRules, type RuleLayer } from "./permissions/rules";
 import { PermissionStore } from "./permissions/store";
 import { loadSettings } from "./settings/load";
 import { setHost } from "./shim/core";
@@ -295,7 +296,13 @@ async function main(argv: string[]): Promise<number> {
     notices.push(`Couldn't read the saved shell permissions (${errText(e)}); none apply this session.`);
   }
   const shell = await detectShell();
-  const gate = new Gate(folder, store, prompts.ask);
+  // Each settings file's own rules, with its trust: allow rules count only from trusted files.
+  const ruleLayers: RuleLayer[] = loadedSettings.sources
+    .filter((s) => s.settings.permissions)
+    .map((s) => ({ source: s.path, trusted: s.trusted, rules: s.settings.permissions }));
+  for (const l of ruleLayers) if (l.trusted) notices.push(...validateRules(l));
+  // Task 5 sets the family from `shell.program`; round 1 always runs PowerShell.
+  const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shellFamilyOf(shell.name) });
 
   const createSession = (model: ModelRef) => {
     const s = new AgentSession({ folder, config, host, gate, shell, model, dataDir });
@@ -330,6 +337,7 @@ async function main(argv: string[]): Promise<number> {
       onExit={() => exitWith(0)}
       notices={notices}
       laterNotices={laterNotices}
+      permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
     />,
     RENDER_OPTIONS,
   );

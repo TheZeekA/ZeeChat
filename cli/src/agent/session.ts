@@ -64,7 +64,10 @@ export const AGENT_RUN_OPTIONS = {
 /** What a tool gets when its permission prompt was closed because the user stopped the turn. */
 const STOPPED: Decision = { kind: "deny", reason: "The user stopped the turn." };
 
-export const SUMMARY_NOTICE = "Earlier messages were summarised to make room in the context window.";
+/** The engine's web tools and the argument the permission rules match: the URL, the query. */
+const WEB_SUBJECT: Record<string, string> = { fetch_url: "url", web_search: "query" };
+
+export const SUMMARY_NOTICE ="Earlier messages were summarised to make room in the context window.";
 
 /** Folder of this project's session files: sha1 of the lower-case folder, first 12 hex digits. */
 export function sessionDir(dataDir: string, folder: string): string {
@@ -295,18 +298,41 @@ export class AgentSession {
       });
     };
     return {
-      askEdit: (file, diff) => race(() => gate.askEdit(file, diff)),
+      askEdit: (file, diff, tool) => race(() => gate.askEdit(file, diff, tool)),
       askShell: (command) => race(() => gate.askShell(command)),
       askOutside: (tool, file) => race(() => gate.askOutside(tool, file)),
       askMcp: (tool, args) => race(() => gate.askMcp(tool, args)),
+      ...(gate.askTool ? { askTool: (tool: string, subject: string) => race(() => gate.askTool!(tool, subject)) } : {}),
+      ...(gate.askRead ? { askRead: (tool: string, file: string) => race(() => gate.askRead!(tool, file)) } : {}),
       cancelPending: () => gate.cancelPending?.(),
     };
   }
 
-  /** File tools, shell, the built-ins enabled in desktop settings, and the running MCP servers' tools (asking first). */
+  /**
+   * File tools, shell, the built-ins enabled in desktop settings (`fetch_url`/`web_search` checked
+   * against the settings rules first), and the running MCP servers' tools (asking first).
+   */
   private tools(): Tool[] {
-    const extra = enabledTools(this.opts.config.settings).map((t) => (t.mcpServerId ? this.askFirst(t) : t));
+    const extra = enabledTools(this.opts.config.settings).map((t) =>
+      t.mcpServerId ? this.askFirst(t) : WEB_SUBJECT[t.definition.name] ? this.checkFirst(t, WEB_SUBJECT[t.definition.name]) : t,
+    );
     return [...this.baseTools, ...extra];
+  }
+
+  /** A web tool that asks the gate (with its URL or query) before it runs. */
+  private checkFirst(tool: Tool, subjectArg: string): Tool {
+    const gate = this.gate;
+    return {
+      ...tool,
+      async run(args, ctx) {
+        if (gate.askTool) {
+          const v = (args as Record<string, unknown>)[subjectArg];
+          const d = await gate.askTool(tool.definition.name, typeof v === "string" ? v.trim() : "");
+          if (d.kind === "deny") return denialText(d);
+        }
+        return tool.run(args, ctx);
+      },
+    };
   }
 
   private askFirst(tool: Tool): Tool {
