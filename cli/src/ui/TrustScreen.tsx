@@ -3,12 +3,13 @@
 // Trust, Use safe settings only (the default) and Show the file. Keys follow PermissionPrompt's
 // rules: nothing counts for PROMPT_GUARD_MS after it appears, Enter only as a key of its own (not
 // an auto-repeat), a digit only moves the selection, and any other typing or pasting puts it back
-// on Use safe settings only. Ctrl+C cancels at once.
+// on Use safe settings only and makes Enter answer nothing (with a hint) until the selection is
+// moved on purpose (ruling R17). Ctrl+C cancels at once.
 
 import { Box } from "ink";
 import { useEffect, useState } from "react";
 import type { RiskyPart } from "../trust/risky";
-import { createHeldEnterFilter, isTyping, useKeys } from "./keys";
+import { createHeldEnterFilter, isTyping, typedHint, useKeys } from "./keys";
 import { PROMPT_GUARD_MS } from "./PermissionPrompt";
 import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
 import { useGlyphs, useTheme } from "./theme";
@@ -40,6 +41,12 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   const g = useGlyphs();
   const theme = useTheme();
   const [sel, setSel] = useState(DEFAULT);
+  // Typed at: Enter does nothing until the selection is moved (arrows, Tab or a digit).
+  const [typed, setTyped] = useState(false);
+  const move = (next: number | ((s: number) => number)) => {
+    setTyped(false);
+    setSel(next);
+  };
   const [opened, setOpened] = useState<boolean | undefined>(undefined);
   const [shownAt] = useState(() => Date.now());
 
@@ -59,14 +66,20 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
     if (inGuard) return;
     // Typing (anything but a lone digit) means the keys were meant for a message: back to the safe
     // choice, so the Enter that ends "1. fix the build" can't trust the folder.
-    if (isTyping(k, alone)) return setSel(DEFAULT);
+    if (isTyping(k, alone)) {
+      setSel(DEFAULT);
+      setTyped(true);
+      return;
+    }
     if (k.kind === "enter" && !alone) return;
-    if (k.kind === "up") setSel((s) => (s + OPTIONS.length - 1) % OPTIONS.length);
-    else if (k.kind === "down" || k.kind === "tab") setSel((s) => (s + 1) % OPTIONS.length);
-    else if (k.kind === "enter") choose(OPTIONS[sel].value);
+    if (k.kind === "up") move((s) => (s + OPTIONS.length - 1) % OPTIONS.length);
+    else if (k.kind === "down" || k.kind === "tab") move((s) => (s + 1) % OPTIONS.length);
+    else if (k.kind === "enter") {
+      if (!typed) choose(OPTIONS[sel].value);
+    }
     // A digit only moves the selection; answering always takes a lone Enter (ruling R16), so
     // type-ahead like "1. fix the build" can never trust a folder.
-    else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text) && Number(k.text) <= OPTIONS.length) setSel(Number(k.text) - 1);
+    else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text) && Number(k.text) <= OPTIONS.length) move(Number(k.text) - 1);
   });
 
   const isChanged = changed !== undefined && changed.length > 0;
@@ -86,6 +99,7 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
     const on = i === sel;
     lines.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${o.label}`, on ? { bold: true } : {})]);
   });
+  if (typed) lines.push([seg(typedHint(g), { role: "warning" })]);
 
   const wrapped = wrapLines(lines, inner);
   // Two more for the border.

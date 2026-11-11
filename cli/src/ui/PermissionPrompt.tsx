@@ -1,8 +1,9 @@
 // A permission request from the Gate, shown in place of the input until answered: the title, the
 // diff / command / path / arguments, and the options the Gate offers (plus "Deny and tell it why"
 // when denying is offered). Up/Down or the option's number move the selection; a lone Enter
-// answers. Typing anything else puts the selection back on the default (see PROMPT_GUARD_MS for
-// which keys count).
+// answers. Typing anything else puts the selection back on the default and makes Enter answer
+// nothing (with a hint) until the selection is moved on purpose (ruling R17; see PROMPT_GUARD_MS
+// for which keys count).
 //
 // The detail is wrapped first and then fitted to the rows the prompt has (`maxRows`). When it does
 // not fit, PgUp/PgDn scroll it, and until its last line has been on screen only the deny options
@@ -13,7 +14,7 @@ import { Box } from "ink";
 import { useEffect, useMemo, useState } from "react";
 import type { PromptAnswer, PromptChoice, PromptRequest } from "../permissions/types";
 import { addedLines, diffLines } from "./Diff";
-import { createHeldEnterFilter, isTyping, useKeys } from "./keys";
+import { createHeldEnterFilter, isTyping, typedHint, useKeys } from "./keys";
 import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
 import { useGlyphs, useTheme } from "./theme";
 
@@ -65,7 +66,10 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
 
   // Rows for the detail: what is left once the title and every option have theirs. When it is cut,
   // one of them shows where the view is.
-  const budget = Math.max(2, maxRows - FIXED_ROWS - all.length);
+  // Typed at (R17): Enter does nothing until the selection is moved; the hint takes its rows.
+  const [typed, setTyped] = useState(false);
+  const hint = typed ? wrapLines([[seg(typedHint(g), { role: "warning" })]], inner) : [];
+  const budget = Math.max(2, maxRows - FIXED_ROWS - all.length - hint.length);
   const cut = detail.length > budget;
   const view = cut ? budget - 1 : detail.length;
   const step = Math.max(1, view - 1);
@@ -122,7 +126,10 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
     if (k.kind === "enter" && heldEnter(now, inGuard)) return;
     if (inGuard) return;
     if (k.kind === "text" && k.paste) {
-      if (reason === undefined) setSel(fallback);
+      if (reason === undefined) {
+        setSel(fallback);
+        setTyped(true);
+      }
       return;
     }
     if (k.kind === "enter" && !alone) return;
@@ -138,14 +145,24 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
       }
       return;
     }
-    if (isTyping(k, alone)) return setSel(fallback);
-    if (k.kind === "up") setSel(list[(at + list.length - 1) % list.length].value);
-    else if (k.kind === "down" || k.kind === "tab") setSel(list[(at + 1) % list.length].value);
-    else if (k.kind === "enter" && list[at]) choose(list[at]);
+    if (isTyping(k, alone)) {
+      setSel(fallback);
+      setTyped(true);
+      return;
+    }
+    const move = (v: Choice["value"]) => {
+      setTyped(false);
+      setSel(v);
+    };
+    if (k.kind === "up") move(list[(at + list.length - 1) % list.length].value);
+    else if (k.kind === "down" || k.kind === "tab") move(list[(at + 1) % list.length].value);
+    else if (k.kind === "enter" && list[at]) {
+      if (!typed) choose(list[at]);
+    }
     // A digit only moves the selection; answering always takes a lone Enter (ruling R16).
     else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text)) {
       const c = list[Number(k.text) - 1];
-      if (c) setSel(c.value);
+      if (c) move(c.value);
     }
   });
 
@@ -161,6 +178,7 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
       lines.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${clean(c.label)}`, on ? { bold: true } : {})]);
     });
     if (!unlocked) lines.push([seg("Allowing is offered once you have read to the end.", { dim: true })]);
+    lines.push(...hint);
   } else {
     lines.push([seg("Tell it why (Enter to deny):", { bold: true })]);
     lines.push(...wrapLines([[seg(reason), seg(" ", { inverse: true })]], inner));
