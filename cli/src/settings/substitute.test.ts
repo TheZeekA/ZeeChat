@@ -49,6 +49,29 @@ describe("substitute", () => {
     expect(r.warnings[0]).toContain("providers.X.api_key");
   });
 
+  it("a folder → empty plus a warning", async () => {
+    await fs.mkdir(path.join(dir, "sub"));
+    const r = substitute({ theme: "{file:sub}" }, dir, {});
+    expect(r.value).toEqual({ theme: "" });
+    expect(r.warnings).toEqual(["theme: {file:sub} is a folder"]);
+  });
+
+  it("a file over 1 MB → empty plus a warning", async () => {
+    await fs.writeFile(path.join(dir, "big.txt"), "x".repeat(1024 * 1024 + 1), "utf8");
+    const r = substitute({ theme: "{file:big.txt}" }, dir, {});
+    expect(r.value).toEqual({ theme: "" });
+    expect(r.warnings).toEqual(["theme: {file:big.txt} is larger than 1 MB"]);
+  });
+
+  it("reports each substituted piece with its key path", async () => {
+    await fs.writeFile(path.join(dir, "f.txt"), "FILE\n", "utf8");
+    const r = substitute({ h: { auth: "Bearer {env:T}" }, l: ["{file:f.txt}", "{env:EMPTY}"] }, dir, { T: "tok", EMPTY: "" });
+    expect(r.pieces).toEqual([
+      { path: ["h", "auth"], value: "tok" },
+      { path: ["l", 0], value: "FILE" },
+    ]);
+  });
+
   it("several substitutions in one string", async () => {
     await fs.writeFile(path.join(dir, "f.txt"), "F", "utf8");
     const r = substitute("{env:A}-{file:f.txt}-{env:B}", dir, { A: "1", B: "2" });

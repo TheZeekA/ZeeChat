@@ -175,7 +175,70 @@ describe("loadSettings", () => {
       }),
     );
     const r = await load({ ZC_KEY: "sk-secret-123", ZC_HDR: "hdr-secret" });
-    expect([...r.secretValues].sort()).toEqual(["Bearer hdr-secret", "mcp-env-literal", "shell-env-literal", "sk-secret-123"].sort());
+    expect([...r.secretValues].sort()).toEqual(["Bearer hdr-secret", "hdr-secret", "mcp-env-literal", "shell-env-literal", "sk-secret-123"].sort());
+  });
+
+  it("a substituted piece is a secret on its own; pieces outside secret fields are not", async () => {
+    await write(path.join(folder, "tok.txt"), "file-token-xyz\n");
+    await write(
+      projectFile,
+      JSON.stringify({
+        model: "{env:ZC_MODEL}",
+        shell: { env: { A: "pre-{file:tok.txt}-post" } },
+        mcp: { servers: { s: { command: ["x"], env: { B: "x{env:ZC_SHORT}", C: "{env:ZC_MCP}/y" } } } },
+      }),
+    );
+    const r = await load({ ZC_MODEL: "P/model-name", ZC_SHORT: "ab", ZC_MCP: "mcp-piece" });
+    expect(r.secretValues.has("file-token-xyz")).toBe(true);
+    expect(r.secretValues.has("pre-file-token-xyz-post")).toBe(true);
+    expect(r.secretValues.has("mcp-piece")).toBe(true);
+    expect(r.secretValues.has("ab")).toBe(false); // too short to mask safely
+    expect(r.secretValues.has("P/model-name")).toBe(false);
+  });
+
+  it("one bad provider, command or MCP server drops only that entry", async () => {
+    await write(
+      projectFile,
+      JSON.stringify({
+        providers: { Good: { kind: "openai", models: ["m"] }, Bad: { kind: "nope", models: [] } },
+        commands: { ok: { template: "hi" }, broken: { description: "no template" } },
+        mcp: { servers: { a: { command: ["x"] }, b: { command: [] } }, disabled: ["d"] },
+      }),
+    );
+    const r = await load();
+    expect(Object.keys(r.settings.providers ?? {})).toEqual(["Good"]);
+    expect(Object.keys(r.settings.commands ?? {})).toEqual(["ok"]);
+    expect(Object.keys(r.settings.mcp?.servers ?? {})).toEqual(["a"]);
+    expect(r.settings.mcp?.disabled).toEqual(["d"]);
+    expect(r.warnings).toHaveLength(3);
+    expect(r.warnings[0]).toContain('providers.Bad.kind: must be one of');
+    expect(r.warnings[0]).toContain('"providers.Bad" ignored.');
+    expect(r.warnings[1]).toContain('commands.broken.template: expected string; "commands.broken" ignored.');
+    expect(r.warnings[2]).toContain('mcp.servers.b.command: needs at least 1 item(s); "mcp.servers.b" ignored.');
+  });
+
+  it("an unknown key inside an entry gets a did-you-mean and the entry is kept", async () => {
+    await write(projectFile, JSON.stringify({ providers: { OR: { kind: "openai", base_ur: "https://x", models: [] } } }));
+    const r = await load();
+    expect(r.warnings).toEqual([`${projectFile}: "providers.OR.base_ur" is not a setting. Did you mean "providers.OR.base_url"?`]);
+    expect(r.settings.providers?.OR).toEqual({ kind: "openai", models: [] });
+  });
+
+  it("durations must be positive", async () => {
+    await write(projectFile, JSON.stringify({ shell: { timeout: 0 }, mcp: { servers: { a: { command: ["x"], timeout: "0s" } } } }));
+    const r = await load();
+    expect(r.warnings).toHaveLength(2);
+    expect(r.warnings[0]).toContain("shell.timeout");
+    expect(r.warnings[1]).toContain("mcp.servers.a.timeout");
+    expect(r.settings.shell).toBeUndefined();
+    expect(r.settings.mcp?.servers).toEqual({});
+  });
+
+  it("shell.timeout over 10m is clamped with a warning", async () => {
+    await write(projectFile, JSON.stringify({ shell: { timeout: "15m" } }));
+    const r = await load();
+    expect(r.warnings).toEqual([`${projectFile}: shell.timeout is more than 10m; using 10m.`]);
+    expect(r.settings.shell?.timeout).toBe(600_000);
   });
 
   it("secrets never appear in warnings", async () => {
