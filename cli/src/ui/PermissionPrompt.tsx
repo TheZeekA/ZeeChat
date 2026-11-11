@@ -45,9 +45,9 @@ const isAllow = (c: Choice) => c.value !== "deny" && c.value !== "reason";
 
 const looksLikeDiff = (s: string) => /^(Index: |={10,}|--- |@@ )/m.test(s);
 
-/** The whole detail, unwrapped and uncut. */
-function detailLines(req: PromptRequest): Line[] {
-  if (req.kind === "edit") return looksLikeDiff(req.detail) ? diffLines(req.detail) : addedLines(req.detail);
+/** The whole detail, uncut (a diff already wrapped to `width`, under its line numbers). */
+function detailLines(req: PromptRequest, width: number): Line[] {
+  if (req.kind === "edit") return looksLikeDiff(req.detail) ? diffLines(req.detail, Infinity, undefined, { width }) : addedLines(req.detail, Infinity, undefined, { width });
   return req.detail.replace(/\r\n/g, "\n").split("\n").map((l) => [seg(clean(l), req.kind === "shell" ? { bold: true } : {})]);
 }
 
@@ -59,7 +59,7 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   const theme = useTheme();
   const all = choices(request);
   const inner = Math.max(10, width - 4);
-  const detail = useMemo(() => wrapLines(detailLines(request), inner), [request, inner]);
+  const detail = useMemo(() => wrapLines(detailLines(request, inner), inner), [request, inner]);
 
   // Rows for the detail: what is left once the title and every option have theirs. When it is cut,
   // one of them shows where the view is.

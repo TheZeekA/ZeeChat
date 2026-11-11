@@ -24,6 +24,7 @@ export const STATUS_ROLES: readonly Role[] = ["warning", "error", "success"];
  * ruling R13): the background was assumed, not detected, and the theme wasn't chosen explicitly,
  * so a status role's colour may be unreadable (yellow on a white conhost): its text is drawn in
  * the terminal's own colour and only its leading marker (`opts.marker`) keeps the colour.
+ * Background roles have no colour in 16 colours (see BACKGROUND_ROLES).
  */
 export function themeColors(theme: Theme, depth: ColorDepth, background: Background, plainStatus = false): ThemeColors {
   const cache = new Map<Role, string | undefined>();
@@ -34,8 +35,18 @@ export function themeColors(theme: Theme, depth: ColorDepth, background: Backgro
     cache.set(role, out);
     return out;
   };
-  return (role, opts) => (plainStatus && !opts?.marker && STATUS_ROLES.includes(role) ? undefined : color(role));
+  return (role, opts) => {
+    if (depth === 16 && BACKGROUND_ROLES.includes(role)) return undefined;
+    return plainStatus && !opts?.marker && STATUS_ROLES.includes(role) ? undefined : color(role);
+  };
 }
+
+/**
+ * Background roles. In 16 colours they're left to the terminal: a dark tint maps to plain green or
+ * red (or black, or white) and would hide its own text (green on green) or fight the console's
+ * background, so diffs fall back to coloured text alone there.
+ */
+export const BACKGROUND_ROLES: readonly Role[] = ["diff_add_bg", "diff_remove_bg"];
 
 const DEFAULT: ThemeState = { colors: themeColors(DEFAULT_THEME, "16m", "dark"), glyphs: glyphs(false) };
 
