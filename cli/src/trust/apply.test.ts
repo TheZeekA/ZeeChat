@@ -6,7 +6,7 @@ import type { LoadedConfig } from "../config/load";
 import { pickModel } from "../config/model";
 import { CliState } from "../config/state";
 import { loadSettings } from "../settings/load";
-import { checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./apply";
+import { approvalsTrustedFor, checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./apply";
 import { TrustStore } from "./store";
 
 let root: string;
@@ -362,6 +362,18 @@ describe("gitTrustedFor", () => {
     expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf("C:/p"), "C:/p/sub")).toBe(true);
     expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf(), "C:/p")).toBe(true);
     expect(gitTrustedFor({ outcome: "safe", check: check("C:/p") }, storeOf("C:/p"), "C:/p")).toBe(false);
+  });
+});
+
+describe("approvalsTrustedFor", () => {
+  const check = (f: string) => ({ folder: f }) as TrustCheck;
+  const storeOf = (...known: string[]) => ({ knows: (f: string) => known.includes(f) });
+
+  it("trusted when the user trusted it now, or it has a trust record and safe settings weren't chosen", () => {
+    expect(approvalsTrustedFor({ outcome: "trusted", check: check("C:/p") }, storeOf())).toBe(true);
+    expect(approvalsTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf("C:/p"))).toBe(true);
+    expect(approvalsTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf())).toBe(false);
+    expect(approvalsTrustedFor({ outcome: "safe", check: check("C:/p") }, storeOf("C:/p"))).toBe(false);
   });
 });
 

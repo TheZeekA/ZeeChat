@@ -23,6 +23,8 @@ export interface CommandCtx {
   newSession(): void;
   exit(): void;
   showPermissions(): void;
+  /** `/auto`: shows auto-approve's state, or turns it on or off for the project. */
+  autoApprove(mode: "show" | "on" | "off"): void;
   /** `/theme`: the theme picker. */
   openThemePicker(): void;
   /** `/sessions`: the earlier sessions in this folder. */
@@ -80,7 +82,7 @@ export interface CommandDef {
 
 /** Built-in names a custom command can never take: this phase's and the ones later phases add. */
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
-  "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions",
+  "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions", "auto",
   "mcp", "lsp", "plugins", "init", "compact", "export", "help", "exit", "quit",
 ]);
 
@@ -111,6 +113,11 @@ export function builtinCommands(): CommandDef[] {
     b("export", "save this session as a Markdown file in the folder", async (_a, ctx) => ctx.notice(await ctx.exportSession()), { idle: true }),
     b("compact", "summarise the older part of the conversation to free up context", async (_a, ctx) => ctx.notice(await ctx.compact()), { idle: true }),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
+    b("auto", "auto-approve in this project: /auto on runs actions without asking, /auto off", (a, ctx) => {
+      const sub = a.trim().toLowerCase();
+      if (sub && sub !== "on" && sub !== "off") return ctx.notice(`/auto takes "on", "off" or nothing, not "${a.trim()}".`, "warn");
+      ctx.autoApprove(sub === "on" || sub === "off" ? sub : "show");
+    }),
     b("theme", "choose the colour theme (previews as you move)", (_a, ctx) => ctx.openThemePicker()),
     b("config", "show the settings in effect; /config reload rereads the files", (a, ctx) => {
       const sub = a.trim().toLowerCase();

@@ -285,6 +285,31 @@ function gitOutputIn(part: string[]): boolean {
   });
 }
 
+/**
+ * The rules "Always allow `<rules>` in this project" offers for `command`, or undefined when no
+ * first-words rule could cover it safely: it can't be split, a part's rule would name a whole
+ * runtime (`python`, `node`), or a part has an option no rule ever allows (`node -e`,
+ * `npm --script-shell`, `git diff --output`). Then only the exact text can be approved.
+ */
+export function alwaysRules(command: string): string[] | undefined {
+  const parts = splitCommand(command);
+  if (!parts || parts.length === 0) return undefined;
+  if (parts.some((p) => hasRunnerOption(p) || hasCodeFlag(p) || hasGitOutputOption(p))) return undefined;
+  const rules = [...new Set(parts.map(suggestRule).filter(Boolean))];
+  if (rules.length === 0 || rules.some(isBlanketRule)) return undefined;
+  return rules;
+}
+
+/**
+ * The text an exact-command approval is saved and compared as: trimmed, runs of spaces and tabs
+ * collapsed to one space, nothing else changed (case, quotes, line breaks and other characters
+ * stay), so a saved approval never covers a different command. A line break separates commands in
+ * PowerShell, so it is never folded into a space.
+ */
+export function exactCommand(command: string): string {
+  return command.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "").replace(/[ \t]+/g, " ");
+}
+
 function matches(part: string[], rule: string[]): boolean {
   if (runnerOptionIn(part) || codeFlagIn(part) || gitOutputIn(part)) return false;
   if (part.length < rule.length) return false;

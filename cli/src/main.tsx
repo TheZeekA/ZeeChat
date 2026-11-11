@@ -34,7 +34,7 @@ import { SETTINGS_FILE } from "./settings/schema";
 import { writeThemeSetting } from "./settings/writeTheme";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
-import { checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
+import { approvalsTrustedFor, checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
 import { openInEditor } from "./trust/open";
 import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
@@ -479,7 +479,13 @@ async function main(argv: string[]): Promise<number> {
   // Only PowerShell commands can be allowed without asking (cmd and other shells always ask).
   // "Always allow" approvals belong to the project (its settings file's folder or git root), not the exact start folder.
   const approvalsFolder = await projectRoot(folder, args.config ? undefined : resolved.check.project?.path);
-  const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shell.family, projectFolder: approvalsFolder });
+  // "Always allow" on every prompt and auto-approve need a trusted folder (a trust record, not safe settings).
+  const gate = new Gate(folder, store, prompts.ask, {
+    layers: ruleLayers,
+    shellFamily: shell.family,
+    projectFolder: approvalsFolder,
+    trusted: approvalsTrustedFor(resolved, trustStore),
+  });
 
   // Project instructions are read once per session (the system prompt stays byte-stable); /new rereads.
   const readInstructions = () => loadInstructionsSync({ folder, dataDir, settings, sources: loadedSettings.sources });
@@ -659,6 +665,7 @@ async function main(argv: string[]): Promise<number> {
       // Permission rules: now.
       const layers = ruleLayersOf(loadedSettings);
       gate.setLayers(layers);
+      gate.setTrusted(approvalsTrustedFor(r, trustStore));
       for (const l of layers) if (l.trusted) out.push(...validateRules(l));
       // Providers: from /new (the desktop's own settings stay as started: the MCP servers are those).
       let models: ModelChoice[] | undefined;
@@ -732,6 +739,7 @@ async function main(argv: string[]): Promise<number> {
         laterNotices={laterNotices}
         mask={masked}
         permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
+        autoApprove={{ on: () => gate.autoApprove, trusted: () => gate.isTrustedFolder, set: (on) => gate.setAutoApprove(on) }}
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
         gitStatus={() => gitStatus(folder, { trusted: gitTrusted })}

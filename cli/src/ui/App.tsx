@@ -13,7 +13,7 @@ import { expandTemplate } from "../commands/template";
 import type { ModelRef } from "../config/state";
 import type { HostClient } from "../host/client";
 import { findMentions } from "../mentions/resolve";
-import type { ListedRule } from "../permissions/gate";
+import { AUTO_NEEDS_TRUST, type ListedRule } from "../permissions/gate";
 import type { DiffStyle } from "./Diff";
 import { forgetFiles, mentionText } from "./FilePicker";
 import { Footer } from "./Footer";
@@ -98,6 +98,8 @@ export interface AppProps {
   mask?: (text: string) => string;
   /** `/permissions`: the gate's active rules, and removing a saved one. */
   permissions?: { list(): ListedRule[]; remove(rule: ListedRule): Promise<void> };
+  /** `/auto`: the project's auto-approve mode (the gate's), offered only in a trusted folder. */
+  autoApprove?: { on(): boolean; trusted(): boolean; set(on: boolean): Promise<void> };
   /** The slash commands: built-ins and custom ones (default: the built-ins). */
   commands?: CommandDef[];
   /**
@@ -172,6 +174,9 @@ export interface ConfigControl {
 }
 
 const CTRL_C_MS = 2000;
+/** Said when `/auto on` turns auto-approve on. */
+const AUTO_ON_TEXT =
+  "Auto-approve is on for this project: edits, shell commands and MCP tools run without asking. Paths outside the folder still ask, and your settings' deny and ask rules still apply. /auto off turns it off.";
 /** Header, three rules and the footer, plus one spare row so Ink never treats the frame as overflowing. */
 const CHROME_ROWS = 6;
 
@@ -243,6 +248,10 @@ export function App(props: AppProps) {
   const blockFocus = useBlockFocus(entries, thinking);
   const shells = useShellTimes();
   const [git, setGit] = useState<GitInfo | undefined>(undefined);
+  // Auto-approve lives in the gate (it can change from /auto, /permissions or a reload); read it
+  // at each render, and re-render after /auto changes it.
+  const [, setAutoSeq] = useState(0);
+  const autoOn = props.autoApprove?.on() ?? false;
   const [mcpNames, setMcpNames] = useState<string[]>([]);
   const [prompt, setPrompt] = useState<OpenPrompt | undefined>(() => prompts.current);
   const [picker, setPicker] = useState(false);
@@ -657,6 +666,33 @@ export function App(props: AppProps) {
       if (props.permissions) setPermsView(props.permissions.list());
       else addNotice("Permission rules aren't available here.", "warn");
     },
+    autoApprove: (mode) => {
+      const ctl = props.autoApprove;
+      if (!ctl) return addNotice("Auto-approve isn't available here.", "warn");
+      if (mode === "off") {
+        void ctl.set(false).then(
+          () => {
+            setAutoSeq((n) => n + 1);
+            addNotice("Auto-approve is off: actions ask as usual.");
+          },
+          (e: unknown) => addNotice(`Couldn't turn auto-approve off: ${e instanceof Error ? e.message : String(e)}`, "error"),
+        );
+        return;
+      }
+      if (!ctl.trusted()) return addNotice(AUTO_NEEDS_TRUST, "warn");
+      if (mode === "show") return addNotice(ctl.on() ? `Auto-approve is on for this project. /auto off turns it off.` : `Auto-approve is off for this project. /auto on turns it on.`);
+      void ctl.set(true).then(
+        () => {
+          setAutoSeq((n) => n + 1);
+          addNotice(AUTO_ON_TEXT, "warn");
+        },
+        (e: unknown) => {
+          // On for this run even when it couldn't be saved.
+          setAutoSeq((n) => n + 1);
+          addNotice(`Auto-approve is on for this run; couldn't save it: ${e instanceof Error ? e.message : String(e)}`, "warn");
+        },
+      );
+    },
     openSessionPicker: openSessions,
     openThemePicker: () => {
       if (props.theme) setThemeFrom(props.theme.current());
@@ -874,7 +910,7 @@ export function App(props: AppProps) {
   return (
     <Box flexDirection="column" width={columns}>
       <Box paddingX={1} width={columns}>
-        <Header width={width} folder={folder} model={modelLabel} agent={agentName} {...(git ? { git } : {})} />
+        <Header width={width} folder={folder} model={modelLabel} agent={agentName} auto={autoOn} {...(git ? { git } : {})} />
       </Box>
       {rule}
       <Box paddingX={1}>
@@ -1003,7 +1039,7 @@ export function App(props: AppProps) {
       </Box>
       {inputRule}
       <Box paddingX={1}>
-        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} nextAgent={nextAgentName} cycleKey={keyLabel(keybinds.agent_cycle.spec)} limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
+        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} nextAgent={nextAgentName} cycleKey={keyLabel(keybinds.agent_cycle.spec)} auto={autoOn} limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
       </Box>
     </Box>
   );
