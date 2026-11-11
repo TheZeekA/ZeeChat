@@ -168,15 +168,15 @@ export class Gate implements PermissionGate {
   private masksRule(command: string, parts: string[] | null): boolean {
     if (parts && this.powershell) {
       return parts.some((p) => {
-        const w = words(p);
-        const e = this.check("shell", [commandName(w[0] ?? ""), ...w.slice(1)].join(" ")).effect;
+        const e = this.check("shell", ruleForm(p)).effect;
         return e === "deny" || e === "ask";
       });
     }
     const text = command.replace(/\s+/g, " ").toLowerCase();
     return this.shellLimits().some((e) => {
       const lead = (e.bare ? "" : e.pattern.split("*")[0]).replace(/\s+/g, " ").trim().toLowerCase();
-      return lead !== "" && text.includes(lead);
+      // As whole words only: the rule `rm *` is not in `-Confirm` or `Format-Table`.
+      return lead !== "" && new RegExp(`(?:^|[\\s{(;|&'"])${escapeRegExp(lead)}(?=$|[\\s'"})])`).test(text);
     });
   }
 
@@ -500,6 +500,34 @@ export class Gate implements PermissionGate {
 }
 
 const DENY: PromptOption = { value: "deny", label: "Deny" };
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** git's global options that take the next word as their value (`git -C repo push`). */
+const GIT_OPTION_ARGS = new Set(["-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+
+/**
+ * A command part as the program sees it, for checking deny and ask rules against: quotes removed
+ * from every word (PowerShell strips them: `git 'push'` runs `git push`), the program without its
+ * path or extension (`C:\git\bin\git.exe` → `git`), and for git, the global options before the
+ * subcommand dropped (`git -C repo --no-pager push` → `git push`).
+ */
+function ruleForm(part: string): string {
+  const w = words(part).map((x) => x.replace(/["']/g, ""));
+  if (w.length === 0) return "";
+  const program = commandName(w[0]);
+  let rest = w.slice(1);
+  if (program === "git") {
+    let i = 0;
+    while (i < rest.length && rest[i].startsWith("-")) {
+      // `-C <path>` and `-c <name=value>` both take the next word (hence the lower-casing).
+      const opt = rest[i].includes("=") ? "" : rest[i].toLowerCase();
+      i += GIT_OPTION_ARGS.has(opt) ? 2 : 1;
+    }
+    rest = rest.slice(i);
+  }
+  return [program, ...rest].join(" ");
+}
 
 /** `/auto on` (and the gate) in a folder that isn't trusted. */
 export const AUTO_NEEDS_TRUST = "Auto-approve needs a trusted folder.";
