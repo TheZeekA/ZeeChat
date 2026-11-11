@@ -84,17 +84,19 @@ describe("writeThemeSetting", () => {
     expect(parse(await fs.readFile(file, "utf8"))).toEqual({ $schema: "file:///C:/s.json", theme: "ember" });
   });
 
-  it("a linked settings file stays linked", async () => {
+  it("always saves atomically: a hard link becomes its own file; a symbolic link stays", async () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     const real = path.join(dir, "dotfiles", "settings.json");
     await fs.mkdir(path.dirname(real), { recursive: true });
     await fs.writeFile(real, '{ "theme": "scarlet" }');
-    // Hard link (no privilege needed on NTFS).
+    // Hard link (no privilege needed on NTFS): never rewritten in place, so the save is a new file.
     await fs.link(real, file);
     await writeThemeSetting(file, "ocean");
-    expect(parse(await fs.readFile(real, "utf8")).theme).toBe("ocean");
-    expect((await fs.stat(file)).nlink).toBe(2);
-    // Symbolic link, where the system allows creating one.
+    expect(parse(await fs.readFile(file, "utf8")).theme).toBe("ocean");
+    expect((await fs.stat(file)).nlink).toBe(1);
+    expect(parse(await fs.readFile(real, "utf8")).theme).toBe("scarlet");
+    expect(await fs.readdir(path.dirname(file))).toEqual(["zeechat-terminal-settings.json"]);
+    // Symbolic link, where the system allows creating one: its target is replaced, the link stays.
     await fs.rm(file);
     try {
       await fs.symlink(real, file, "file");
@@ -110,7 +112,8 @@ describe("writeThemeSetting", () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     const broken = '{ "model": "a/b" "theme": "x" }';
     await fs.writeFile(file, broken);
-    await expect(writeThemeSetting(file, "ocean")).rejects.toThrow(/1:18/);
+    const err = await writeThemeSetting(file, "ocean").catch((e: Error) => e);
+    expect(String(err)).toContain(`${await fs.realpath(file)}:1:18`);
     expect(await fs.readFile(file, "utf8")).toBe(broken);
   });
 });
