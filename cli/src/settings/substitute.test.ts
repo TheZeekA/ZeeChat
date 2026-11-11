@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { substitute } from "./substitute";
+import fsSync from "node:fs";
+import { fileRefInside, substitute } from "./substitute";
 
 let dir: string;
 
@@ -85,5 +86,38 @@ describe("substitute", () => {
 
   it("text that only looks similar is left alone", () => {
     expect(substitute("{envX} {other:Y} $ARGUMENTS", dir, {}).value).toBe("{envX} {other:Y} $ARGUMENTS");
+  });
+});
+
+describe("restricted (untrusted project)", () => {
+  it("a network or device path is refused before any file system call", () => {
+    const calls = [
+      vi.spyOn(fsSync, "statSync"),
+      vi.spyOn(fsSync, "readFileSync"),
+      vi.spyOn(fsSync, "existsSync"),
+      vi.spyOn(fsSync, "lstatSync"),
+      vi.spyOn(fsSync.realpathSync, "native"),
+      vi.spyOn(fsSync, "realpathSync"),
+    ];
+    for (const ref of ["\\\\attacker\\share\\x", "//attacker/share/x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "Z:\\other-drive\\x", "~/.aws/credentials", "../outside"]) {
+      const r = substitute({ v: `{file:${ref}}` }, dir, {}, { restrictTo: dir });
+      expect(r.value).toEqual({ v: "" });
+      expect(r.warnings).toEqual([`{file:${ref}} is outside this folder and is used only after you trust it`]);
+    }
+    for (const spy of calls) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("a file inside the folder is read", async () => {
+    await fs.writeFile(path.join(dir, "in.txt"), "inside", "utf8");
+    expect(substitute({ v: "{file:in.txt}" }, dir, {}, { restrictTo: dir }).value).toEqual({ v: "inside" });
+  });
+});
+
+describe("fileRefInside", () => {
+  it("lexical check, then the real path", async () => {
+    await fs.writeFile(path.join(dir, "in.txt"), "x", "utf8");
+    expect(fileRefInside("in.txt", dir, dir)?.toLowerCase()).toBe((await fs.realpath(path.join(dir, "in.txt"))).toLowerCase());
+    expect(fileRefInside("..\\x", dir, dir)).toBeUndefined();
+    expect(fileRefInside("\\\\srv\\s\\x", dir, dir)).toBeUndefined();
   });
 });

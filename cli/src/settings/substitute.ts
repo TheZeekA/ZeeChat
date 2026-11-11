@@ -44,11 +44,28 @@ export function isInside(dir: string, file: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function resolveFile(ref: string, baseDir: string): string {
+export function resolveFile(ref: string, baseDir: string): string {
   const p = ref.trim();
   if (p === "~") return os.homedir();
   if (p.startsWith("~/") || p.startsWith("~\\")) return path.join(os.homedir(), p.slice(2));
   return path.resolve(baseDir, p);
+}
+
+/**
+ * The real path of a `{file:}` reference when it is inside `folder`, else undefined. The check is
+ * lexical first (no file system call): a UNC or device path (`\\server\…`, `\\?\…`, `\\.\…`), another
+ * drive or anything outside the folder is refused before anything is touched, so an untrusted
+ * project cannot make Windows contact a network share. Only a path that passes is resolved through
+ * links (real path) and checked again.
+ */
+export function fileRefInside(ref: string, baseDir: string, folder: string): string | undefined {
+  const lexical = resolveFile(ref, baseDir);
+  const root = path.resolve(folder);
+  const unc = (p: string) => p.startsWith("\\\\") || p.startsWith("//");
+  if (unc(ref.trim()) || (unc(lexical) && !unc(root))) return undefined;
+  if (!isInside(root, lexical)) return undefined;
+  const real = realOr(lexical);
+  return isInside(realOr(root), real) ? real : undefined;
 }
 
 const dotted = (p: (string | number)[]) =>
@@ -62,7 +79,7 @@ export function substitute(
 ): { value: unknown; warnings: string[]; pieces: SubstitutedPiece[] } {
   const warnings: string[] = [];
   const pieces: SubstitutedPiece[] = [];
-  const root = opts.restrictTo === undefined ? undefined : realOr(opts.restrictTo);
+  const root = opts.restrictTo;
   const warnOnce = (w: string) => {
     if (!warnings.includes(w)) warnings.push(w);
   };
@@ -71,11 +88,12 @@ export function substitute(
     const prefix = key ? `${key}: ` : "";
     let file = resolveFile(ref, baseDir);
     if (root !== undefined) {
-      file = realOr(file);
-      if (!isInside(root, file)) {
+      const inside = fileRefInside(ref, baseDir, root);
+      if (inside === undefined) {
         warnOnce(`${whole} is outside this folder and is used only after you trust it`);
         return { text: "" };
       }
+      file = inside;
     }
     return { text: readChecked(whole, file, prefix), file };
   };

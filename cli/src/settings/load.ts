@@ -62,7 +62,7 @@ export interface LoadedSettings {
 }
 
 /** Top-level keys whose strings are not substituted yet: nothing reads them until a later phase. */
-const NOT_YET_SUBSTITUTED = new Set(["agents", "lsp", "formatter", "plugins"]);
+export const NOT_YET_SUBSTITUTED: ReadonlySet<string> = new Set(["agents", "lsp", "formatter", "plugins"]);
 
 type Issue = z.core.$ZodIssue;
 type AnySchema = z.core.$ZodType;
@@ -367,7 +367,10 @@ async function readSource(
     collectSecretPieces(r.pieces, secrets);
     // Files inside the project can change after trust: their content (hashed) is part of trust.
     for (const piece of r.pieces) {
-      if (root === undefined || piece.kind !== "file" || !piece.file || !isInside(root, realOr(piece.file))) continue;
+      if (root === undefined || piece.kind !== "file" || !piece.file) continue;
+      // Lexical check first: a path outside the folder (a network share too) is never resolved here.
+      if (!isInside(path.resolve(project!.folder), piece.file) && !isInside(root, piece.file)) continue;
+      if (!isInside(root, realOr(piece.file))) continue;
       const key = JSON.stringify(piece.path);
       fileDigests[key] = createHash("sha256")
         .update(`${fileDigests[key] ?? ""}\0${piece.value}`)

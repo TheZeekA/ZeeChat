@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { editorCommand, findProgram, launchSpec } from "./open";
+import { editorCommand, findProgram, launchSpec, openPlan } from "./open";
 
 describe("editorCommand", () => {
   const file = "C:\\repo\\.zeechat\\settings.json";
@@ -47,5 +48,31 @@ describe("launchSpec", () => {
     expect(launchSpec("ed", ["f"], env())?.args).toEqual(["f"]);
     expect(launchSpec("nope", ["f"], env())).toBeUndefined();
     expect(launchSpec(path.join(dir, "ed.exe"), ["f"], env())?.cmd).toBe(path.join(dir, "ed.exe"));
+  });
+
+  it("never passes a path with cmd metacharacters through cmd /c: Notepad, directly, instead", () => {
+    const e = { ...env(), EDITOR: "code", SystemRoot: "C:\\Windows" };
+    for (const bad of ["C:\\src\\x&evil&y\\.zeechat\\settings.json", "C:\\a|b\\s.json", "C:\\%PATH%\\s.json", "C:\\a^b\\s.json", "C:\\(x)\\s.json", "C:\\a!b\\s.json"]) {
+      expect(launchSpec("code", [bad], e)).toBeUndefined();
+      expect(openPlan(bad, e, false)).toEqual([{ cmd: "C:\\Windows\\System32\\notepad.exe", args: [bad], cwd: "C:\\Windows\\System32" }]);
+    }
+    // A clean path still uses the shim.
+    expect(openPlan("C:\\src\\ok\\s.json", e, false)[0].args.slice(0, 2)).toEqual(["/d", "/c"]);
+  });
+
+  it("nothing is started with the project folder (or the process folder) as its working folder", () => {
+    const e = { ...env(), EDITOR: "code", SystemRoot: "C:\\Windows" };
+    const plans = [...openPlan("C:\\src\\ok\\s.json", e, false), ...openPlan("C:\\src\\ok\\.zeechat\\commands", e, true), ...openPlan("C:\\x\\s.json", { SystemRoot: "C:\\Windows" }, false)];
+    for (const p of plans) {
+      expect(p.cwd).toBe("C:\\Windows\\System32");
+      expect(path.isAbsolute(p.cmd)).toBe(true);
+    }
+  });
+
+  it("relative PATH entries are never searched", () => {
+    const stat = vi.spyOn(fsSync, "statSync");
+    expect(findProgram("code", { PATH: `.;sub\\dir;${dir}`, PATHEXT: ".CMD" })?.toLowerCase()).toBe(path.join(dir, "code.cmd").toLowerCase());
+    for (const [p] of stat.mock.calls) expect(path.isAbsolute(String(p))).toBe(true);
+    stat.mockRestore();
   });
 });
