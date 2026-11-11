@@ -6,6 +6,7 @@
 //   adds reasoning_content deltas; mentioning "code" streams a python fence + table.
 //   With the terminal agent's tools (read/edit/shell) and "agent-smoke" in the last user message:
 //   read hello.txt, edit world → ZeeChat, shell `Get-Content hello.txt`, then "Done." (one per round).
+//   "long-smoke" in the user's message streams a long markdown reply (≈ 10 s) for flicker checks.
 import http from "node:http";
 
 const sse = (res, obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
@@ -76,6 +77,12 @@ http
         }
       } else if (/title/i.test(text) && json.max_tokens && json.max_tokens <= 64) {
         await say("Mock Chat Title");
+      } else if (last?.role === "user" && /long-smoke/i.test(text)) {
+        // A long reply (≈ 10 s of streaming, far taller than a terminal) for flicker checks.
+        const lines = Array.from({ length: 120 }, (_, i) =>
+          i % 15 === 0 ? `\n## Section ${i / 15 + 1}\n` : `- Line ${i + 1}: the quick brown fox jumps over the lazy dog, **steadily**.`,
+        );
+        await say(lines.join("\n"), 10);
       } else if (last?.role === "tool") {
         await say("Based on the search results, here is a summary: **the tool loop works**. Sources: " + (last.content ?? "").slice(0, 80));
       } else if (hasTools && /search/i.test(text)) {
