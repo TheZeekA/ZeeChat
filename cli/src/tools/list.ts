@@ -6,6 +6,23 @@ import { guardPath, withoutHidden } from "./paths";
 
 const MAX_ENTRIES = 1000;
 
+/**
+ * A folder's entries as `list` returns them (folders first with `/`, files hidden by read rules
+ * left out, at most 1000). `count` is how many entries are shown. Throws like `fs.readdir`.
+ */
+export async function folderListing(permissions: FileToolDeps["permissions"], abs: string): Promise<{ result: string; count: number }> {
+  const { kept: entries, note } = withoutHidden(permissions, await fs.readdir(abs, { withFileTypes: true }), (e) => path.join(abs, e.name), "listed");
+  const tail = note ? `\n\n${note}` : "";
+  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
+  const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort(byName);
+  const files = entries.filter((e) => !e.isDirectory()).map((e) => e.name).sort(byName);
+  const all = [...dirs.map((d) => d + "/"), ...files];
+  if (all.length === 0) return { result: `(empty folder)${tail}`, count: 0 };
+  const shown = all.slice(0, MAX_ENTRIES).join("\n");
+  const count = Math.min(all.length, MAX_ENTRIES);
+  return { result: (all.length > MAX_ENTRIES ? `${shown}\n\n(showing ${MAX_ENTRIES} of ${all.length} entries)` : shown) + tail, count };
+}
+
 export function createListTool(deps: FileToolDeps): Tool {
   return {
     definition: {
@@ -23,15 +40,7 @@ export function createListTool(deps: FileToolDeps): Tool {
       const g = await guardPath(deps.root, deps.permissions, "list", strArg(args, "path") || ".");
       if (!g.ok) return g.result;
       try {
-        const { kept: entries, note } = withoutHidden(deps.permissions, await fs.readdir(g.abs, { withFileTypes: true }), (e) => path.join(g.abs, e.name), "listed");
-        const tail = note ? `\n\n${note}` : "";
-        const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
-        const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort(byName);
-        const files = entries.filter((e) => !e.isDirectory()).map((e) => e.name).sort(byName);
-        const all = [...dirs.map((d) => d + "/"), ...files];
-        if (all.length === 0) return `(empty folder)${tail}`;
-        const shown = all.slice(0, MAX_ENTRIES).join("\n");
-        return (all.length > MAX_ENTRIES ? `${shown}\n\n(showing ${MAX_ENTRIES} of ${all.length} entries)` : shown) + tail;
+        return (await folderListing(deps.permissions, g.abs)).result;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "ENOTDIR") return `Error: ${g.shown} is a file; use read`;
         return `Error: ${errMessage(e)}`;

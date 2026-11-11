@@ -369,6 +369,7 @@ async function main(argv: string[]): Promise<number> {
       laterNotices={laterNotices}
       permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
       commands={commands}
+      files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
     />,
     RENDER_OPTIONS,
   );

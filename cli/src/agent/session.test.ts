@@ -508,4 +508,24 @@ describe("AgentSession", () => {
     expect(s.currentModel).toEqual({ providerId: "p", modelId: "m" });
     await s.dispose();
   });
+
+  it("attachments join the user message; attach resolves mentions with the turn model's vision", async () => {
+    const two: LoadedConfig = {
+      ...config(),
+      providers: [{ cfg: { ...cfg(), models: [{ id: "m", label: "M" }, { id: "eyes", label: "Eyes", vision: true }] }, apiKey: "sk-test" }],
+    };
+    await fs.writeFile(path.join(folder, "a.txt"), "alpha\n");
+    await fs.writeFile(path.join(folder, "p.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const { run, seen } = fakeRunTurn();
+    const s = session({ runTurn: run, config: two });
+    const blind = await s.attach(["a.txt", "p.png"]);
+    expect(blind.labels).toEqual(["a.txt (1 lines)"]);
+    expect(blind.notices).toEqual(["@p.png is an image, and this model can't see images; not attached"]);
+    const eyes = await s.attach(["p.png"], { providerId: "p", modelId: "eyes" });
+    expect(eyes.parts[0]).toMatchObject({ type: "image", mime: "image/png" });
+    await s.send("look @a.txt", recordingUi().ui, { attachments: blind.parts });
+    const user = seen[0].messages[seen[0].messages.length - 1];
+    expect(user.parts).toEqual([{ type: "text", text: "look @a.txt" }, ...blind.parts]);
+    await s.dispose();
+  });
 });
