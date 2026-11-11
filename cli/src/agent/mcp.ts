@@ -77,11 +77,11 @@ export const hasMcpServers = (config: LoadedConfig, extra?: McpSettings) =>
  * servers. Their tools are registered in the engine's tool registry (where the session picks them
  * up) and returned. A server that fails is reported as "<name>: <reason>" (callers mask secrets).
  */
-export async function startMcp(config: LoadedConfig, extra?: McpSettings): Promise<{ tools: Tool[]; errors: string[] }> {
+export async function startMcp(config: LoadedConfig, extra?: McpSettings): Promise<{ tools: Tool[]; errors: string[]; servers: string[] }> {
   await listenForExits();
   const start = async (s: McpServerConfig, env: () => Promise<Record<string, string>>) => {
     try {
-      return { tools: await startMcpServer({ ...s, env: await env() }) };
+      return { tools: await startMcpServer({ ...s, env: await env() }), name: s.name };
     } catch (e) {
       return { error: `${s.name}: ${toAppError(e).message}` };
     }
@@ -93,6 +93,8 @@ export async function startMcp(config: LoadedConfig, extra?: McpSettings): Promi
   return {
     tools: results.flatMap((r) => r.tools ?? []),
     errors: results.flatMap((r) => (r.error ? [r.error] : [])),
+    /** The servers that started, by name (the welcome view lists them). */
+    servers: results.flatMap((r) => (r.name !== undefined ? [r.name] : [])),
   };
 }
 

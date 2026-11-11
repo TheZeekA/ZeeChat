@@ -61,7 +61,7 @@ describe("glyphs through the UI", () => {
       </ThemeProvider>,
     );
     expect(lastFrame()).toMatch(/^\* edit\s+src\/a\.ts\s+\+3 -1$/);
-    const lines = entryLines({ kind: "user", id: "u", text: "hi", attachments: ["a.txt (3 lines)"] }, 40, false, glyphs(true));
+    const lines = entryLines({ kind: "user", id: "u", text: "hi", attachments: ["a.txt (3 lines)"] }, 40, undefined, glyphs(true));
     expect(lines.map(plain)).toEqual(["> hi", "  + a.txt (3 lines)", ""]);
   });
 
@@ -196,7 +196,7 @@ describe("status text when the background is assumed (R13)", () => {
   });
 
   it("an error line keeps a coloured marker when its text is plain", () => {
-    const lines = entryLines({ kind: "notice", id: "n", text: "boom", tone: "error" }, 40, false);
+    const lines = entryLines({ kind: "notice", id: "n", text: "boom", tone: "error" }, 40);
     expect(plain(lines[0])).toBe("✗ boom");
     expect(lines[0][0]).toMatchObject({ role: "error", bold: true, marker: true });
     const colors = themeColors(theme("scarlet"), 16, "dark", true);

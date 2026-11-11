@@ -73,6 +73,8 @@ describe("startMcp with settings servers", () => {
 
     const started = await startMcp(config(), extra);
     expect(started.errors).toEqual([]);
+    expect(started.servers).toContain("playwright");
+    expect(started.servers).toHaveLength(2);
     const starts = fake.requests.filter((r) => r.cmd === "mcp_start").map((r) => (r.args as { config: Record<string, unknown> }).config);
     expect(starts.map((c) => c.id).sort()).toEqual(["settings:playwright", "srv"]);
     expect(starts.find((c) => c.id === "settings:playwright")).toMatchObject({
@@ -94,5 +96,6 @@ describe("startMcp with settings servers", () => {
     expect(started.tools).toEqual([]);
     expect(started.errors).toHaveLength(1);
     expect(started.errors[0]).toMatch(/^broken: /);
+    expect(started.servers).toEqual([]);
   });
 });

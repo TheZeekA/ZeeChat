@@ -1,7 +1,10 @@
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import type { ToolCall } from "./ToolLine";
-import { ToolLine, toolSummary } from "./ToolLine";
+import { ToolLine, canExpand, toolLines, toolSummary } from "./ToolLine";
+import { plain, textWidth } from "./lines";
+import { SPINNER_FRAMES } from "./Spinner";
+import { GLYPHS } from "./theme";
 
 const call = (name: string, args: Record<string, unknown>, result?: string, status: ToolCall["status"] = "done"): ToolCall => ({
   type: "tool_call",
@@ -43,5 +46,36 @@ describe("ToolLine", () => {
     const open = render(<ToolLine call={c} expanded />).lastFrame() ?? "";
     expect(open).toContain("-old line");
     expect(open).toContain("+new line");
+  });
+
+  it("tool line icons per state", () => {
+    const line = (c: ToolCall) => plain(toolLines(c, false, 80)[0]);
+    expect(line(call("read", { path: "src/server.ts" }, "1\ta\n2\tb"))).toMatch(/^● read {3}src\/server\.ts +2 lines$/);
+    expect(line(call("read", { path: "a" }, "Error: no such file", "error"))).toMatch(/^✗ read /);
+    expect(line(call("edit", { path: "a" }, "The user declined this action."))).toMatch(/^⊘ edit .*declined$/);
+    const spinning = line(call("read", { path: "a" }, undefined, "running"));
+    expect(SPINNER_FRAMES.fancy).toContain(spinning[0]);
+    expect(spinning).toMatch(/^. read /);
+    // right-aligned: the result ends the line at the full width
+    for (const c of [call("read", { path: "src/server.ts" }, "1\ta"), call("grep", { pattern: "x".repeat(200) }, "No matches found.")]) {
+      expect(textWidth(line(c))).toBe(80);
+    }
+    expect(plain(toolLines(call("read", { path: "a" }, "x", "error"), false, 80, GLYPHS.ascii)[0])).toMatch(/^x read /);
+  });
+
+  it("shell elapsed time", () => {
+    const running = call("shell", { command: "npm test" }, undefined, "running");
+    expect(plain(toolLines(running, false, 80, GLYPHS.fancy, { elapsed: 7 })[0])).toMatch(/shell  npm test +7s$/);
+    const done = call("shell", { command: "npm test" }, "Exit code: 0\nok");
+    expect(plain(toolLines(done, false, 80, GLYPHS.fancy, { elapsed: 6 })[0])).toMatch(/npm test +exit 0 · 6s$/);
+    expect(plain(toolLines(done, false, 80)[0])).toMatch(/exit 0$/);
+  });
+
+  it("marks the focused block and which blocks expand", () => {
+    const c = call("edit", { path: "src/a.ts", old_string: "a", new_string: "b" }, "Edited src/a.ts: +1 −1 lines");
+    expect(canExpand(c)).toBe(true);
+    expect(canExpand(call("read", { path: "a" }, "1\ta"))).toBe(false);
+    expect(toolLines(c, false, 80, GLYPHS.fancy, { focused: true })[0].some((s) => s.inverse)).toBe(true);
+    expect(toolLines(c, false, 80)[0].some((s) => s.inverse)).toBe(false);
   });
 });
