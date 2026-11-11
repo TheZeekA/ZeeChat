@@ -25,6 +25,8 @@ export interface Seg {
    * (and only where the terminal supports links): it is written to the terminal as is.
    */
   link?: string;
+  /** The code block this row belongs to (its id in the transcript's block map), so a click on it can copy the block. */
+  block?: string;
 }
 export type Line = Seg[];
 
@@ -146,7 +148,8 @@ function sameStyle(a: Seg, b: Seg): boolean {
     a.inverse === b.inverse &&
     a.underline === b.underline &&
     a.bg === b.bg &&
-    a.link === b.link
+    a.link === b.link &&
+    a.block === b.block
   );
 }
 

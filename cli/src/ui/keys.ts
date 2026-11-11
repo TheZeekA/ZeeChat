@@ -16,6 +16,8 @@ export type Key =
   | { kind: "newline"; alt?: boolean }
   /** Any other Ctrl+letter (lower case), for keybinds. */
   | { kind: "ctrl"; letter: string }
+  /** A left-button press (SGR mouse report), 1-based screen column and row. Releases and drags are not keys. */
+  | { kind: "click"; x: number; y: number }
   | {
       kind:
         | "backtab"
@@ -37,7 +39,7 @@ export type Key =
         | "clearline";
     };
 
-type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" } | { kind: "newline" } | { kind: "ctrl" }>["kind"];
+type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" } | { kind: "newline" } | { kind: "ctrl" } | { kind: "click" }>["kind"];
 
 const SEQUENCES: Record<string, Simple> = {
   "\x1b": "escape",
@@ -85,9 +87,11 @@ export function createKeyDecoder() {
     if (simple) return [{ kind: simple }];
     const arrow = /^\x1b(?:\[|O|\[1;\d+)([ABCDHF])$/.exec(ev);
     if (arrow) return [{ kind: ARROWS[arrow[1]] }];
-    const mouse = /^\x1b\[<(\d+);\d+;\d+[Mm]$/.exec(ev);
+    const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(ev);
     if (mouse) {
       const b = Number(mouse[1]) & ~(4 | 8 | 16);
+      // Only the press (`M`) of the left button; a release is `m`.
+      if (b === 0 && mouse[4] === "M") return [{ kind: "click", x: Number(mouse[2]), y: Number(mouse[3]) }];
       if (b === 64) return [{ kind: "wheelup" }];
       if (b === 65) return [{ kind: "wheeldown" }];
     }
