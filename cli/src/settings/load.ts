@@ -19,6 +19,7 @@ import path from "node:path";
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import type { z } from "zod";
 import { findProjectSettings, globalSettingsPath, projectFolder } from "./discover";
+import { maskSecrets } from "./mask";
 import { ENTRY_SCHEMAS, MAX_SHELL_TIMEOUT_MS, MCP_SERVER_SCHEMA, Settings, SettingsShape, type ZSettings } from "./schema";
 import { isInside, substitute, type SubstitutedPiece } from "./substitute";
 
@@ -414,11 +415,7 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
   }
 
   // Belt and braces: no warning may carry a secret, whatever produced it.
-  const longestFirst = [...secretValues].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
-  const masked = warnings.map((w) => {
-    for (const s of longestFirst) w = w.split(s).join("••••");
-    return w;
-  });
+  const masked = warnings.map((w) => maskSecrets(w, secretValues));
 
   return {
     sources,

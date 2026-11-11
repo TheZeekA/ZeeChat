@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { NOT_YET_SUBSTITUTED } from "../settings/load";
+import { maskSecrets } from "../settings/mask";
 import type { ZSettings } from "../settings/schema";
 import { fileRefInside } from "../settings/substitute";
 
@@ -178,8 +179,7 @@ export interface RiskyOptions {
 export async function riskyParts(project: ZSettings, folder: string, opts: RiskyOptions = {}): Promise<RiskyPart[]> {
   const { raw, fileDigests = {}, secrets } = opts;
   const parts: RiskyPart[] = [];
-  const masks = [...(secrets ?? [])].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
-  const mask = (s: string) => masks.reduce((acc, m) => acc.split(m).join("••••"), s);
+  const mask = (s: string) => maskSecrets(s, secrets ?? []);
   const add = (kind: RiskyKind, key: string, label: string) =>
     parts.push({ kind, key, label: mask(label), id: createHash("sha256").update(`${key}\n${label}`).digest("hex") });
 
