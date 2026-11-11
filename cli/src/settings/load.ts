@@ -12,8 +12,8 @@ import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import type { z } from "zod";
 import { findProjectSettings, globalSettingsPath } from "./discover";
 import { mergeSettings } from "./merge";
-import { DEFAULTS, Settings, SettingsShape, type ZSettings } from "./schema";
-import { substitute } from "./substitute";
+import { DEFAULTS, ENTRY_SCHEMAS, MAX_SHELL_TIMEOUT_MS, MCP_SERVER_SCHEMA, Settings, SettingsShape, type ZSettings } from "./schema";
+import { substitute, type SubstitutedPiece } from "./substitute";
 
 export interface SettingsSource {
   scope: "global" | "project" | "flag";
@@ -134,7 +134,8 @@ function issueText(issue: Issue): string {
     case "invalid_value":
       return `must be one of ${issue.values.map((v) => JSON.stringify(v)).join(", ")}`;
     case "too_small":
-      return issue.origin === "array" ? `needs at least ${String(issue.minimum)} item(s)` : `must be at least ${String(issue.minimum)}`;
+      if (issue.origin === "array") return `needs at least ${String(issue.minimum)} item(s)`;
+      return issue.inclusive === false ? `must be more than ${String(issue.minimum)}` : `must be at least ${String(issue.minimum)}`;
     case "too_big":
       return issue.origin === "array" ? `allows at most ${String(issue.maximum)} item(s)` : `must be at most ${String(issue.maximum)}`;
     case "invalid_format":
@@ -150,7 +151,7 @@ function issueText(issue: Issue): string {
  * One line for one zod issue, with the full key path. Unknown keys get a did-you-mean (Levenshtein
  * ≤ 2 against the keys allowed at that level). Never includes the value from the file.
  */
-export function describeError(file: string, issue: Issue): string {
+export function describeError(file: string, issue: Issue, ignored?: string): string {
   const where = dotted(issue.path);
   if (issue.code === "unrecognized_keys") {
     const known = knownKeysAt(issue.path);
@@ -168,7 +169,8 @@ export function describeError(file: string, issue: Issue): string {
       })
       .join("\n");
   }
-  const section = issue.path.length > 0 ? `; "${String(issue.path[0])}" ignored.` : ".";
+  const what = ignored ?? (issue.path.length > 0 ? String(issue.path[0]) : undefined);
+  const section = what ? `; "${what}" ignored.` : ".";
   return `${file}: ${where ? `${where}: ` : ""}${issueText(issue)}${section}`;
 }
 
@@ -187,33 +189,69 @@ function withoutKeys(value: unknown, path: readonly PropertyKey[], keys: string[
   return value;
 }
 
-/** Validates each top-level key on its own; unknown nested keys are dropped, other errors drop the section. */
+type Parsed = { ok: true; data: unknown } | { ok: false };
+
+/**
+ * Validates `value` (found at `at`) against `schema`. Unknown keys are dropped with a did-you-mean
+ * and the rest kept; any other error drops the whole value with one warning naming `at`.
+ */
+function validateValue(file: string, schema: AnySchema, value: unknown, at: (string | number)[], warnings: string[]): Parsed {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const r = (schema as z.ZodType).safeParse(value);
+    if (r.success) return { ok: true, data: r.data };
+    const issues = r.error.issues.map((i) => ({ ...i, path: [...at, ...i.path] }) as Issue);
+    const unknown = issues.filter((i): i is Extract<Issue, { code: "unrecognized_keys" }> => i.code === "unrecognized_keys");
+    for (const i of unknown) warnings.push(describeError(file, i));
+    const other = issues.find((i) => i.code !== "unrecognized_keys");
+    if (other) {
+      warnings.push(describeError(file, other, dotted(at)));
+      return { ok: false };
+    }
+    for (const i of unknown) value = withoutKeys(value, i.path.slice(at.length), i.keys);
+  }
+  return { ok: false };
+}
+
+/** A record of named entries, one entry at a time: a bad entry is dropped, the others kept. */
+function validateEntries(file: string, entry: AnySchema, obj: Record<string, unknown>, at: string[], warnings: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, v] of Object.entries(obj)) {
+    const r = validateValue(file, entry, v, [...at, name], warnings);
+    if (r.ok) out[name] = r.data;
+  }
+  return out;
+}
+
+/** Validates each top-level key on its own (and each entry of a named record on its own). */
 function validate(file: string, obj: Record<string, unknown>, warnings: string[]): ZSettings {
   const out: Record<string, unknown> = {};
   const shape = SettingsShape as Record<string, AnySchema>;
-  for (const [key, original] of Object.entries(obj)) {
+  const entrySchemas = ENTRY_SCHEMAS as Record<string, AnySchema>;
+  for (const [key, value] of Object.entries(obj)) {
     const schema = Object.hasOwn(shape, key) ? shape[key] : undefined;
     if (!schema) {
       warnings.push(describeError(file, { code: "unrecognized_keys", keys: [key], path: [], message: "", input: obj } as Issue));
       continue;
     }
-    let value = original;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const r = (schema as z.ZodType).safeParse(value);
-      if (r.success) {
-        if (r.data !== undefined) out[key] = r.data;
-        break;
-      }
-      const issues = r.error.issues.map((i) => ({ ...i, path: [key, ...i.path] }) as Issue);
-      const unknown = issues.filter((i): i is Extract<Issue, { code: "unrecognized_keys" }> => i.code === "unrecognized_keys");
-      for (const i of unknown) warnings.push(describeError(file, i));
-      const other = issues.find((i) => i.code !== "unrecognized_keys");
-      if (other) {
-        warnings.push(describeError(file, other));
-        break;
-      }
-      for (const i of unknown) value = withoutKeys(value, i.path.slice(1), i.keys);
+    if (Object.hasOwn(entrySchemas, key) && isPlainObject(value)) {
+      out[key] = validateEntries(file, entrySchemas[key], value, [key], warnings);
+      continue;
     }
+    if (key === "mcp" && isPlainObject(value) && isPlainObject(value.servers)) {
+      const servers = validateEntries(file, MCP_SERVER_SCHEMA, value.servers, ["mcp", "servers"], warnings);
+      const rest = { ...value };
+      delete rest.servers;
+      const r = validateValue(file, schema, rest, [key], warnings);
+      if (r.ok) out[key] = { ...(r.data as object), servers };
+      continue;
+    }
+    const r = validateValue(file, schema, value, [key], warnings);
+    if (r.ok && r.data !== undefined) out[key] = r.data;
+  }
+  const shell = out.shell as { timeout?: number } | undefined;
+  if (shell?.timeout !== undefined && shell.timeout > MAX_SHELL_TIMEOUT_MS) {
+    warnings.push(`${file}: shell.timeout is more than 10m; using 10m.`);
+    shell.timeout = MAX_SHELL_TIMEOUT_MS;
   }
   return out as ZSettings;
 }
@@ -233,6 +271,19 @@ function collectSecrets(obj: Record<string, unknown>, into: Set<string>): void {
   }
   if (isPlainObject(obj.shell)) addAll(obj.shell.env);
   if (isPlainObject(obj.mcp)) for (const s of entries(obj.mcp.servers)) if (isPlainObject(s)) addAll(s.env);
+}
+
+/** `providers.*.api_key`, `providers.*.headers.*`, `shell.env.*`, `mcp.servers.*.env.*`. */
+export function isSecretPath(p: readonly (string | number)[]): boolean {
+  if (p[0] === "providers") return (p.length === 3 && p[2] === "api_key") || (p.length === 4 && p[2] === "headers");
+  if (p[0] === "shell") return p.length === 3 && p[1] === "env";
+  if (p[0] === "mcp") return p.length === 5 && p[1] === "servers" && p[3] === "env";
+  return false;
+}
+
+/** Each piece substituted into a secret field is a secret too (an error may echo just the token). */
+function collectSecretPieces(pieces: SubstitutedPiece[], into: Set<string>): void {
+  for (const piece of pieces) if (piece.value.length >= 4 && isSecretPath(piece.path)) into.add(piece.value);
 }
 
 // --- files --------------------------------------------------------------------------------------
@@ -283,6 +334,7 @@ async function readSource(
     const r = substitute({ [k]: v }, baseDir, env);
     substituted[k] = (r.value as Record<string, unknown>)[k];
     for (const w of r.warnings) warnings.push(`${file}: ${w}`);
+    collectSecretPieces(r.pieces, secrets);
   }
   collectSecrets(substituted, secrets);
   return { scope, path: file, raw, settings: validate(file, substituted, warnings) };
@@ -311,8 +363,9 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
   }
 
   // Belt and braces: no warning may carry a secret, whatever produced it.
+  const longestFirst = [...secretValues].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
   const masked = warnings.map((w) => {
-    for (const s of secretValues) if (s.length >= 4) w = w.split(s).join("••••");
+    for (const s of longestFirst) w = w.split(s).join("••••");
     return w;
   });
 
