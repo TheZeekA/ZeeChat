@@ -432,7 +432,7 @@ export class AgentSession {
     return {
       askEdit: (file, diff, tool) => race(() => gate.askEdit(file, diff, tool)),
       askShell: (command) => race(() => gate.askShell(command)),
-      askOutside: (tool, file) => race(() => gate.askOutside(tool, file)),
+      askOutside: (tool, file, via) => race(() => (via === undefined ? gate.askOutside(tool, file) : gate.askOutside(tool, file, via))),
       askMcp: (tool, args) => race(() => gate.askMcp(tool, args)),
       ...(gate.askTool ? { askTool: (tool: string, subject: string) => race(() => gate.askTool!(tool, subject)) } : {}),
       ...(gate.askRead ? { askRead: (tool: string, file: string) => race(() => gate.askRead!(tool, file)) } : {}),

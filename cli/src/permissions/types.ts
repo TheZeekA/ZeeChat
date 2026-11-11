@@ -7,8 +7,11 @@ export interface PermissionGate {
   /** An edit or write; `diff` is a unified diff (or the full content of a new file). */
   askEdit(path: string, diff: string, tool?: "edit" | "write"): Promise<Decision>;
   askShell(command: string): Promise<Decision>;
-  /** Any tool touching a path outside the project folder, reads included. */
-  askOutside(tool: string, path: string): Promise<Decision>;
+  /**
+   * Any tool touching a path outside the project folder, reads included. `via`: the link it was
+   * reached through (the path as given, already allowed), shown as `via → path`; rules match `path`.
+   */
+  askOutside(tool: string, path: string, via?: string): Promise<Decision>;
   askMcp(tool: string, args: unknown): Promise<Decision>;
   /** `fetch_url` (subject: the URL) or `web_search` (the query). Allowed unless a rule says otherwise. */
   askTool?(tool: string, subject: string): Promise<Decision>;

@@ -537,3 +537,53 @@ describe("UNC and device paths are asked about before any file-system access", (
     expect(events.slice(ask + 1)).toEqual([]);
   });
 });
+
+describe("an outside path through a link is re-checked by its real target", () => {
+  const slash = (p: string) => p.split(path.sep).join("/");
+  let tools2: string;
+  let secret: string;
+  let link: string;
+
+  beforeEach(async () => {
+    tools2 = path.join(tmp, "tools");
+    secret = path.join(tmp, "ssh");
+    await fs.mkdir(tools2);
+    await fs.mkdir(secret);
+    await fs.writeFile(path.join(secret, "id_rsa"), "PRIVATE KEY\n");
+    link = path.join(tools2, "x");
+    await fs.symlink(secret, link, "junction");
+  });
+
+  async function ruleGate(rules: Record<string, "allow" | "ask" | "deny">, answer: "once" | "deny" = "deny") {
+    const store = new PermissionStore(path.join(tmp, "data", "permissions.json"));
+    await store.load();
+    const asked: string[] = [];
+    const gate = new Gate(root, store, async (req) => (asked.push(req.detail), { option: answer }), {
+      layers: [{ source: "s.json", trusted: true, rules: { read: rules } }],
+    });
+    return { gate, asked };
+  }
+
+  it("an allow rule on the link's folder doesn't beat a deny rule on the target", async () => {
+    const { gate, asked } = await ruleGate({ [`${slash(tools2)}/**`]: "allow", [`${slash(secret)}/**`]: "deny" });
+    const out = await tools(gate).run("read", { path: path.join(link, "id_rsa") });
+    expect(out).toContain("not allowed by the user's settings");
+    expect(out).not.toContain("PRIVATE KEY");
+    expect(asked).toEqual([]);
+  });
+
+  it("allowing the link asks again, naming link → target", async () => {
+    const { gate, asked } = await ruleGate({}, "once");
+    const given = path.join(link, "id_rsa");
+    const target = path.join(secret, "id_rsa");
+    expect(await tools(gate).run("read", { path: given })).toBe("1\tPRIVATE KEY");
+    expect(asked).toEqual([given, `${given} → ${target}`]);
+  });
+
+  it("a plain outside file (no link) asks only once", async () => {
+    const { gate, asked } = await ruleGate({}, "once");
+    const plain = path.join(secret, "id_rsa");
+    expect(await tools(gate).run("read", { path: plain })).toBe("1\tPRIVATE KEY");
+    expect(asked).toEqual([plain]);
+  });
+});
