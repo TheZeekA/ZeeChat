@@ -312,7 +312,7 @@ export async function gitInfo(folder: string, opts: GitInfoOptions): Promise<Git
   } else if (noCommits) info.lastCommit = null;
 
   if (user) info.user = user;
-  const risk = await shellGitRisk(gitDir).catch(() => "this repository's settings can't be read in full");
+  const risk = await shellGitRisk(gitDir, top).catch(() => "this repository's settings can't be read in full");
   if (risk) info.shellRisk = risk;
   return info;
 }
@@ -350,8 +350,8 @@ export function classifyConnection(remote: string, host: string | undefined, r: 
 const TRANSPORT_RISKY = /sshcommand|gitproxy|askpass|uploadpack|receivepack|proxy|\bvcs\b|helper|\[\s*(credential|http)\b|extraheader|sslverify|cookiefile/i;
 
 /** Every config git reads from the repository (a linked worktree's common dir too) is free of TRANSPORT_RISKY keys. */
-async function transportSafe(gitDir: string): Promise<boolean> {
-  const texts = await repoConfigTexts(gitDir);
+async function transportSafe(gitDir: string, root: string): Promise<boolean> {
+  const texts = await repoConfigTexts(gitDir, root);
   return texts !== null && !texts.some((t) => TRANSPORT_RISKY.test(t));
 }
 
@@ -361,9 +361,9 @@ async function transportSafe(gitDir: string): Promise<boolean> {
  * how git connects (a credential helper, an ssh command, fsmonitor, a hooks path), or a hook is
  * installed (a file in `hooks` that isn't a `.sample`).
  */
-export async function shellGitRisk(gitDir: string): Promise<string | undefined> {
-  const texts = await repoConfigTexts(gitDir);
-  const dirs = await gitConfigDirs(gitDir);
+export async function shellGitRisk(gitDir: string, root: string): Promise<string | undefined> {
+  const texts = await repoConfigTexts(gitDir, root);
+  const dirs = await gitConfigDirs(gitDir, root);
   if (texts === null || !dirs) return "this repository's settings can't be read in full";
   if (texts.some((t) => TRANSPORT_RISKY.test(t) || /fsmonitor|hookspath/i.test(t))) return "this repository's settings set a credential helper, an ssh command, fsmonitor or a hooks path";
   for (const d of dirs) {
@@ -411,7 +411,7 @@ export async function checkConnection(folder: string, remote: GitRemote, opts: G
   if (!safeRemoteName(remote.name) || kind === "other") return { kind: "unavailable", text: `Can't check ${remote.name}: its URL isn't https or ssh.` };
   const repo = await hardenedRepo(folder, opts.trusted);
   if (!("top" in repo)) return { kind: "unavailable", text: REFUSED_TEXT };
-  if (!(await transportSafe(repo.gitDir))) return { kind: "unavailable", text: "This repository's config changes how git connects; check the connection with your own git tool." };
+  if (!(await transportSafe(repo.gitDir, repo.top))) return { kind: "unavailable", text: "This repository's config changes how git connects; check the connection with your own git tool." };
   const git = runnerFor(repo.top, pinnedEnv(opts.env ?? process.env, repo.top, repo.gitDir), opts);
   const base = opts.env ?? process.env;
   const ssh = batchSsh(base);
