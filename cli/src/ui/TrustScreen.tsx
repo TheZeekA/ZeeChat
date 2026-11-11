@@ -19,7 +19,8 @@ export interface TrustScreenProps {
   /** Set when the folder was trusted before: the parts that are new or different since. */
   changed?: RiskyPart[];
   file: string;
-  onChoice(c: TrustChoice): void;
+  /** For "show", may answer whether the editor started (true/false); the screen says so. */
+  onChoice(c: TrustChoice): void | boolean | Promise<boolean | void>;
   onCancel?(): void;
   width?: number;
   guardMs?: number;
@@ -34,12 +35,12 @@ const DEFAULT = 1;
 
 export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS }: TrustScreenProps) {
   const [sel, setSel] = useState(DEFAULT);
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState<boolean | undefined>(undefined);
   const [shownAt] = useState(() => Date.now());
 
   const choose = (c: TrustChoice) => {
-    if (c === "show") setOpened(true);
-    onChoice(c);
+    const r = onChoice(c);
+    if (c === "show") void Promise.resolve(r).then((ok) => setOpened(ok !== false), () => setOpened(false));
   };
 
   useKeys((k, { alone }) => {
@@ -66,7 +67,8 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   ];
   if (isChanged && parts.length > shown.length) lines.push([seg(`  (${parts.length - shown.length} already trusted)`, { dim: true })]);
   lines.push([], [seg("From ", { dim: true }), seg(clean(file))]);
-  if (opened) lines.push([seg(`Opened ${clean(file)} in your editor.`, { dim: true })]);
+  if (opened === true) lines.push([seg(`Opened ${clean(file)} in your editor.`, { dim: true })]);
+  if (opened === false) lines.push([seg(`Couldn't open an editor; open ${clean(file)} yourself.`, { dim: true })]);
   lines.push([], [seg("Trust this folder?", { bold: true })]);
   OPTIONS.forEach((o, i) => {
     const on = i === sel;

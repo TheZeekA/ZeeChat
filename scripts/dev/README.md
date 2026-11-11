@@ -13,6 +13,8 @@ Used for smoke-testing the running app without a real model or API key.
 
 Debug builds read `ZEECHAT_DATA_DIR` (if set) instead of the real app data folder, so smoke tests can use a throwaway database.
 
+`zeechat --check-settings` (hidden, not in `--help`) is a build check for the terminal's settings files: run in a folder, it starts the backend, loads the global and project settings files, prints the files found, the folder's trust status and the parts that can run programs (stdout), and the settings warnings (stderr), then exits 0 without needing an interactive terminal. It never trusts the folder (the project file is read as for an untrusted folder) and masks known secrets. With `cli\dist\zeechat.exe`, set `ZEECHAT_HOST` to `src-tauri\target\debug\zeechat-host.exe` so `ZEECHAT_DATA_DIR` is honoured.
+
 Example:
 
 ```

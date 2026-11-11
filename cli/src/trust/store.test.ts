@@ -66,6 +66,19 @@ describe("TrustStore", () => {
     expect(s.status("C:\\Proj", [mcp])).toBe("trusted");
   });
 
+  it("trusting re-reads the file first, so folders trusted elsewhere meanwhile are kept", async () => {
+    const a = new TrustStore(file);
+    const b = new TrustStore(file);
+    await a.load();
+    await b.load();
+    await a.trust("C:\\One", [allow]);
+    await b.trust("C:\\Two", [mcp]);
+    const c = new TrustStore(file);
+    await c.load();
+    expect(c.status("C:\\One", [allow])).toBe("trusted");
+    expect(c.status("C:\\Two", [mcp])).toBe("trusted");
+  });
+
   it("no risky parts is always trusted", async () => {
     const s = new TrustStore(file);
     await s.load();

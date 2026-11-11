@@ -17,6 +17,31 @@ export interface SubstitutedPiece {
   /** Key path of the string the piece was substituted into (array indexes are numbers). */
   path: (string | number)[];
   value: string;
+  kind: "env" | "file";
+  /** For `{file:}`: the file read (resolved, real path). */
+  file?: string;
+}
+
+export interface SubstituteOptions {
+  /**
+   * An untrusted project file (controller ruling R4): `{env:}` is not substituted and `{file:}`
+   * only reads files inside this folder (after resolving links); anything else is "" plus a warning.
+   */
+  restrictTo?: string;
+}
+
+const realOr = (p: string) => {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+/** Whether `file` (already real) is `dir` or inside it, case-insensitively (Windows). */
+export function isInside(dir: string, file: string): boolean {
+  const rel = path.relative(dir.toLowerCase(), file.toLowerCase());
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
 function resolveFile(ref: string, baseDir: string): string {
@@ -33,13 +58,29 @@ export function substitute(
   value: unknown,
   baseDir: string,
   env: NodeJS.ProcessEnv,
+  opts: SubstituteOptions = {},
 ): { value: unknown; warnings: string[]; pieces: SubstitutedPiece[] } {
   const warnings: string[] = [];
   const pieces: SubstitutedPiece[] = [];
+  const root = opts.restrictTo === undefined ? undefined : realOr(opts.restrictTo);
+  const warnOnce = (w: string) => {
+    if (!warnings.includes(w)) warnings.push(w);
+  };
 
-  const readFile = (whole: string, ref: string, key: string): string => {
+  const readFile = (whole: string, ref: string, key: string): { text: string; file?: string } => {
     const prefix = key ? `${key}: ` : "";
-    const file = resolveFile(ref, baseDir);
+    let file = resolveFile(ref, baseDir);
+    if (root !== undefined) {
+      file = realOr(file);
+      if (!isInside(root, file)) {
+        warnOnce(`${whole} is outside this folder and is used only after you trust it`);
+        return { text: "" };
+      }
+    }
+    return { text: readChecked(whole, file, prefix), file };
+  };
+
+  const readChecked = (whole: string, file: string, prefix: string): string => {
     let stat: fs.Stats;
     try {
       stat = fs.statSync(file);
@@ -65,9 +106,18 @@ export function substitute(
 
   const str = (s: string, p: (string | number)[]): string =>
     s.replace(PLACEHOLDER, (whole, kind: string, ref: string) => {
-      const v = kind === "env" ? (env[ref.trim()] ?? "") : readFile(whole, ref, dotted(p));
-      if (v !== "") pieces.push({ path: p, value: v });
-      return v;
+      if (kind === "env") {
+        if (root !== undefined) {
+          warnOnce(`${whole} is used only after you trust this folder`);
+          return "";
+        }
+        const v = env[ref.trim()] ?? "";
+        if (v !== "") pieces.push({ path: p, value: v, kind: "env" });
+        return v;
+      }
+      const { text, file } = readFile(whole, ref, dotted(p));
+      if (text !== "") pieces.push({ path: p, value: text, kind: "file", file });
+      return text;
     });
 
   const walk = (v: unknown, p: (string | number)[]): unknown => {

@@ -67,7 +67,7 @@ describe("configPath", () => {
     await fs.mkdir(path.join(root, "repo", ".git"));
     const other = await put("elsewhere/test-settings.json", '{ "theme": "ocean" }');
     const r = await loadSettings({ folder: path.join(root, "repo"), dataDir: path.join(root, "data"), configPath: other, env: {} });
-    expect(r.settings.theme).toBe("ocean");
+    expect(r.sources[0].settings.theme).toBe("ocean");
     expect(r.sources.map((s) => s.path)).toEqual([other]);
     expect(r.sources[0].scope).toBe("project");
   });

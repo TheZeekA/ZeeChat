@@ -67,8 +67,8 @@ describe("substitute", () => {
     await fs.writeFile(path.join(dir, "f.txt"), "FILE\n", "utf8");
     const r = substitute({ h: { auth: "Bearer {env:T}" }, l: ["{file:f.txt}", "{env:EMPTY}"] }, dir, { T: "tok", EMPTY: "" });
     expect(r.pieces).toEqual([
-      { path: ["h", "auth"], value: "tok" },
-      { path: ["l", 0], value: "FILE" },
+      { path: ["h", "auth"], value: "tok", kind: "env" },
+      { path: ["l", 0], value: "FILE", kind: "file", file: path.join(dir, "f.txt") },
     ]);
   });
 
