@@ -14,8 +14,13 @@ import { PermissionStore } from "../permissions/store";
 import type { Decision, PermissionGate, PromptAnswer } from "../permissions/types";
 import type { LoadedConfig } from "../config/load";
 import { startMcp, stopMcp } from "./mcp";
-import { AgentSession, sessionDir, type SessionUi } from "./session";
+import { fallbackTitle } from "../../../src/engine/title";
+import { AgentSession, sessionDir, type AgentSessionOptions, type SessionUi } from "./session";
 import { windowsPowerShellPath } from "../tools/shell";
+import { endReasoning } from "../../../src/engine/providers/openai";
+
+// Only the llama-server "Answer now" call is replaced.
+vi.mock("../../../src/engine/providers/openai", async (orig) => ({ ...(await orig<typeof import("../../../src/engine/providers/openai")>()), endReasoning: vi.fn() }));
 
 /** The shell by absolute path (a bare name is refused: R19). */
 const PS = windowsPowerShellPath();
@@ -179,6 +184,34 @@ describe("AgentSession", () => {
     expect(byName("shell").definition.description).toContain("Default timeout 45000 ms");
     expect(byName("read").definition.description).toContain("up to 20000 lines");
     await s.dispose();
+  });
+
+  it("records a snapshot of a file a tool writes, unless snapshots is false", async () => {
+    for (const on of [true, false]) {
+      const { run, seen } = fakeRunTurn();
+      const s = new AgentSession({
+        folder,
+        config: config(),
+        host: client,
+        gate: fakeGate().gate,
+        shell: { exe: PS, name: "PowerShell" },
+        ...(on ? {} : { settings: { snapshots: false } }),
+        model: { providerId: "p", modelId: "m" },
+        dataDir,
+        runTurn: run,
+      });
+      expect(!!s.snapshots).toBe(on);
+      await s.send("hi", recordingUi().ui);
+      if (s.snapshots) {
+        const f = path.join(folder, "f.txt");
+        await fs.writeFile(f, "old");
+        await seen[0].tools.find((t) => t.definition.name === "write")!.run({ path: "f.txt", content: "new" }, {} as never);
+        const turn = s.snapshots.turns()[0];
+        expect(turn.turnId).toBe(s.messages[0].id);
+        expect(turn.files[0].original).not.toBe("absent");
+      }
+      await s.dispose();
+    }
   });
 
   it("session file written atomically and readable", async () => {
@@ -544,5 +577,268 @@ describe("AgentSession", () => {
     expect(asked).toHaveLength(1);
     expect(r.parts).toEqual([]);
     await s.dispose();
+  });
+
+  describe("resume and titles", () => {
+    const sessionFile = (id: string) => path.join(sessionDir(dataDir, folder), `${id}.json`);
+    type TitleFn = NonNullable<AgentSessionOptions["titleFn"]>;
+    function titled(titleFn: TitleFn, extra: Partial<AgentSessionOptions> = {}) {
+      return new AgentSession({
+        folder,
+        config: config(),
+        host: client,
+        gate: fakeGate().gate,
+        shell: { exe: PS, name: "PowerShell 7" },
+        model: { providerId: "p", modelId: "m" },
+        dataDir,
+        runTurn: fakeRunTurn().run,
+        titleFn,
+        ...extra,
+      });
+    }
+    const withTitles = () => {
+      const titles: string[] = [];
+      const base = recordingUi();
+      return { ...base, titles, ui: { ...base.ui, onTitle: (t: string) => titles.push(t) } as SessionUi };
+    };
+
+    it("resume keeps the id, messages and summary and appends the next turn to the same file", async () => {
+      const first = session();
+      await first.send("first question", recordingUi().ui);
+      await first.dispose();
+      const stored = JSON.parse(await fs.readFile(sessionFile(first.id), "utf8"));
+      stored.summary = { text: "earlier stuff", throughId: "a1" };
+      stored.title = "Kept title";
+      stored.agent = "plan";
+      const resumed = new AgentSession({
+        folder,
+        config: config(),
+        host: client,
+        gate: fakeGate().gate,
+        shell: { exe: PS, name: "PowerShell 7" },
+        model: { providerId: "p", modelId: "m" },
+        dataDir,
+        // a new reply id: the stand-in's fixed "a1" would replace the stored first reply
+        runTurn: async (d) => {
+          const m = await fakeRunTurn().run(d);
+          const second = { ...m, id: "a2" };
+          d.onAssistant(second);
+          await d.persist(second);
+          return second;
+        },
+        resume: stored,
+      });
+      expect(resumed.id).toBe(first.id);
+      expect(resumed.title).toBe("Kept title");
+      expect(resumed.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+      await resumed.send("second question", recordingUi().ui);
+      await resumed.dispose();
+      expect(await fs.readdir(sessionDir(dataDir, folder))).toEqual([`${first.id}.json`]);
+      const saved = JSON.parse(await fs.readFile(sessionFile(first.id), "utf8"));
+      expect(saved.createdAt).toBe(stored.createdAt);
+      expect(saved.summary).toEqual({ text: "earlier stuff", throughId: "a1" });
+      expect(saved.title).toBe("Kept title");
+      expect(saved.agent).toBe("plan");
+      expect(saved.messages.map((m: Message) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    });
+
+    it("title comes from the small model after the first reply, once", async () => {
+      const calls: Array<{ model: string; text: string }> = [];
+      const titleFn: TitleFn = async (_a, _c, _k, model, text) => (calls.push({ model, text }), "Add health endpoint");
+      const small = { providerId: "p", modelId: "small" };
+      const cfgSmall = config();
+      cfgSmall.providers[0].cfg.models.push({ id: "small", label: "Small" });
+      const s = titled(titleFn, { smallModel: small, config: cfgSmall });
+      const ui = withTitles();
+      await s.send("add a /health endpoint", ui.ui);
+      await s.dispose();
+      expect(ui.titles).toEqual(["Add health endpoint"]);
+      expect(s.title).toBe("Add health endpoint");
+      expect(calls).toEqual([{ model: "small", text: "add a /health endpoint" }]);
+      expect(JSON.parse(await fs.readFile(sessionFile(s.id), "utf8")).title).toBe("Add health endpoint");
+      await s.send("and more", ui.ui);
+      await s.dispose();
+      expect(calls).toHaveLength(1);
+      expect(ui.titles).toHaveLength(1);
+    });
+
+    it("send does not wait for the title", async () => {
+      let release!: (t: string) => void;
+      const titleFn: TitleFn = () => new Promise<string>((r) => (release = r));
+      const s = titled(titleFn);
+      const ui = withTitles();
+      await s.send("hello there", ui.ui);
+      expect(ui.titles).toEqual([]);
+      release("Greeting");
+      await s.dispose();
+      expect(ui.titles).toEqual(["Greeting"]);
+      expect(JSON.parse(await fs.readFile(sessionFile(s.id), "utf8")).title).toBe("Greeting");
+    });
+
+    it("title falls back to the first user line when the model fails or returns nothing", async () => {
+      const text = "add a /health endpoint that returns the build and uptime";
+      for (const titleFn of [async () => "", async () => { throw new Error("boom"); }] as TitleFn[]) {
+        const s = titled(titleFn);
+        await s.send(text, withTitles().ui);
+        await s.dispose();
+        expect(s.title).toBe(fallbackTitle(text));
+        expect(JSON.parse(await fs.readFile(sessionFile(s.id), "utf8")).title).toBe(fallbackTitle(text));
+      }
+    });
+
+    it("title is cut to 6 words", async () => {
+      const s = titled(async () => "one two three four five six seven eight");
+      await s.send("hi", withTitles().ui);
+      await s.dispose();
+      expect(s.title).toBe("one two three four five six");
+    });
+
+    it("title text is masked", async () => {
+      const s = titled(async () => "Fix sk-test login", {});
+      const ui = withTitles();
+      await s.send("hi", ui.ui);
+      await s.dispose();
+      expect(ui.titles).toHaveLength(1);
+      expect(ui.titles[0]).not.toContain("sk-test");
+      expect(s.title).not.toContain("sk-test");
+      expect(await fs.readFile(sessionFile(s.id), "utf8")).not.toContain("sk-test");
+    });
+  });
+
+  describe("round-1 leftovers", () => {
+    const withFlavor = (flavor?: "llamacpp"): LoadedConfig => {
+      const c = config();
+      c.providers = [{ cfg: { ...cfg(), ...(flavor ? { flavor } : {}), baseUrl: "http://127.0.0.1:1/v1" }, apiKey: "sk-test" }];
+      return c;
+    };
+    const BUDGET = "Thinking passed the model's reasoning budget; press Esc to stop it.";
+
+    it("a reasoning budget hit on a llama-server model calls endReasoning with the live completion id", async () => {
+      vi.mocked(endReasoning).mockResolvedValue("ok");
+      const { ui, notices } = recordingUi();
+      const s = session({
+        config: withFlavor("llamacpp"),
+        runTurn: async (d) => {
+          d.onLive?.({ completionId: "c-1" });
+          d.onReasoningBudget?.(500);
+          await Promise.resolve();
+          return fakeRunTurn().run(d);
+        },
+      });
+      await s.send("hi", ui);
+      expect(endReasoning).toHaveBeenCalledTimes(1);
+      expect(endReasoning).toHaveBeenCalledWith(expect.objectContaining({ id: "p" }), "sk-test", "c-1", "m");
+      expect(notices).not.toContain(BUDGET);
+      await s.dispose();
+    });
+
+    it("elsewhere it shows 'Thinking passed the model's reasoning budget; press Esc to stop it.' once per turn", async () => {
+      vi.mocked(endReasoning).mockClear();
+      const { ui, notices } = recordingUi();
+      let turns = 0;
+      const s = session({
+        config: withFlavor(),
+        runTurn: async (d) => {
+          turns++;
+          d.onReasoningBudget?.(500);
+          d.onReasoningBudget?.(500);
+          return fakeRunTurn().run(d);
+        },
+      });
+      await s.send("hi", ui);
+      expect(notices.filter((n) => n === BUDGET)).toHaveLength(1);
+      await s.send("again", ui);
+      expect(notices.filter((n) => n === BUDGET)).toHaveLength(2);
+      expect(turns).toBe(2);
+      expect(endReasoning).not.toHaveBeenCalled();
+      await s.dispose();
+    });
+
+    it("an assistant message that ended in context_overflow is not sent back in later turns", async () => {
+      const seen: RunnerDeps[] = [];
+      const s = session({
+        runTurn: async (d) => {
+          seen.push(d);
+          const m: Message = {
+            id: `a${seen.length}`,
+            conversationId: d.conv.id,
+            role: "assistant",
+            createdAt: 2,
+            parentId: d.messages[d.messages.length - 1].id,
+            parts: [{ type: "text", text: seen.length === 1 ? "The context is full." : "fine" }],
+            ...(seen.length === 1 ? { meta: { finishReason: "context_overflow", error: "too long" } } : {}),
+          };
+          d.onAssistant(m);
+          await d.persist(m);
+          return m;
+        },
+      });
+      await s.send("one", recordingUi().ui);
+      await s.send("two", recordingUi().ui);
+      // Roles keep alternating (llama-server chat templates refuse two user messages in a row).
+      expect(seen[1].messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+      expect(seen[1].messages[1].parts).toEqual([{ type: "text", text: "(This reply was cut off: the context window was full.)" }]);
+      expect(JSON.stringify(seen[1].messages)).not.toContain("The context is full.");
+      // the transcript (and the saved file) keep it
+      expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+      expect(await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8")).toContain("The context is full.");
+      await s.dispose();
+    });
+
+    it("an engine overflow summary is saved masked", async () => {
+      const s = session({
+        runTurn: async (d) => {
+          await d.onSummary?.({ text: "the key is sk-test, remember it", throughId: d.messages[0].id, createdAt: 1 });
+          const m: Message = {
+            id: "a1",
+            conversationId: d.conv.id,
+            role: "assistant",
+            createdAt: 2,
+            parentId: d.messages[d.messages.length - 1].id,
+            parts: [{ type: "text", text: "ok" }],
+          };
+          d.onAssistant(m);
+          await d.persist(m);
+          return m;
+        },
+      });
+      await s.send("one", recordingUi().ui);
+      await s.dispose();
+      const saved = await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8");
+      expect(saved).toContain("the key is ");
+      expect(saved).not.toContain("sk-test");
+    });
+
+    it("an overflow reply that made tool calls keeps them after the cut-off text", async () => {
+      const seen: RunnerDeps[] = [];
+      const s = session({
+        runTurn: async (d) => {
+          seen.push(d);
+          const first = seen.length === 1;
+          const m: Message = {
+            id: `a${seen.length}`,
+            conversationId: d.conv.id,
+            role: "assistant",
+            createdAt: 2,
+            parentId: d.messages[d.messages.length - 1].id,
+            parts: first
+              ? [
+                  { type: "text", text: "partial" },
+                  { type: "tool_call", id: "c1", name: "read", args: {}, status: "done" },
+                ]
+              : [{ type: "text", text: "fine" }],
+            ...(first ? { meta: { finishReason: "context_overflow", error: "too long" } } : {}),
+          } as Message;
+          d.onAssistant(m);
+          await d.persist(m);
+          return m;
+        },
+      });
+      await s.send("one", recordingUi().ui);
+      await s.send("two", recordingUi().ui);
+      expect(seen[1].messages[1].parts.map((p) => p.type)).toEqual(["text", "tool_call"]);
+      expect(JSON.stringify(seen[1].messages)).not.toContain("partial");
+      await s.dispose();
+    });
   });
 });

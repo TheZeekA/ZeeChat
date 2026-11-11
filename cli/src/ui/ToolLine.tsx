@@ -5,6 +5,7 @@
 import type { Part } from "../../../src/engine/types";
 import { makeDiff } from "../tools/diff";
 import { addedLines, diffLines, type DiffStyle } from "./Diff";
+import { langForPath } from "./highlight";
 import { StyledLines, clean, seg, textWidth, truncate, type Line, type Seg } from "./lines";
 import { spinnerFrame } from "./Spinner";
 import { GLYPHS, useGlyphs, type Glyphs, type Role } from "./theme";
@@ -117,6 +118,8 @@ export interface ToolLineOpts {
   focused?: boolean;
   /** `tui.diff_style` for an edit's diff (split only on wide screens). */
   diffStyle?: DiffStyle;
+  /** Set to true when the diff's code colours are still on their way (the entry is drawn again then). */
+  pending?: { value: boolean };
 }
 
 const running = (call: ToolCall) => call.status === "running" || call.status === "pending";
@@ -172,7 +175,8 @@ export function toolLines(call: ToolCall, expanded = false, width = 100, g: Glyp
   if (!expanded || !canExpand(call)) return [head];
   const a = call.args ?? {};
   const indent = (lines: Line[]) => lines.map((l) => [seg("    "), ...l]);
-  const diffOpts = { width: width - 4, ...(opts.diffStyle ? { style: opts.diffStyle } : {}) };
+  const lang = langForPath(str(a.path));
+  const diffOpts = { width: width - 4, ...(opts.diffStyle ? { style: opts.diffStyle } : {}), ...(lang ? { lang } : {}), ...(opts.pending ? { pending: opts.pending } : {}) };
   if (call.name === "edit" && typeof a.old_string === "string" && typeof a.new_string === "string") {
     const { diff } = makeDiff(str(a.path), a.old_string, a.new_string);
     return [head, ...indent(diffLines(diff, 200, g, diffOpts))];

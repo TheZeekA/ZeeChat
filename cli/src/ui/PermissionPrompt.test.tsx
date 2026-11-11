@@ -524,4 +524,41 @@ describe("PermissionPrompt", () => {
       expect(frame).toContain("1. Allow once");
     });
   });
+
+  describe("the undo prompt", () => {
+    const undo = (lines: number): PromptRequest => ({
+      kind: "undo",
+      title: "a.txt was changed by hand after the agent's edit. Put back the version from before the turn?",
+      detail: `--- a.txt\n+++ a.txt\n@@ -1,${lines} +1 @@\n${Array.from({ length: lines }, (_, i) => `-hand ${i + 1}\n`).join("")}+original\n`,
+      options: [
+        { value: "restore", label: "Restore anyway" },
+        { value: "skip", label: "Skip this file" },
+        { value: "cancel", label: "Cancel" },
+      ],
+    });
+
+    it("shows the diff and its three options, Skip selected; no 'tell it why'", async () => {
+      const onAnswer = vi.fn();
+      const { stdin, lastFrame } = render(<PermissionPrompt request={undo(1)} width={100} onAnswer={onAnswer} guardMs={0} />);
+      const frame = lastFrame() ?? "";
+      expect(frame).toContain("changed by hand");
+      expect(frame).toContain("-hand 1");
+      expect(frame).toContain("+original");
+      expect(frame).toContain("1. Restore anyway");
+      expect(frame).toContain("2. Skip this file");
+      expect(frame).toContain("3. Cancel");
+      expect(frame).not.toContain("tell it why");
+      await tick(10);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "skip" });
+    });
+
+    it("offers Restore anyway only once the whole diff has been seen", () => {
+      const frame = render(<PermissionPrompt request={undo(30)} width={80} maxRows={14} onAnswer={() => {}} />).lastFrame() ?? "";
+      expect(frame).not.toContain("Restore anyway");
+      expect(frame).toContain("1. Skip this file");
+      expect(frame).toContain("2. Cancel");
+    });
+  });
 });

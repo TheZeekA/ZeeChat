@@ -1,5 +1,5 @@
-// The terminal's coding-agent system prompt. Built once per session and sent unchanged on every
-// request, so providers with prompt caching can reuse it (nothing in it may change mid-session).
+// The terminal's coding-agent system prompt. Built once per session (and again only when the agent
+// changes) and sent unchanged on every request, so providers with prompt caching can reuse it.
 
 export interface AgentEnv {
   folder: string;
@@ -22,7 +22,17 @@ const INSTRUCTIONS = [
   "- When you are done, say briefly what you changed and why, and anything left for the user to do.",
 ];
 
-export function buildAgentSystemPrompt(env: AgentEnv, extra?: string): string {
+/**
+ * `extra`: the project instructions. `agentPrompt`: the active agent's prompt, added last (spec
+ * "Agents": after the coding-agent prompt and the project instructions); build's is empty.
+ */
+export function buildAgentSystemPrompt(env: AgentEnv, extra?: string, agentPrompt?: string): string {
+  const withInstructions = buildBase(env, extra);
+  const agent = agentPrompt?.trim();
+  return agent ? `${withInstructions}\n\n${agent}` : withInstructions;
+}
+
+function buildBase(env: AgentEnv, extra?: string): string {
   const base = [
     ...INSTRUCTIONS,
     "",

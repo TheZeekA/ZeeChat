@@ -23,12 +23,28 @@ export interface CommandCtx {
   newSession(): void;
   exit(): void;
   showPermissions(): void;
+  /** `/auto`: shows auto-approve's state, or turns it on or off for the project. */
+  autoApprove(mode: "show" | "on" | "off"): void;
   /** `/theme`: the theme picker. */
   openThemePicker(): void;
+  /** `/sessions`: the earlier sessions in this folder. */
+  openSessionPicker(): void;
+  /** `/export`: writes the session as Markdown into the folder (asks like an edit); shows the result as a notice. */
+  exportSession(): Promise<string>;
+  /** `/compact`: summarises the older turns now; the notice text. Esc stops it. */
+  compact(): Promise<string>;
   /** `/config`: the settings in effect; `reload` reloads them first. */
   showConfig(reload?: boolean): void;
   /** Sends `text` as a user turn, shown in the transcript as `shown`. */
   sendPrompt(text: string, shown: string): void;
+  /** `/undo`: puts back the agent's file changes of the last turn that made any, and removes the turn. */
+  undo(): void;
+  /** `/redo`: re-applies what the last `/undo` took back. */
+  redo(): void;
+  /** `/plan`, `/build`, `/agent <name>`: the agent from the next message on (or the error text as a notice). */
+  switchAgent(name: string): void;
+  /** `/agent` alone: the primary agents and the one in use. */
+  listAgents(): void;
   /** Every command, for /help. */
   commands: CommandDef[];
   /** The keys in effect (settings `keybinds`), for /help's key lines. */
@@ -41,9 +57,12 @@ export interface HelpKeys {
   newline: string;
   stop: string;
   details: string;
+  sessions?: string;
+  undo?: string;
+  agent_cycle?: string;
 }
 
-const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab" };
+const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab", sessions: "Ctrl+R", undo: "Ctrl+Z", agent_cycle: "Shift+Tab" };
 
 export interface CommandDef {
   /** Without the slash; `folder:name` for a file in a sub-folder. */
@@ -53,7 +72,7 @@ export interface CommandDef {
   source: "builtin" | string;
   run?: (args: string, ctx: CommandCtx) => void | Promise<void>;
   template?: string;
-  /** Stored for phase 2 (agents); not used yet. */
+  /** The agent that runs this command's turn (the screen's own agent doesn't change). */
   agent?: string;
   /** `<provider>/<model>` for the one turn the command sends. */
   model?: string;
@@ -63,7 +82,7 @@ export interface CommandDef {
 
 /** Built-in names a custom command can never take: this phase's and the ones later phases add. */
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
-  "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions",
+  "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions", "auto",
   "mcp", "lsp", "plugins", "init", "compact", "export", "help", "exit", "quit",
 ]);
 
@@ -83,9 +102,22 @@ export function builtinCommands(): CommandDef[] {
   });
   return [
     b("model", "choose the model", (_a, ctx) => ctx.openModelPicker()),
+    b("plan", "switch to the plan agent (read-only)", (_a, ctx) => ctx.switchAgent("plan")),
+    b("build", "switch to the build agent", (_a, ctx) => ctx.switchAgent("build")),
+    b("agent", "list the agents; /agent <name> switches", (a, ctx) => (a.trim() ? ctx.switchAgent(a.trim()) : ctx.listAgents())),
     b("new", "start a fresh session in this folder", (_a, ctx) => ctx.newSession()),
+    b("sessions", "list earlier sessions in this folder; Enter resumes", (_a, ctx) => ctx.openSessionPicker()),
     b("init", "write an AGENTS.md for this project", (_a, ctx) => ctx.sendPrompt(INIT_PROMPT, "/init"), { idle: true }),
+    b("undo", "put back the files the agent changed in the last turn, and remove the turn", (_a, ctx) => ctx.undo(), { idle: true }),
+    b("redo", "re-apply what /undo took back", (_a, ctx) => ctx.redo(), { idle: true }),
+    b("export", "save this session as a Markdown file in the folder", async (_a, ctx) => ctx.notice(await ctx.exportSession()), { idle: true }),
+    b("compact", "summarise the older part of the conversation to free up context", async (_a, ctx) => ctx.notice(await ctx.compact()), { idle: true }),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
+    b("auto", "auto-approve in this project: /auto on runs actions without asking, /auto off", (a, ctx) => {
+      const sub = a.trim().toLowerCase();
+      if (sub && sub !== "on" && sub !== "off") return ctx.notice(`/auto takes "on", "off" or nothing, not "${a.trim()}".`, "warn");
+      ctx.autoApprove(sub === "on" || sub === "off" ? sub : "show");
+    }),
     b("theme", "choose the colour theme (previews as you move)", (_a, ctx) => ctx.openThemePicker()),
     b("config", "show the settings in effect; /config reload rereads the files", (a, ctx) => {
       const sub = a.trim().toLowerCase();
@@ -101,7 +133,8 @@ const keysHelp = (k: HelpKeys) => [
   "Keys:",
   `  ${k.submit} send · ${k.newline} or a trailing \\ adds a line · ${k.stop} stops the reply`,
   `  / lists the commands · PgUp/PgDn or the mouse wheel scroll · ${k.details} shows thinking and diffs`,
-  "  Ctrl+C twice quits · hold Shift to select text with the mouse",
+  `  ${k.sessions ?? "Ctrl+R"} opens earlier sessions · ${k.undo ?? "Ctrl+Z"} in an empty box undoes · Ctrl+C twice quits`,
+  `  ${k.agent_cycle ?? "Shift+Tab"} switches agent · hold Shift to select text with the mouse`,
 ];
 
 /** /help: the built-ins, then the custom commands, each with its description, then the keys in effect. */

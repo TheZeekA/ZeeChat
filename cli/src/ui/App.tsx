@@ -7,25 +7,30 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { LiveState } from "../../../src/engine/runner";
 import type { Message, Part } from "../../../src/engine/types";
 import type { SendOptions, SessionUi } from "../agent/session";
+import { builtinAgents, primaryAgents, type AgentDef } from "../agents/registry";
 import { builtinCommands, findCommand, helpText, parseCommandLine, resolveModel, type CommandCtx, type CommandDef } from "../commands/registry";
 import { expandTemplate } from "../commands/template";
 import type { ModelRef } from "../config/state";
 import type { HostClient } from "../host/client";
 import { findMentions } from "../mentions/resolve";
-import type { ListedRule } from "../permissions/gate";
+import { AUTO_NEEDS_TRUST, type ListedRule } from "../permissions/gate";
 import type { DiffStyle } from "./Diff";
 import { forgetFiles, mentionText } from "./FilePicker";
 import { Footer } from "./Footer";
 import type { GitInfo } from "./gitStatus";
-import { Header } from "./Header";
-import { highlightVersion, onHighlighted } from "./highlight";
+import { Header, agentRole } from "./Header";
+import { highlightVersion, onHighlightFailure, onHighlighted } from "./highlight";
 import { Input } from "./Input";
 import type { TrustAnswer, TrustCheck } from "../trust/apply";
 import { ConfigView, type ConfigAction } from "./ConfigView";
 import { defaultKeybinds, keyLabel, wheelLines, type Keybinds } from "./keybinds";
 import { useKeys } from "./keys";
 import { Muted, seg, wrapLine, type Line } from "./lines";
+import type { SessionMeta } from "../sessions/store";
+import { UNDO_COMMANDS_NOTE, type UndoAsk, type UndoResult } from "../snapshots/undo";
+import { entriesFromMessages } from "./history";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
+import { SessionPicker } from "./SessionPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
@@ -47,21 +52,38 @@ export interface SessionLike {
   runShell?(command: string): Promise<string>;
   stop(): void;
   setModel(m: ModelRef): void;
+  /** The active agent (a session without one is shown as build). */
+  readonly agent?: { name: string };
+  /** Switches the agent from the next message on; the error text for a name it can't use. */
+  setAgent?(name: string): string | undefined;
   dispose(): Promise<void>;
   /** Warnings from loading project instructions (shown when a fresh session starts). */
   readonly instructionWarnings?: string[];
+  /** The session's id (its file name); `/sessions` won't delete the open one. */
+  readonly id?: string;
   /** The project instruction files in effect (the welcome view lists them). */
   readonly instructionFiles?: string[];
+  /** `/export`: writes the session as Markdown into the folder; the notice text. */
+  exportMarkdown?(): Promise<string>;
+  /** `/compact`: summarises the older turns; the notice text (Esc stops it). */
+  compact?(reason: "manual" | "auto"): Promise<string>;
   /** `@file` mentions resolved for a turn on `model` (default: the session's); see resolveMentions. */
   attach?(paths: string[], model?: ModelRef): Promise<{ parts: Part[]; notices: string[]; labels: string[] }>;
+  /** `/undo` and `/redo` (Ctrl+Z on an empty box): `ask` shows a hand-edit question as a prompt. */
+  undo?(ask: UndoAsk): Promise<UndoResult>;
+  redo?(ask: UndoAsk): Promise<UndoResult>;
+  /** The conversation (the transcript is rebuilt from it after an undo or redo). */
+  readonly messages?: Message[];
 }
 
 export interface AppProps {
   folder: string;
   models: ModelChoice[];
   initialModel: ModelRef;
-  /** A new session in the folder (at start and on /new). */
-  createSession(model: ModelRef): SessionLike;
+  /** A new session in the folder (at start and on /new); `agent`: the one in use, kept across /new. */
+  createSession(model: ModelRef, agent?: string): SessionLike;
+  /** Every agent (default: build and plan); Shift+Tab cycles the primary ones. */
+  agents?: AgentDef[];
   prompts: PromptBridge;
   /** The model's context window, when known. */
   contextLimit(model: ModelRef): number | undefined;
@@ -72,8 +94,12 @@ export interface AppProps {
   notices?: string[];
   /** Shown when they arrive (MCP servers that failed to start). */
   laterNotices?: Promise<string[]>;
+  /** Masks known secrets in text from outside (the highlighter's failure reason). */
+  mask?: (text: string) => string;
   /** `/permissions`: the gate's active rules, and removing a saved one. */
   permissions?: { list(): ListedRule[]; remove(rule: ListedRule): Promise<void> };
+  /** `/auto`: the project's auto-approve mode (the gate's), offered only in a trusted folder. */
+  autoApprove?: { on(): boolean; trusted(): boolean; set(on: boolean): Promise<void> };
   /** The slash commands: built-ins and custom ones (default: the built-ins). */
   commands?: CommandDef[];
   /**
@@ -101,6 +127,14 @@ export interface AppProps {
   theme?: ThemeControl;
   /** `/config`. */
   config?: ConfigControl;
+  /** `/sessions` and Ctrl+R: the folder's earlier sessions, opening one (its stored model in `currentModel`), deleting one. */
+  sessions?: {
+    list(): Promise<SessionMeta[]>;
+    open(id: string): Promise<SessionLike & { messages: Message[]; currentModel: ModelRef }>;
+    remove(id: string): Promise<void>;
+  };
+  /** The transcript to start with (`-c` / `--session`: the resumed session's). */
+  initialEntries?: Entry[];
 }
 
 /** What `/theme` can do: the themes, the one in effect, a live preview, and keeping one. */
@@ -120,6 +154,8 @@ export interface ReloadResult {
   /** One line on what was reloaded and what applies when. */
   summary?: string;
   commands?: CommandDef[];
+  /** The agents for the next session (`/new`), like the model list. */
+  agents?: AgentDef[];
   /** The model list for the next session (`/new`): provider changes apply there. */
   models?: ModelChoice[];
   tui?: { keybinds?: Keybinds; scrollSpeed?: number; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle };
@@ -137,10 +173,10 @@ export interface ConfigControl {
   reload(ask: (check: TrustCheck) => Promise<TrustAnswer>): Promise<ReloadResult>;
 }
 
-/** Phase 1 has one agent. */
-const AGENT = "build";
-
 const CTRL_C_MS = 2000;
+/** Said when `/auto on` turns auto-approve on. */
+const AUTO_ON_TEXT =
+  "Auto-approve is on for this project: edits, shell commands and MCP tools run without asking. Paths outside the folder still ask, and your settings' deny and ask rules still apply. /auto off turns it off.";
 /** Header, three rules and the footer, plus one spare row so Ink never treats the frame as overflowing. */
 const CHROME_ROWS = 6;
 
@@ -194,21 +230,33 @@ export function App(props: AppProps) {
   const [model, setModel] = useState(props.initialModel);
   const session = useRef<SessionLike | null>(null);
   if (!session.current) session.current = props.createSession(props.initialModel);
+  const [agents, setAgents] = useState(() => props.agents ?? builtinAgents());
+  /** The agent in use (the session's, which a resumed session restores). */
+  const [agentName, setAgentName] = useState(() => session.current?.agent?.name ?? "build");
   /** Bumped by /new: callbacks from an older session's turn are ignored. */
   const generation = useRef(0);
 
-  const [entries, setEntries] = useState<Entry[]>(() => (props.notices ?? []).map((text) => ({ kind: "notice", id: newId(), text, tone: "warn" })));
+  const [entries, setEntries] = useState<Entry[]>(() => [
+    ...(props.initialEntries ?? []),
+    ...(props.notices ?? []).map((text): Entry => ({ kind: "notice", id: newId(), text, tone: "warn" })),
+  ]);
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState<LiveState | undefined>(undefined);
   const [top, setTop] = useState<number | null>(null);
   const blockFocus = useBlockFocus(entries, thinking);
   const shells = useShellTimes();
   const [git, setGit] = useState<GitInfo | undefined>(undefined);
+  // Auto-approve lives in the gate (it can change from /auto, /permissions or a reload); read it
+  // at each render, and re-render after /auto changes it.
+  const [, setAutoSeq] = useState(0);
+  const autoOn = props.autoApprove?.on() ?? false;
   const [mcpNames, setMcpNames] = useState<string[]>([]);
   const [prompt, setPrompt] = useState<OpenPrompt | undefined>(() => prompts.current);
   const [picker, setPicker] = useState(false);
   /** `/permissions` open: the rules it lists. */
   const [permsView, setPermsView] = useState<ListedRule[] | undefined>(undefined);
+  /** `/sessions` open: the folder's sessions. */
+  const [sessionList, setSessionList] = useState<SessionMeta[] | undefined>(undefined);
   const [hint, setHint] = useState<string | undefined>(undefined);
   const [inputRows, setInputRows] = useState(1);
   const [overlayRows, setOverlayRows] = useState(1);
@@ -228,6 +276,10 @@ export function App(props: AppProps) {
   const stops = useRef(0);
   const ctrlC = useRef(0);
   const hintTimer = useRef<NodeJS.Timeout | undefined>(undefined);
+  /** An undo or redo running: Esc closes its prompt (as Cancel). */
+  const undoing = useRef<AbortController | undefined>(undefined);
+  /** An undone turn's message, put into the message box. */
+  const [fill, setFill] = useState<{ text: string; seq: number } | undefined>(undefined);
 
   // A permission prompt takes over from the model picker (so it has the keys and Esc still stops).
   useEffect(
@@ -237,6 +289,7 @@ export function App(props: AppProps) {
         if (p) {
           setPicker(false);
           setPermsView(undefined);
+          setSessionList(undefined);
           // The theme picker closes as if Esc was pressed: back to the theme in effect.
           if (themeOpen.current) {
             themeOpen.current = false;
@@ -257,6 +310,13 @@ export function App(props: AppProps) {
     props.gitStatus?.().then(setGit, () => setGit(undefined));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // If code highlighting can't start, every code block and diff is plain: say so once.
+  useEffect(() => {
+    onHighlightFailure((reason) => addNotice(`Code highlighting isn't available: ${props.mask ? props.mask(reason) : reason}`, "warn"));
+    return () => onHighlightFailure(undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addNotice]);
 
   useEffect(() => {
     let live = true;
@@ -396,12 +456,69 @@ export function App(props: AppProps) {
         props.onModelChange?.(next);
       }
     }
-    session.current = props.createSession(next);
+    // The agent in use carries over; a reload that removed it leaves the session on build, with its notice.
+    session.current = props.createSession(next, agentName);
+    setAgentName(session.current.agent?.name ?? agentName);
     // The file picker lists the folder afresh in a new session.
     if (props.files) forgetFiles(props.files.host);
     setEntries([
       ...(session.current.instructionWarnings ?? []).map((text): Entry => ({ kind: "notice", id: newId(), text, tone: "warn" })),
       ...(moved ? [{ kind: "notice", id: newId(), text: moved, tone: "warn" } as Entry] : []),
+    ]);
+    setBusy(false);
+    setLive(undefined);
+    setTop(null);
+    blockFocus.reset();
+    shells.reset();
+  };
+
+  const openSessions = () => {
+    const api = props.sessions;
+    if (!api) return addNotice("Earlier sessions aren't available here.", "warn");
+    api.list().then(setSessionList, (e: unknown) => addNotice(`Couldn't list the sessions: ${e instanceof Error ? e.message : String(e)}`, "error"));
+  };
+
+  /** Carries on session `id`: its transcript on screen, the old session closed like /new does. */
+  const resumeSession = async (id: string) => {
+    const api = props.sessions;
+    const meta = sessionList?.find((s) => s.id === id);
+    setSessionList(undefined);
+    if (!api) return;
+    // A second AgentSession on the same file would write over this one's.
+    if (session.current?.id !== undefined && id === session.current.id) return addNotice("That session is already open.");
+    if (busy) return addNotice(BUSY, "warn");
+    let next: Awaited<ReturnType<typeof api.open>>;
+    try {
+      next = await api.open(id);
+    } catch (e) {
+      return addNotice(`Couldn't open that session: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    const old = session.current;
+    generation.current++;
+    void old?.dispose().catch(() => {});
+    session.current = next;
+    // The agent it was left in.
+    setAgentName(next.agent?.name ?? "build");
+    // Its model when still set up; otherwise the one in use now, with a notice.
+    const theirs = next.currentModel;
+    let moved: string | undefined;
+    if (models.some((m) => same(m.ref, theirs))) {
+      if (!same(theirs, model)) {
+        setModel(theirs);
+        props.onModelChange?.(theirs);
+      }
+    } else {
+      const c = models.find((m) => same(m.ref, model));
+      next.setModel(model);
+      moved = `The model ${theirs.modelId} from that session isn't available; using ${c ? choiceName(c) : model.modelId}.`;
+    }
+    if (props.files) forgetFiles(props.files.host);
+    const note = (text: string, tone: "info" | "warn" = "warn"): Entry => ({ kind: "notice", id: newId(), text, tone });
+    setEntries([
+      ...entriesFromMessages(next.messages),
+      ...(next.instructionWarnings ?? []).map((t) => note(t)),
+      ...(moved ? [note(moved)] : []),
+      note(`Resumed${meta ? ` "${meta.title}"` : ""} (${next.messages.length} messages).`, "info"),
     ]);
     setBusy(false);
     setLive(undefined);
@@ -466,11 +583,77 @@ export function App(props: AppProps) {
       endTurn(stopped !== stops.current);
       return;
     }
-    const opts: SendOptions = { ...(model ? { model } : {}), ...(images.length ? { attachments: images } : {}) };
+    // The command's agent runs this turn only; the screen's agent stays as it is.
+    const opts: SendOptions = { ...(model ? { model } : {}), ...(c.agent ? { agent: c.agent } : {}), ...(images.length ? { attachments: images } : {}) };
     turn(text, gen, Object.keys(opts).length ? opts : undefined, stopped);
   };
 
+  /**
+   * `/undo` / `/redo`: the session puts the files back (asking here about hand edits), then the
+   * transcript is rebuilt from its messages and what happened is told as notices.
+   */
+  const undoRedo = async (which: "undo" | "redo") => {
+    const s = session.current!;
+    const run = which === "undo" ? s.undo : s.redo;
+    if (!run) return addNotice("Undo isn't available here.", "warn");
+    if (busy || undoing.current) return addNotice(BUSY, "warn");
+    const gen = generation.current;
+    const abort = new AbortController();
+    undoing.current = abort;
+    let r: UndoResult;
+    try {
+      // A prompt closed by Esc answers "deny", which undo takes as Cancel.
+      r = await run.call(s, (req) => prompts.ask(req, abort.signal));
+    } catch (e) {
+      if (gen === generation.current) addNotice(`/${which} failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+      return;
+    } finally {
+      if (undoing.current === abort) undoing.current = undefined;
+    }
+    if (gen !== generation.current) return;
+    if (r.kind !== "done") {
+      if (r.kind === "off") addNotice('Undo is off ("snapshots": false in the settings).', "warn");
+      else if (r.kind === "nothing") addNotice(which === "undo" ? "Nothing to undo." : "Nothing to redo.");
+      else addNotice(which === "undo" ? "Undo cancelled; nothing was changed." : "Redo cancelled; nothing was changed.");
+      return;
+    }
+    const note = (text: string, tone: "info" | "warn" = "info"): Entry => ({ kind: "notice", id: newId(), text, tone });
+    const verb = which === "undo" ? "Undid" : "Redid";
+    setEntries([
+      ...entriesFromMessages(s.messages ?? []),
+      note(r.restored.length ? `${verb}: ${r.restored.join(", ")}.` : `${verb} the turn; no files needed putting back.`),
+      ...(r.skipped.length ? [note(`Skipped (changed by hand): ${r.skipped.join(", ")}.`, "warn")] : []),
+      ...(r.failed ?? []).map((f) => note(`Couldn't restore ${f.path}: ${f.reason}.`, "warn")),
+      ...(r.commands.length ? [note(`${UNDO_COMMANDS_NOTE}: ${r.commands.join("; ")}`, "warn")] : []),
+      ...(r.saveError ? [note(`Couldn't save the session: ${r.saveError}`, "warn")] : []),
+    ]);
+    setTop(null);
+    blockFocus.reset();
+    shells.reset();
+    if (r.userText) {
+      const text = r.userText;
+      setFill((f) => ({ text, seq: (f?.seq ?? 0) + 1 }));
+    }
+  };
+
+  /** Switches the agent: from the next message on (a running reply keeps the one it started with). */
+  const switchAgent = (name: string) => {
+    const s = session.current!;
+    if (!s.setAgent) return addNotice("Agents can't be switched here.", "warn");
+    const err = s.setAgent(name);
+    if (err) return addNotice(err, "warn");
+    const now = s.agent?.name ?? name.trim().toLowerCase();
+    setAgentName(now);
+    if (busy) addNotice(`Switches to ${now} from the next message.`);
+  };
+
+  const primaries = primaryAgents(agents);
+  /** Shift+Tab: the next primary agent, build and plan first, wrapping round. */
+  const nextAgentName = primaries.length ? primaries[(primaries.findIndex((a) => a.name === agentName) + 1) % primaries.length].name : "build";
+
   const commandCtx: CommandCtx = {
+    switchAgent,
+    listAgents: () => addNotice(`Agents: ${primaries.map((a) => a.name).join(", ")}. In use: ${agentName}.`),
     notice: addNotice,
     openModelPicker: () => setPicker(true),
     newSession: () => freshSession(),
@@ -479,6 +662,34 @@ export function App(props: AppProps) {
       if (props.permissions) setPermsView(props.permissions.list());
       else addNotice("Permission rules aren't available here.", "warn");
     },
+    autoApprove: (mode) => {
+      const ctl = props.autoApprove;
+      if (!ctl) return addNotice("Auto-approve isn't available here.", "warn");
+      if (mode === "off") {
+        void ctl.set(false).then(
+          () => {
+            setAutoSeq((n) => n + 1);
+            addNotice("Auto-approve is off: actions ask as usual.");
+          },
+          (e: unknown) => addNotice(`Couldn't turn auto-approve off: ${e instanceof Error ? e.message : String(e)}`, "error"),
+        );
+        return;
+      }
+      if (!ctl.trusted()) return addNotice(AUTO_NEEDS_TRUST, "warn");
+      if (mode === "show") return addNotice(ctl.on() ? `Auto-approve is on for this project. /auto off turns it off.` : `Auto-approve is off for this project. /auto on turns it on.`);
+      void ctl.set(true).then(
+        () => {
+          setAutoSeq((n) => n + 1);
+          addNotice(AUTO_ON_TEXT, "warn");
+        },
+        (e: unknown) => {
+          // On for this run even when it couldn't be saved.
+          setAutoSeq((n) => n + 1);
+          addNotice(`Auto-approve is on for this run; couldn't save it: ${e instanceof Error ? e.message : String(e)}`, "warn");
+        },
+      );
+    },
+    openSessionPicker: openSessions,
     openThemePicker: () => {
       if (props.theme) setThemeFrom(props.theme.current());
       else addNotice("Themes can't be changed here.", "warn");
@@ -490,12 +701,19 @@ export function App(props: AppProps) {
       else setConfigLines(cfg.lines());
     },
     sendPrompt: (text, shown) => send(text, shown),
+    undo: () => void undoRedo("undo"),
+    redo: () => void undoRedo("redo"),
+    exportSession: async () => (await session.current!.exportMarkdown?.()) ?? "Export isn't available here.",
+    compact: async () => (await session.current!.compact?.("manual")) ?? "Compaction isn't available here.",
     commands,
     keys: {
       submit: keyLabel(keybinds.submit.spec),
       newline: keyLabel(keybinds.newline.spec),
       stop: keyLabel(keybinds.stop.spec),
       details: keyLabel(keybinds.details.spec),
+      sessions: keyLabel(keybinds.sessions.spec),
+      undo: keyLabel(keybinds.undo.spec),
+      agent_cycle: keyLabel(keybinds.agent_cycle.spec),
     },
   };
 
@@ -517,6 +735,11 @@ export function App(props: AppProps) {
     r.notices.forEach((n) => addNotice(n, "warn"));
     if (r.summary) addNotice(r.summary);
     if (r.commands) setReloadedCommands(r.commands);
+    // The open session took the reloaded agents on already (its agent may have fallen back to build).
+    if (r.agents) {
+      setAgents(r.agents);
+      setAgentName(session.current?.agent?.name ?? "build");
+    }
     if (r.models) nextModels.current = r.models;
     if (r.tui) setTui(r.tui);
     return r;
@@ -582,7 +805,7 @@ export function App(props: AppProps) {
   };
 
   // ---- layout and scrolling ----
-  const overlay = picker || permsView !== undefined || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
+  const overlay = picker || sessionList !== undefined || permsView !== undefined || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
   const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows);
   const choice = models.find((m) => same(m.ref, model));
@@ -603,8 +826,8 @@ export function App(props: AppProps) {
   const welcome = useMemo(() => {
     if (!fresh) return [];
     const extras = { instructions: instructionFiles ?? [], mcp: mcpNames, providers };
-    return welcomeLines({ width, model: modelLabel, folder, extras }, g).flatMap((l) => wrapLine(l, width));
-  }, [fresh, width, modelLabel, folder, instructionFiles, mcpNames, providers, g]);
+    return welcomeLines({ width, model: modelLabel, folder, extras, agentKey: keyLabel(keybinds.agent_cycle.spec) }, g).flatMap((l) => wrapLine(l, width));
+  }, [fresh, width, modelLabel, folder, instructionFiles, mcpNames, providers, g, keybinds]);
   const { focus, flipped } = blockFocus;
   const { tick, elapsed } = shells;
   // A code block's highlighting arrives after it is first drawn (plain): draw again then.
@@ -659,6 +882,7 @@ export function App(props: AppProps) {
     if (keybinds.stop.matches(k)) {
       stops.current++;
       session.current!.stop();
+      undoing.current?.abort();
     }
     // While a permission prompt is open, PgUp/PgDn scroll its detail instead.
     else if (k.kind === "pageup" && !prompt) scroll(-(viewH - 1));
@@ -666,6 +890,8 @@ export function App(props: AppProps) {
     else if (k.kind === "wheelup") scroll(-wheel);
     else if (k.kind === "wheeldown") scroll(wheel);
     else if (keybinds.details.matches(k) && !prompt) blockFocus.toggle();
+    else if (keybinds.sessions.matches(k) && !prompt) openSessions();
+    else if (keybinds.agent_cycle.matches(k) && !prompt) switchAgent(nextAgentName);
   });
 
   const used = useMemo(() => {
@@ -677,18 +903,20 @@ export function App(props: AppProps) {
   }, [entries]);
 
   const rule =<Muted role="border">{g.rule.repeat(columns)}</Muted>;
+  // The rules around the message box show the agent in use.
+  const inputRule = <Muted role={agentRole(agentName)}>{g.rule.repeat(columns)}</Muted>;
   const scrolled = top !== null && firstRow(lines.length, viewH, top) < Math.max(0, lines.length - viewH);
 
   return (
     <Box flexDirection="column" width={columns}>
       <Box paddingX={1} width={columns}>
-        <Header width={width} folder={folder} model={modelLabel} agent={AGENT} {...(git ? { git } : {})} />
+        <Header width={width} folder={folder} model={modelLabel} agent={agentName} auto={autoOn} {...(git ? { git } : {})} />
       </Box>
       {rule}
       <Box paddingX={1}>
         <Transcript lines={lines} height={viewH} top={top} width={width} />
       </Box>
-      {rule}
+      {inputRule}
       <Box paddingX={1} flexDirection="column">
         {prompt && (
           <PermissionPrompt
@@ -711,7 +939,27 @@ export function App(props: AppProps) {
             onRows={setOverlayRows}
           />
         )}
-        {permsView && !prompt && !picker && (
+        {sessionList && !prompt && !picker && (
+          <SessionPicker
+            sessions={sessionList}
+            currentId={session.current?.id}
+            providerName={(id) => models.find((m) => m.ref.providerId === id)?.provider ?? id}
+            width={width}
+            maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 4))}
+            onPick={(id) => void resumeSession(id)}
+            onRemove={(id) => {
+              const api = props.sessions;
+              if (!api) return;
+              void api.remove(id).then(
+                () => setSessionList((l) => l?.filter((s) => s.id !== id)),
+                (e: unknown) => addNotice(`Couldn't delete the session: ${e instanceof Error ? e.message : String(e)}`, "error"),
+              );
+            }}
+            onCancel={() => setSessionList(undefined)}
+            onRows={setOverlayRows}
+          />
+        )}
+        {permsView && !prompt && !picker && !sessionList && (
           <PermissionsView
             rules={permsView}
             width={width}
@@ -780,6 +1028,8 @@ export function App(props: AppProps) {
             commands={commands}
             onPalette={setPalette}
             onEmptyArrow={blockFocus.move}
+            onEmptyUndo={() => void undoRedo("undo")}
+            {...(fill ? { fill } : {})}
             keybinds={keybinds}
             {...(props.files ? { files: props.files } : {})}
             maxRows={Math.max(1, Math.min(10, rows - CHROME_ROWS - 4))}
@@ -787,9 +1037,9 @@ export function App(props: AppProps) {
           />
         </Box>
       </Box>
-      {rule}
+      {inputRule}
       <Box paddingX={1}>
-        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
+        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} nextAgent={nextAgentName} cycleKey={keyLabel(keybinds.agent_cycle.spec)} auto={autoOn} limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
       </Box>
     </Box>
   );

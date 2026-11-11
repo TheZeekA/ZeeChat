@@ -7,7 +7,9 @@
 // Background roles are left out in 16 colours (theme/context BACKGROUND_ROLES).
 
 import { diffWordsWithSpace } from "diff";
-import { StyledLines, clean, seg, textWidth, wrapLine, type Line, type Seg } from "./lines";
+import { useSyncExternalStore } from "react";
+import { codeLines, grammarFor, highlightVersion, onHighlighted } from "./highlight";
+import { StyledLines, clean, plain, seg, textWidth, wrapLine, type Line, type Seg } from "./lines";
 import { GLYPHS, useGlyphs, type Glyphs } from "./theme";
 
 export type DiffStyle = "unified" | "split";
@@ -17,6 +19,10 @@ export interface DiffOptions {
   width?: number;
   /** `tui.diff_style`; split applies from SPLIT_MIN_WIDTH columns. */
   style?: DiffStyle;
+  /** Fence label of the file's language (`langForPath`): the code is coloured by it when known. */
+  lang?: string;
+  /** Set to true when highlighting is still on its way, so the caller draws again when it arrives. */
+  pending?: { value: boolean };
 }
 
 /** The narrowest screen a side-by-side diff is drawn on. */
@@ -30,6 +36,8 @@ interface Row {
   new?: number;
   /** Content segments with the changed words marked (paired -/+ lines). */
   words?: Seg[];
+  /** The text with code roles on its tokens (when the file's language has a grammar and it is ready). */
+  hl?: Line;
 }
 
 const STYLE = {
@@ -110,10 +118,67 @@ function markWords(rows: Row[]): void {
   }
 }
 
-/** A row's content: its sign, then its text (or marked words). */
+/**
+ * Colours the code of each row by `lang`. Each hunk's old side (context and removed rows) and new
+ * side (context and added rows) is highlighted as one block, so a comment or string that runs over
+ * several lines colours right; the tokens are then handed back to the rows.
+ */
+function highlightRows(rows: Row[], lang: string | undefined, pending: { value: boolean } | undefined): void {
+  if (!grammarFor(lang)) return;
+  const side = (hunk: Row[], keep: Row["kind"]) => {
+    const mine = hunk.filter((r) => r.kind === "ctx" || r.kind === keep);
+    if (mine.length === 0) return;
+    const { lines, pending: wait } = codeLines(mine.map((r) => r.text).join("\n"), lang);
+    if (wait && pending) pending.value = true;
+    mine.forEach((r, i) => {
+      // Never lose or invent text: a row whose tokens don't add up stays plain.
+      if (lines[i] && plain(lines[i]) === r.text && lines[i].some((s) => s.role)) r.hl = lines[i];
+    });
+  };
+  for (let i = 0; i < rows.length; ) {
+    let j = i + 1;
+    while (j < rows.length && rows[j].kind !== "hunk") j++;
+    const hunk = rows.slice(i, j).filter((r) => r.kind !== "hunk");
+    side(hunk, "del");
+    // Context rows take their colours from the new side.
+    side(hunk, "add");
+    i = j;
+  }
+}
+
+/** The text of a row as segments: the token roles of `hl` under the styles (backgrounds, changed words) of `words`. */
+function overlay(words: Seg[], hl: Line): Seg[] {
+  const out: Seg[] = [];
+  let w = 0;
+  let h = 0;
+  let wUsed = 0;
+  let hUsed = 0;
+  while (w < words.length && h < hl.length) {
+    const take = Math.min(words[w].text.length - wUsed, hl[h].text.length - hUsed);
+    if (take > 0) {
+      const { text: _a, ...style } = words[w];
+      const role = hl[h].role ?? style.role;
+      out.push({ text: words[w].text.slice(wUsed, wUsed + take), ...style, ...(role ? { role } : {}) });
+    }
+    wUsed += take;
+    hUsed += take;
+    if (wUsed >= words[w].text.length) {
+      w++;
+      wUsed = 0;
+    }
+    if (hUsed >= hl[h].text.length) {
+      h++;
+      hUsed = 0;
+    }
+  }
+  return out;
+}
+
+/** A row's content: its sign, then its text (or marked words), with code colours when known. */
 function content(r: Row): Line {
   if (r.kind === "hunk") return [seg(r.text, { role: "code_comment" })];
   const style = STYLE[r.kind];
+  if (r.hl) return [seg(SIGN[r.kind], style), ...overlay(r.words ?? [seg(r.text, style)], r.hl).filter((s) => s.text !== "")];
   if (r.words) return [seg(SIGN[r.kind], style), ...r.words.filter((s) => s.text !== "")];
   return [seg(SIGN[r.kind] + r.text, style)];
 }
@@ -189,16 +254,21 @@ function render(rows: Row[], maxLines: number, g: Glyphs, opts: DiffOptions): Li
 }
 
 export function diffLines(diff: string, maxLines = Infinity, g: Glyphs = GLYPHS.fancy, opts: DiffOptions = {}): Line[] {
-  return render(parse(diff), maxLines, g, opts);
+  const rows = parse(diff);
+  highlightRows(rows, opts.lang, opts.pending);
+  return render(rows, maxLines, g, opts);
 }
 
 /** Content of a new file, shown as added lines numbered from 1. */
 export function addedLines(content: string, maxLines = Infinity, g: Glyphs = GLYPHS.fancy, opts: DiffOptions = {}): Line[] {
   const body = content.replace(/\r\n/g, "\n").replace(/\n$/, "");
   const rows: Row[] = body.split("\n").map((l, i) => ({ kind: "add", text: clean(l), new: i + 1 }));
+  highlightRows(rows, opts.lang, opts.pending);
   return render(rows, maxLines, g, opts);
 }
 
-export function Diff({ diff, maxLines, width, diffStyle }: { diff: string; maxLines?: number; width?: number; diffStyle?: DiffStyle }) {
-  return <StyledLines lines={diffLines(diff, maxLines, useGlyphs(), { ...(width !== undefined ? { width } : {}), ...(diffStyle ? { style: diffStyle } : {}) })} />;
+export function Diff({ diff, maxLines, width, diffStyle, lang }: { diff: string; maxLines?: number; width?: number; diffStyle?: DiffStyle; lang?: string }) {
+  // Highlighting arrives after the first draw: draw again then.
+  useSyncExternalStore(onHighlighted, highlightVersion);
+  return <StyledLines lines={diffLines(diff, maxLines, useGlyphs(), { ...(width !== undefined ? { width } : {}), ...(diffStyle ? { style: diffStyle } : {}), ...(lang ? { lang } : {}) })} />;
 }

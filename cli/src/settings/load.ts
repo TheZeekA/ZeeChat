@@ -66,7 +66,7 @@ export interface LoadedSettings {
 }
 
 /** Top-level keys whose strings are not substituted yet: nothing reads them until a later phase. */
-export const NOT_YET_SUBSTITUTED: ReadonlySet<string> = new Set(["agents", "lsp", "formatter", "plugins"]);
+export const NOT_YET_SUBSTITUTED: ReadonlySet<string> = new Set(["lsp", "formatter", "plugins"]);
 
 type Issue = z.core.$ZodIssue;
 type AnySchema = z.core.$ZodType;
@@ -283,7 +283,7 @@ const TOOL_ALIASES: Record<string, string> = {
  * would be ignored without a word, so a typo never quietly drops a deny rule: it is warned about
  * with a did-you-mean, and dropped. Two keys for one tool keep the first, with a warning.
  */
-function permissionTools(file: string, perms: Record<string, unknown>, at: string, warnings: string[]): Record<string, unknown> {
+export function permissionTools(file: string, perms: Record<string, unknown>, at: string, warnings: string[]): Record<string, unknown> {
   const tools: readonly string[] = PERMISSION_TOOLS;
   const out: Record<string, unknown> = {};
   const from: Record<string, string> = {};
@@ -383,7 +383,17 @@ export function isSecretPath(p: readonly (string | number)[]): boolean {
  * key in a base URL's query), and an error may echo just the token.
  */
 function collectSecretPieces(pieces: SubstitutedPiece[], into: Set<string>): void {
-  for (const piece of pieces) if (piece.value.length >= 4) into.add(piece.value);
+  for (const piece of pieces) if (piece.value.length >= 4 && !isAgentText(piece)) into.add(piece.value);
+}
+
+/**
+ * A `{file:}` read into an agent's `prompt` or `description` is that agent's text (a prompt file is
+ * the usual way to write one), not a token: masking it would blank every echo of the prompt. Its
+ * `{env:}` pieces stay secrets.
+ */
+function isAgentText(piece: SubstitutedPiece): boolean {
+  const p = piece.path;
+  return piece.kind === "file" && p.length === 3 && p[0] === "agents" && (p[2] === "prompt" || p[2] === "description");
 }
 
 // --- files --------------------------------------------------------------------------------------
