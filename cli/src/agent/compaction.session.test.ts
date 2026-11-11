@@ -200,6 +200,24 @@ describe("AgentSession compaction", () => {
     await s.dispose();
   });
 
+  it("a failed auto compaction never puts the API key in the notice", async () => {
+    const { run } = numberedRunTurn();
+    const adapter: ProviderAdapter = {
+      kind: "openai",
+      listModels: async () => [],
+      // eslint-disable-next-line require-yield
+      async *chat() {
+        throw new Error("401 bad key sk-test");
+      },
+    };
+    const s = mk({ runTurn: run, adapterFor: () => adapter, limit: 60_000, compaction: { buffer: 0 } });
+    const ui = recordingUi();
+    for (let i = 0; i < 3; i++) await s.send(big, ui.ui);
+    expect(ui.notices.some((n) => n.includes("Couldn't summarise"))).toBe(true);
+    expect(ui.notices.join("\n")).not.toContain("sk-test");
+    await s.dispose();
+  });
+
   it("compaction.auto false sets the overflow policy to truncate and never auto-compacts", async () => {
     const { run, seen } = numberedRunTurn();
     const { adapter, requests } = summaryAdapter();
