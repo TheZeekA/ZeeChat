@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasCodeFlag, hasGitOutputOption, isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
+import { alwaysRules, exactCommand, hasCodeFlag, hasGitOutputOption, isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
 
 const rules = ["npm test", "git status"];
 
@@ -252,5 +252,33 @@ describe("U+0085 (NEL), a word break to PowerShell but not to JS \s", () => {
   it("makes a command unsplittable, so no saved approval allows it", () => {
     expect(splitCommand("git diff HEAD\u0085--output=x")).toBeNull();
     expect(isAllowed("git diff HEAD\u0085--output=x", ["git diff"])).toBe(false);
+  });
+});
+
+describe("exactCommand", () => {
+  it("trims and collapses runs of spaces and tabs, nothing else", () => {
+    expect(exactCommand("  python  metaedit.py\t--fix  ")).toBe("python metaedit.py --fix");
+    expect(exactCommand('python -c "print(1)"')).toBe('python -c "print(1)"');
+    // Case and line breaks are kept: a line break separates commands, so it never becomes a space.
+    expect(exactCommand("Echo a")).not.toBe(exactCommand("echo a"));
+    expect(exactCommand("echo a\nRemove-Item x")).toBe("echo a\nRemove-Item x");
+    expect(exactCommand("echo a b")).toBe("echo a b");
+  });
+});
+
+describe("alwaysRules", () => {
+  it("offers first-word rules for a plain splittable command", () => {
+    expect(alwaysRules("npm test && git status")).toEqual(["npm test", "git status"]);
+    expect(alwaysRules("npm test; npm test")).toEqual(["npm test"]);
+  });
+
+  it("offers none (exact text only) for unsplittable, runtime, code-flag, runner and git --output commands", () => {
+    expect(alwaysRules("Get-ChildItem | ForEach-Object { $_ }")).toBeUndefined();
+    expect(alwaysRules("python metaedit.py --fix")).toBeUndefined();
+    expect(alwaysRules('python -c "print(1)"')).toBeUndefined();
+    expect(alwaysRules("deno eval 1")).toBeUndefined();
+    expect(alwaysRules("git diff --output=x")).toBeUndefined();
+    expect(alwaysRules("npm test --script-shell=calc")).toBeUndefined();
+    expect(alwaysRules("")).toBeUndefined();
   });
 });

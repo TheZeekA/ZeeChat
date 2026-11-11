@@ -4,12 +4,16 @@
 // Settings-file rules come first (spec "Permissions" → "Order of sources"): a deny rule from any
 // file refuses without asking; an ask rule prompts even when a saved rule or a session approval
 // would allow; then an allow rule (trusted files only), a saved rule or a session approval allows;
-// otherwise round 1's behaviour applies.
+// otherwise round 1's behaviour applies. In a trusted folder every edit and shell prompt also offers
+// "Always allow" (edits inside the folder, or the exact command text when no first-words rule can
+// cover it safely), and auto-approve answers allow for every prompt no deny or ask rule decides,
+// except paths outside the folder. Plan's read-only shell check (`wouldAllowShell`) never counts
+// exact approvals or auto-approve.
 
 import fs from "node:fs";
 import path from "node:path";
 import { isInside } from "../tools/paths";
-import { isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
+import { alwaysRules, exactCommand, isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
 import { evaluate, isRefusedAllow, ruleEntries, type Effect, type RuleHit, type RuleLayer, type RuleTool } from "./rules";
 import type { PermissionStore } from "./store";
 import { ruleDeniedText, type Decision, type PermissionGate, type PromptAnswer, type PromptOption, type PromptRequest } from "./types";
@@ -56,6 +60,12 @@ export interface GateOptions {
    * the start folder itself still count. Default: the start folder.
    */
   projectFolder?: string;
+  /**
+   * The folder is trusted: it has a trust record and the user didn't choose safe settings for it.
+   * Only then are "Always allow edits", exact-command approvals and auto-approve offered and
+   * honoured. Default false.
+   */
+  trusted?: boolean;
 }
 
 const WEB_TOOLS: Record<string, string> = { fetch_url: "Fetch a web page", web_search: "Search the web" };
@@ -91,6 +101,49 @@ export class Gate implements PermissionGate {
     this.layers = opts.layers ?? [];
     this.powershell = (opts.shellFamily ?? "powershell") === "powershell";
     this.saveFolder = opts.projectFolder ?? folder;
+    this.trusted = opts.trusted ?? false;
+  }
+
+  private trusted: boolean;
+
+  /** Whether the folder is trusted (see GateOptions.trusted). */
+  get isTrustedFolder(): boolean {
+    return this.trusted;
+  }
+
+  /** The folder's trust changed (`/config reload` can switch to safe settings): applies from the next check. */
+  setTrusted(trusted: boolean): void {
+    this.trusted = trusted;
+  }
+
+  /** Auto-approve is on: saved for the project, and the folder is trusted. */
+  get autoApprove(): boolean {
+    return this.trusted && this.savedFolders.some((f) => this.store.auto(f));
+  }
+
+  /**
+   * `/auto on|off`, saved for the project. Turning it on needs a trusted folder; off clears it for
+   * every folder whose approvals apply (the start folder's older save too).
+   */
+  async setAutoApprove(on: boolean): Promise<void> {
+    if (on) {
+      if (!this.trusted) throw new Error(AUTO_NEEDS_TRUST);
+      await this.store.setAuto(this.saveFolder, true);
+      return;
+    }
+    for (const f of this.savedFolders) await this.store.setAuto(f, false);
+  }
+
+  /** "Always allow edits in this project" was chosen (and the folder is trusted). */
+  private savedEdits(): boolean {
+    return this.trusted && this.savedFolders.some((f) => this.store.edits(f));
+  }
+
+  /** An exact-command approval covers `command` (the folder is trusted). */
+  private savedExact(command: string): boolean {
+    if (!this.trusted) return false;
+    const text = exactCommand(command);
+    return text !== "" && this.savedFolders.some((f) => this.store.exactRules(f).includes(text));
   }
 
   private readonly saveFolder: string;
@@ -155,15 +208,24 @@ export class Gate implements PermissionGate {
         out.push({ tool: e.tool, pattern: e.pattern, effect: e.effect, source: layer.source, saved: false });
       }
     }
-    for (const r of this.savedShell()) out.push({ tool: "shell", pattern: r, effect: "allow", source: SAVED_SOURCE, saved: true });
-    for (const r of this.savedMcp()) out.push({ tool: "mcp", pattern: r, effect: "allow", source: SAVED_SOURCE, saved: true });
+    // Listed even while the folder isn't trusted (they apply again once it is), so they can be removed.
+    const saved = (tool: string, pattern: string) => out.push({ tool, pattern, effect: "allow", source: SAVED_SOURCE, saved: true });
+    if (this.savedFolders.some((f) => this.store.auto(f))) saved("auto", AUTO_PATTERN);
+    if (this.savedFolders.some((f) => this.store.edits(f))) saved("edits", EDITS_PATTERN);
+    for (const r of new Set(this.savedFolders.flatMap((f) => this.store.exactRules(f)))) saved("exact", r);
+    for (const r of this.savedShell()) saved("shell", r);
+    for (const r of this.savedMcp()) saved("mcp", r);
     return out;
   }
 
   /** Removes a rule saved in permissions.json; a settings-file rule is left alone (edit the file). */
   async removeStoredRule(rule: ListedRule): Promise<void> {
     if (!rule.saved) return;
-    for (const f of this.savedFolders) await this.store.removeRule(f, rule.tool === "mcp" ? "mcp" : "shell", rule.pattern);
+    for (const f of this.savedFolders) {
+      if (rule.tool === "auto") await this.store.setAuto(f, false);
+      else if (rule.tool === "edits") await this.store.setEdits(f, false);
+      else await this.store.removeRule(f, rule.tool === "mcp" ? "mcp" : rule.tool === "exact" ? "exact" : "shell", rule.pattern);
+    }
   }
 
   /** Denies the open prompt (its signal fires) and every queued ask; later asks prompt as usual. */
@@ -188,14 +250,26 @@ export class Gate implements PermissionGate {
       const hit = this.check(tool, inside ? slashPath(path.relative(root, path.resolve(file))) : slashPath(path.resolve(file)));
       if (hit.effect === "deny") return ruleDeny(hit);
       const forced = hit.effect === "ask";
-      if (!forced && (hit.effect === "allow" || (inside && this.sessionEdits))) return ALLOW;
+      // An ask rule beats every approval and auto-approve (once or deny only). Session and saved
+      // approvals and auto-approve never cover a file outside the folder.
+      if (!forced && (hit.effect === "allow" || (inside && (this.sessionEdits || this.savedEdits() || this.autoApprove)))) return ALLOW;
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
-      if (inside && !forced) options.push({ value: "session", label: "Allow all edits this session" });
+      if (inside && !forced) {
+        options.push({ value: "session", label: "Allow all edits this session" });
+        if (this.trusted) options.push({ value: "always", label: "Always allow edits in this project" });
+      }
       options.push(DENY);
       // Inside the folder the title names the file as the transcript does (relative); outside, in full.
       const shown = inside ? path.relative(root, path.resolve(file)) : file;
       const a = await this.ask({ kind: "edit", title: `Edit ${shown}`, detail: diff, path: file, options });
       if (a.option === "session") this.sessionEdits = true;
+      if (a.option === "always") {
+        try {
+          await this.store.setEdits(this.saveFolder, true);
+        } catch {
+          // Kept in memory for this run; the edit itself was approved.
+        }
+      }
       return decide(a);
     });
   }
@@ -213,18 +287,28 @@ export class Gate implements PermissionGate {
         const saved = this.savedShell();
         if (parts && parts.length > 0 && parts.every((p) => isAllowed(p, saved) || this.check("shell", p).effect === "allow")) return ALLOW;
       }
+      // In a trusted folder: an exact-command approval (the text the shell runs, in any shell), then
+      // auto-approve. Never past an ask rule.
+      if (!forced && (this.savedExact(command) || this.autoApprove)) return ALLOW;
       const rules = parts ? [...new Set(parts.map(suggestRule).filter(Boolean))] : [];
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
-      // No "always" when a part's rule would allow a whole runtime (`node`, `git`), when an ask
-      // rule asked, or for a shell other than PowerShell.
-      if (!forced && this.powershell && rules.length > 0 && !rules.some(isBlanketRule)) {
-        options.push({ value: "always", label: `Always allow ${rules.map((r) => `\`${r}\``).join(", ")} in this project` });
+      // First-words rules: PowerShell only, and none that would allow a whole runtime (`node`,
+      // `git`). A trusted folder offers the exact text whenever no safe rule can cover the command.
+      // (Untrusted, the offer is as before: a part with a code option can still be offered a rule that
+      // never matches it.)
+      let offered: string[] | undefined;
+      if (this.powershell) offered = this.trusted ? alwaysRules(command) : rules.length > 0 && !rules.some(isBlanketRule) ? rules : undefined;
+      if (!forced && offered) {
+        options.push({ value: "always", label: `Always allow ${offered.map((r) => `\`${r}\``).join(", ")} in this project` });
+      } else if (!forced && this.trusted) {
+        options.push({ value: "always", label: "Always allow this exact command in this project" });
       }
       options.push(DENY);
       const a = await this.ask({ kind: "shell", title: "Run a shell command", detail: command, options });
       if (a.option === "always") {
         try {
-          await this.store.addRules(this.saveFolder, rules);
+          if (offered) await this.store.addRules(this.saveFolder, offered);
+          else await this.store.addExact(this.saveFolder, exactCommand(command));
         } catch {
           // The rule stays in memory for this session; the command itself was approved.
         }
@@ -254,7 +338,7 @@ export class Gate implements PermissionGate {
       const hit = this.check("mcp", tool);
       if (hit.effect === "deny") return ruleDeny(hit);
       const forced = hit.effect === "ask";
-      if (!forced && (hit.effect === "allow" || this.sessionMcp.has(tool) || this.savedMcp().includes(tool))) return ALLOW;
+      if (!forced && (hit.effect === "allow" || this.sessionMcp.has(tool) || this.savedMcp().includes(tool) || this.autoApprove)) return ALLOW;
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
       if (!forced) {
         options.push({ value: "session", label: `Allow ${tool} this session` }, { value: "always", label: "Always allow this tool in this project" });
@@ -365,6 +449,12 @@ export class Gate implements PermissionGate {
 }
 
 const DENY: PromptOption = { value: "deny", label: "Deny" };
+
+/** `/auto on` (and the gate) in a folder that isn't trusted. */
+export const AUTO_NEEDS_TRUST = "Auto-approve needs a trusted folder.";
+/** How `/permissions` shows the saved auto-approve mode and "Always allow edits". */
+const AUTO_PATTERN = "auto-approve (saved)";
+const EDITS_PATTERN = "all edits inside the project folder";
 
 function decide(a: PromptAnswer): Decision {
   if (a.option !== "deny") return ALLOW;

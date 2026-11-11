@@ -628,3 +628,222 @@ describe("Gate edit prompts name the file", () => {
     expect(asked[0].path).toBe(a);
   });
 });
+
+describe("Gate in a trusted folder: always allow on every prompt, auto-approve", () => {
+  const G = "C:/Users/me/AppData/Roaming/com.zeechat.app/zeechat-terminal-settings.json";
+  const EXACT = "Always allow this exact command in this project";
+
+  async function trustedGate(opts: { trusted?: boolean; layers?: RuleLayer[]; shellFamily?: ShellFamily }, ...answers: PromptAnswer[]) {
+    const store = new PermissionStore(file);
+    await store.load();
+    const s = scripted(...answers);
+    const gate = new Gate(folder, store, s.prompt, { trusted: opts.trusted ?? true, layers: opts.layers ?? [], ...(opts.shellFamily ? { shellFamily: opts.shellFamily } : {}) });
+    return { gate, store, asked: s.asked };
+  }
+  const label = (r: PromptRequest, v: string) => r.options.find((o) => o.value === v)?.label;
+
+  it("edits: always allow is offered inside, saved, and reused (next session too); outside still asks without it", async () => {
+    const { gate, store, asked } = await trustedGate({}, { option: "always" }, { option: "once" });
+    expect(gate.isTrustedFolder).toBe(true);
+    expect(await gate.askEdit(path.join(folder, "a.ts"), "d")).toEqual({ kind: "allow" });
+    expect(values(asked[0])).toEqual(["once", "session", "always", "deny"]);
+    expect(label(asked[0], "always")).toBe("Always allow edits in this project");
+    expect(store.edits(folder)).toBe(true);
+    gate.resetSession();
+    expect(await gate.askEdit(path.join(folder, "src", "b.ts"), "d", "write")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(1);
+    // Saved: a fresh gate (a restart) reuses it.
+    const fresh = new PermissionStore(file);
+    await fresh.load();
+    const again = new Gate(folder, fresh, scripted().prompt, { trusted: true });
+    expect(await again.askEdit(path.join(folder, "c.ts"), "d")).toEqual({ kind: "allow" });
+    // Outside the folder: asks, and offers no always.
+    expect(await gate.askEdit(path.join(tmp, "elsewhere.ts"), "d")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(2);
+    expect(values(asked[1])).toEqual(["once", "deny"]);
+  });
+
+  it("an unsplittable command offers exact always, reused only for the identical text", async () => {
+    const cmd = "Get-ChildItem | ForEach-Object { $_.Name }";
+    const { gate, store, asked } = await trustedGate({}, { option: "always" }, { option: "once" }, { option: "once" });
+    expect(await gate.askShell(cmd)).toEqual({ kind: "allow" });
+    expect(values(asked[0])).toEqual(["once", "always", "deny"]);
+    expect(label(asked[0], "always")).toBe(EXACT);
+    expect(store.exactRules(folder)).toEqual([cmd]);
+    expect(store.rules(folder)).toEqual([]);
+    // The same text, with spaces around and doubled, runs without asking.
+    expect(await gate.askShell(`  Get-ChildItem  |  ForEach-Object { $_.Name }  `)).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(1);
+    // A different argument or case asks again.
+    await gate.askShell("Get-ChildItem | ForEach-Object { $_.FullName }");
+    await gate.askShell("get-childitem | ForEach-Object { $_.Name }");
+    expect(asked).toHaveLength(3);
+    // A line break in place of a space is a different command.
+    const two = await trustedGate({}, { option: "always" }, { option: "deny" });
+    await two.gate.askShell("echo hi Remove-Item x");
+    expect((await two.gate.askShell("echo hi\nRemove-Item x")).kind).toBe("deny");
+    expect(two.asked).toHaveLength(2);
+  });
+
+  it("a runtime command (python metaedit.py --fix) offers exact always; code-flag and git --output commands too", async () => {
+    const { gate, store, asked } = await trustedGate({}, { option: "always" }, { option: "once" }, { option: "once" }, { option: "once" });
+    await gate.askShell("python metaedit.py --fix");
+    expect(values(asked[0])).toEqual(["once", "always", "deny"]);
+    expect(label(asked[0], "always")).toBe(EXACT);
+    expect(store.exactRules(folder)).toEqual(["python metaedit.py --fix"]);
+    expect(await gate.askShell("python metaedit.py --fix")).toEqual({ kind: "allow" });
+    await gate.askShell("python metaedit.py --fix --all");
+    await gate.askShell('python -c "print(1)"');
+    await gate.askShell("git diff --output=x");
+    expect(asked.slice(1).map((r) => label(r, "always"))).toEqual([EXACT, EXACT, EXACT]);
+    expect(store.rules(folder)).toEqual([]);
+  });
+
+  it("a splittable command keeps its first-words rule offer", async () => {
+    const { gate, store, asked } = await trustedGate({}, { option: "always" });
+    await gate.askShell("npm test");
+    expect(label(asked[0], "always")).toBe("Always allow `npm test` in this project");
+    expect(store.rules(folder)).toEqual(["npm test"]);
+    expect(store.exactRules(folder)).toEqual([]);
+  });
+
+  it("other shells: exact always is offered and honoured", async () => {
+    const { gate, asked } = await trustedGate({ shellFamily: "cmd" }, { option: "always" });
+    await gate.askShell("dir /b");
+    expect(label(asked[0], "always")).toBe(EXACT);
+    expect(await gate.askShell("dir /b")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("an ask rule removes every always option and beats saved edits and exact approvals", async () => {
+    const layers: RuleLayer[] = [{ source: G, trusted: true, rules: { edit: { "secret/**": "ask" }, shell: { "python*": "ask" } } }];
+    const { gate, store, asked } = await trustedGate({ layers }, { option: "once" }, { option: "once" });
+    await store.setEdits(folder, true);
+    await store.addExact(folder, "python metaedit.py --fix");
+    await gate.askEdit(path.join(folder, "secret", "k.txt"), "d");
+    await gate.askShell("python metaedit.py --fix");
+    expect(asked.map(values)).toEqual([
+      ["once", "deny"],
+      ["once", "deny"],
+    ]);
+    // Outside the ask rule the saved edits approval applies.
+    expect(await gate.askEdit(path.join(folder, "a.ts"), "d")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("a deny rule beats saved exact and edits approvals", async () => {
+    const layers: RuleLayer[] = [{ source: G, trusted: true, rules: { edit: { "*.lock": "deny" }, shell: { "python*": "deny" } } }];
+    const { gate, store, asked } = await trustedGate({ layers });
+    await store.setEdits(folder, true);
+    await store.addExact(folder, "python metaedit.py --fix");
+    expect((await gate.askEdit(path.join(folder, "x.lock"), "d")).kind).toBe("deny");
+    expect((await gate.askShell("python metaedit.py --fix")).kind).toBe("deny");
+    expect(asked).toHaveLength(0);
+  });
+
+  it("an untrusted folder: no new options, and saved edits, exact and auto approvals don't apply", async () => {
+    const { gate, store, asked } = await trustedGate({ trusted: false }, { option: "once" }, { option: "once" }, { option: "once" }, { option: "once" });
+    expect(gate.isTrustedFolder).toBe(false);
+    await store.setEdits(folder, true);
+    await store.setAuto(folder, true);
+    await store.addExact(folder, "python metaedit.py --fix");
+    expect(gate.autoApprove).toBe(false);
+    await gate.askEdit(path.join(folder, "a.ts"), "d");
+    await gate.askShell("python metaedit.py --fix");
+    await gate.askShell("Get-ChildItem | ForEach-Object { $_ }");
+    await gate.askShell("npm test");
+    expect(asked.map(values)).toEqual([
+      ["once", "session", "deny"],
+      ["once", "deny"],
+      ["once", "deny"],
+      ["once", "always", "deny"],
+    ]);
+    await expect(gate.setAutoApprove(true)).rejects.toThrow("Auto-approve needs a trusted folder.");
+  });
+
+  it("auto-approve allows edits, writes, shell and MCP without asking, but asks for an outside path", async () => {
+    const { gate, store, asked } = await trustedGate({}, { option: "once" }, { option: "deny" });
+    expect(gate.autoApprove).toBe(false);
+    await gate.setAutoApprove(true);
+    expect(gate.autoApprove).toBe(true);
+    expect(store.auto(folder)).toBe(true);
+    expect(await gate.askEdit(path.join(folder, "a.ts"), "d")).toEqual({ kind: "allow" });
+    expect(await gate.askEdit(path.join(folder, "b.ts"), "d", "write")).toEqual({ kind: "allow" });
+    expect(await gate.askShell("Remove-Item -Recurse build")).toEqual({ kind: "allow" });
+    expect(await gate.askShell("python metaedit.py --fix")).toEqual({ kind: "allow" });
+    expect(await gate.askMcp("mcp__gh__x", {})).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(0);
+    // Outside the folder: still asks, edits and reads alike.
+    expect(await gate.askOutside("read", path.join(tmp, "other.txt"))).toEqual({ kind: "allow" });
+    expect((await gate.askEdit(path.join(tmp, "other.txt"), "d")).kind).toBe("deny");
+    expect(asked.map((r) => r.kind)).toEqual(["outside", "edit"]);
+    // Plan's read-only shell check never counts auto-approve.
+    expect(gate.wouldAllowShell("git status")).toBe(false);
+    // Saved: a restart keeps it; turning it off removes it.
+    const fresh = new PermissionStore(file);
+    await fresh.load();
+    expect(new Gate(folder, fresh, scripted().prompt, { trusted: true }).autoApprove).toBe(true);
+    await gate.setAutoApprove(false);
+    expect(gate.autoApprove).toBe(false);
+    expect(store.auto(folder)).toBe(false);
+  });
+
+  it("auto-approve still obeys deny and ask rules, including an agent's", async () => {
+    const layers: RuleLayer[] = [{ source: G, trusted: true, rules: { shell: { "git push*": "deny", "npm publish*": "ask" }, mcp: { "mcp__gh__*": "ask" }, fetch_url: { "https://x.example/*": "ask" } } }];
+    const { gate, asked } = await trustedGate({ layers }, { option: "deny" }, { option: "deny" }, { option: "deny" }, { option: "deny" });
+    await gate.setAutoApprove(true);
+    expect((await gate.askShell("git push")).kind).toBe("deny");
+    expect((await gate.askShell("npm publish")).kind).toBe("deny");
+    expect((await gate.askMcp("mcp__gh__x", {})).kind).toBe("deny");
+    expect((await gate.askTool("fetch_url", "https://x.example/a")).kind).toBe("deny");
+    expect(asked.map((r) => r.kind)).toEqual(["shell", "mcp", "tool"]);
+    expect(asked.map(values)).toEqual([
+      ["once", "deny"],
+      ["once", "deny"],
+      ["once", "deny"],
+    ]);
+    gate.setAgentLayer({ source: "agent strict", trusted: true, rules: { edit: { "**": "ask" } } });
+    expect((await gate.askEdit(path.join(folder, "a.ts"), "d")).kind).toBe("deny");
+    expect(asked).toHaveLength(4);
+  });
+
+  it("losing trust (a reload to safe settings) switches auto-approve and saved approvals off", async () => {
+    const { gate, asked } = await trustedGate({}, { option: "once" });
+    await gate.setAutoApprove(true);
+    gate.setTrusted(false);
+    expect(gate.autoApprove).toBe(false);
+    await gate.askShell("Remove-Item x");
+    expect(asked).toHaveLength(1);
+    gate.setTrusted(true);
+    expect(gate.autoApprove).toBe(true);
+  });
+
+  it("/permissions lists auto-approve, edits and exact commands, and removes them", async () => {
+    const { gate, store } = await trustedGate({});
+    await gate.setAutoApprove(true);
+    await store.setEdits(folder, true);
+    await store.addExact(folder, "python metaedit.py --fix");
+    const saved = gate.listRules().filter((r) => r.saved);
+    expect(saved.map((r) => [r.tool, r.pattern])).toEqual([
+      ["auto", "auto-approve (saved)"],
+      ["edits", "all edits inside the project folder"],
+      ["exact", "python metaedit.py --fix"],
+    ]);
+    for (const r of saved) await gate.removeStoredRule(r);
+    expect(gate.listRules().filter((r) => r.saved)).toEqual([]);
+    expect(gate.autoApprove).toBe(false);
+    expect(store.edits(folder)).toBe(false);
+    expect(store.exactRules(folder)).toEqual([]);
+  });
+
+  it("approvals saved under the project folder apply in a subfolder start", async () => {
+    const sub = path.join(folder, "pkg");
+    const store = new PermissionStore(file);
+    await store.load();
+    await store.setAuto(folder, true);
+    const gate = new Gate(sub, store, scripted().prompt, { trusted: true, projectFolder: folder });
+    expect(gate.autoApprove).toBe(true);
+    await gate.setAutoApprove(false);
+    expect(store.auto(folder)).toBe(false);
+  });
+});

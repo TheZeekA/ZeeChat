@@ -74,3 +74,19 @@ describe("agent colour", () => {
     expect(plain(headerLine({ width: 80, folder: "C:\p", model: "m1", agent: "plan" }, GLYPHS.fancy))).toMatch(/plan · m1$/);
   });
 });
+
+describe("auto-approve mark", () => {
+  it("shows `auto` in the warning colour next to the agent", () => {
+    const line = headerLine({ width: 80, folder: "C:\\p", model: "m1", agent: "build", auto: true }, GLYPHS.fancy);
+    expect(plain(line)).toMatch(/auto build · m1$/);
+    expect(line.find((s) => s.text === "auto")?.role).toBe("warning");
+    expect(plain(headerLine({ width: 80, folder: "C:\\p", model: "m1", agent: "build" }, GLYPHS.fancy))).not.toContain("auto");
+  });
+
+  it("keeps the mark when the model is cut", () => {
+    const line = headerLine({ width: 40, folder: "C:\\p", model: "a-very-long-model-name-indeed-yes", agent: "build", auto: true }, GLYPHS.fancy);
+    expect(plain(line)).toContain("auto");
+    expect(line.find((s) => s.text === "auto")?.role).toBe("warning");
+    expect(textWidth(plain(line))).toBeLessThanOrEqual(40);
+  });
+});

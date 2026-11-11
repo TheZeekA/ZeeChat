@@ -193,6 +193,24 @@ describe("AgentSession with agents", () => {
     await s2.dispose();
   });
 
+  it("plan stays read-only with auto-approve on: no edit or write, and its shell ignores auto", async () => {
+    const store = new PermissionStore(path.join(tmp, "data", "cli", "permissions.json"));
+    await store.load();
+    const asked: PromptRequest[] = [];
+    const gate = new Gate(folder, store, async (req) => (asked.push(req), { option: "deny" }), { trusted: true });
+    await gate.setAutoApprove(true);
+    const { run, seen } = fakeRunTurn();
+    const s = session({ agents: builtinAgents(), agent: "plan", runTurn: run, gate });
+    await s.send("look", recordingUi().ui);
+    expect(names(seen[0])).not.toContain("edit");
+    expect(names(seen[0])).not.toContain("write");
+    const ctx = { settings: config().settings };
+    expect(await shellOf(seen[0]).run({ command: "git status" }, ctx)).toBe(PLAN_SHELL_REFUSAL);
+    expect(await shellOf(seen[0]).run({ command: "Remove-Item x" }, ctx)).toBe(PLAN_SHELL_REFUSAL);
+    expect(asked).toEqual([]);
+    await s.dispose();
+  });
+
   it('tools {"mcp__*": false} drops the MCP tools; false removes a named tool', async () => {
     await startMcp(config());
     const { run, seen } = fakeRunTurn();

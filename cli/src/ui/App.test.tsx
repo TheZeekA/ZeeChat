@@ -193,6 +193,82 @@ describe("App", () => {
     expect(lastFrame()).toContain("/help");
   });
 
+  function autoControl(trusted = true) {
+    let on = false;
+    const set = vi.fn(async (v: boolean) => {
+      on = v;
+    });
+    const rules = (): ListedRule[] => (on ? [{ tool: "auto", pattern: "auto-approve (saved)", effect: "allow", source: "saved in permissions.json", saved: true }] : []);
+    const remove = vi.fn(async (r: ListedRule) => {
+      if (r.tool === "auto") on = false;
+    });
+    return { control: { on: () => on, trusted: () => trusted, set }, permissions: { list: rules, remove }, set, remove };
+  }
+
+  function autoApp(trusted = true) {
+    const a = autoControl(trusted);
+    const r = render(
+      <App
+        folder="C:\\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => fakeSession()}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        permissions={a.permissions}
+        autoApprove={a.control}
+      />,
+    );
+    return { ...r, ...a };
+  }
+
+  it("/auto on and /auto off: saved through the control, shown in the header and the footer", async () => {
+    const { stdin, lastFrame, set } = autoApp();
+    await tick(10);
+    await type(stdin, "/auto");
+    expect(lastFrame()).toContain("Auto-approve is off for this project.");
+    expect(lastFrame()).not.toContain("auto-approve on");
+    await type(stdin, "/auto on");
+    expect(set).toHaveBeenLastCalledWith(true);
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("Auto-approve is on for this project");
+    expect(frame.split("\n")[0]).toMatch(/auto build · m1/);
+    expect(frame).toContain("auto-approve on · /auto off");
+    await type(stdin, "/auto off");
+    expect(set).toHaveBeenLastCalledWith(false);
+    expect(lastFrame()).toContain("Auto-approve is off: actions ask as usual.");
+    expect((lastFrame() ?? "").split("\n")[0]).not.toMatch(/auto build/);
+    expect(lastFrame()).not.toContain("auto-approve on ·");
+    await type(stdin, "/auto maybe");
+    expect(lastFrame()).toContain('/auto takes "on", "off" or nothing, not "maybe".');
+  });
+
+  it("/auto in a folder that isn't trusted refuses", async () => {
+    const { stdin, lastFrame, set } = autoApp(false);
+    await tick(10);
+    await type(stdin, "/auto on");
+    expect(lastFrame()).toContain("Auto-approve needs a trusted folder.");
+    expect(set).not.toHaveBeenCalled();
+    await type(stdin, "/auto");
+    expect(lastFrame()).not.toContain("Auto-approve is off for this project.");
+  });
+
+  it("/permissions lists auto-approve and d turns it off", async () => {
+    const { stdin, lastFrame, remove } = autoApp();
+    await tick(10);
+    await type(stdin, "/auto on");
+    await type(stdin, "/permissions");
+    expect(lastFrame()).toContain("auto-approve (saved)");
+    stdin.write("d");
+    await tick();
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("Auto-approve is off.");
+    stdin.write("\x1b");
+    await tick();
+    expect((lastFrame() ?? "").split("\n")[0]).not.toMatch(/auto build/);
+  });
+
   it("switches model with /model", async () => {
     const { stdin, lastFrame, sessions, onModelChange } = setup();
     await tick(10);
