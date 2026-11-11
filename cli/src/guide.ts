@@ -40,9 +40,16 @@ export function findGuide({ execPath, script, exists = isFile }: FindGuideOption
   return { kind: "url", url: GUIDE_URL };
 }
 
-/** `%SystemRoot%\explorer.exe "<file or url>"`, from System32 (explorer exits 1 after opening). */
+/**
+ * `%SystemRoot%\explorer.exe "<file or url>"`, from System32 (explorer exits 1 after opening).
+ * Explorer splits an unquoted path at a comma (and treats `;=&^` oddly), so such a path is passed
+ * as one verbatim, explicitly quoted argument (still no shell).
+ */
 export function guideSpec(target: string, env: NodeJS.ProcessEnv): LaunchSpec {
-  return { cmd: path.win32.join(systemRoot(env), "explorer.exe"), args: [target], cwd: safeDir(env), anyExit: true };
+  const cmd = path.win32.join(systemRoot(env), "explorer.exe");
+  const cwd = safeDir(env);
+  if (/[,;=&^]/.test(target)) return { cmd, args: [`"${target}"`], cwd, verbatim: true, anyExit: true };
+  return { cmd, args: [target], cwd, anyExit: true };
 }
 
 export interface GuideResult {

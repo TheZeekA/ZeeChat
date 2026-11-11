@@ -36,6 +36,13 @@ describe("guideSpec", () => {
     expect(guideSpec(GUIDE_URL, { SystemRoot: "Windows" }).cmd).toBe("C:\\Windows\\explorer.exe");
     expect(guideSpec(GUIDE_URL, {}).args).toEqual([GUIDE_URL]);
   });
+
+  it("quotes a path that explorer would split (comma, ;=&^) and passes it verbatim", () => {
+    const spec = guideSpec("D:\\a,b\\zeechat-guide.html", { SystemRoot: "D:\\Win" });
+    expect(spec).toEqual({ cmd: "D:\\Win\\explorer.exe", args: ['"D:\\a,b\\zeechat-guide.html"'], cwd: "D:\\Win\\System32", verbatim: true, anyExit: true });
+    for (const odd of ["a;b", "a=b", "a&b", "a^b"]) expect(guideSpec(`D:\\${odd}\\g.html`, {}).verbatim).toBe(true);
+    expect(guideSpec("D:\\plain dir\\g.html", {}).verbatim).toBeUndefined();
+  });
 });
 
 describe("openUserGuide", () => {

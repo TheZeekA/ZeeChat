@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { visit } from "unist-util-visit";
 // @ts-expect-error a plain ES module build script (no types)
 import { GITHUB_BLOB, githubSlug, renderGuide } from "./guide.mjs";
 
@@ -41,6 +45,30 @@ describe("the HTML guide", () => {
     expect(html).not.toMatch(/@import/i);
     expect(html).not.toMatch(/url\(\s*["']?https?:/i);
     expect(html).not.toMatch(/<img[^>]+src=["']?https?:/i);
+  });
+
+  it("has no raw HTML in the Markdown (a bare <name> in prose would vanish)", () => {
+    const tree = unified().use(remarkParse).use(remarkGfm).parse(markdown);
+    const found: string[] = [];
+    visit(tree, "html", (n: { value: string; position?: { start: { line: number } } }) => found.push(`${n.position?.start.line}: ${n.value}`));
+    expect(found).toEqual([]);
+  });
+
+  it("keeps the dark theme's marked text readable (white on every highlight, 4.5:1)", () => {
+    const lum = (hex: string) => {
+      const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    const ratio = (a: string, b: string) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+    const darkLines = html.split("\n").filter((l) => l.includes("--mark-text: #ffffff"));
+    expect(darkLines.length).toBeGreaterThan(0);
+    for (const l of darkLines) {
+      for (const name of ["--mark-bg", "--mark-now"]) {
+        const hex = new RegExp(`${name}: (#[0-9a-f]{6})`).exec(l)?.[1];
+        expect(hex, name).toBeDefined();
+        expect(ratio("#ffffff", hex!), name).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 
   it("gives code blocks a Copy button and wraps tables for scrolling", () => {

@@ -834,7 +834,7 @@ export function App(props: AppProps) {
   const { tick, elapsed } = shells;
   // A code block's highlighting arrives after it is first drawn (plain): draw again then.
   const highlighted = useSyncExternalStore(onHighlighted, highlightVersion);
-  const diffStyle = props.diffStyle;
+  const diffStyle = tui.diffStyle ?? props.diffStyle;
   const textWidth = tui.textWidth ?? props.textWidth;
   const { lines, focusRow } = useMemo(() => {
     const view = { thinking, flipped, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick, ...(diffStyle ? { diffStyle } : {}), ...(textWidth !== undefined ? { textWidth } : {}) };
