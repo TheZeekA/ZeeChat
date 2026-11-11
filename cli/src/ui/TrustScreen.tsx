@@ -20,6 +20,8 @@ export interface TrustScreenProps {
   parts: RiskyPart[];
   /** Set when the folder was trusted before: the parts that are new or different since. */
   changed?: RiskyPart[];
+  /** A folder zeechat has not been used in, with no risky settings: asks only whether to work here. */
+  firstVisit?: boolean;
   file: string;
   /** For "show", may answer whether the editor started (true/false); the screen says so. */
   onChoice(c: TrustChoice): void | boolean | Promise<boolean | void>;
@@ -41,8 +43,13 @@ const OPTIONS: Array<{ value: TrustChoice; label: string }> = [
   { value: "show", label: "Show the file" },
 ];
 const DEFAULT = 1;
+/** The first visit to a folder with nothing risky in it: just Yes or No (No, the default, is onCancel). */
+const FIRST_OPTIONS: Array<{ value: TrustChoice | "no"; label: string }> = [
+  { value: "trust", label: "Yes, trust this folder" },
+  { value: "no", label: "No, exit" },
+];
 
-export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS, onRows, maxRows }: TrustScreenProps) {
+export function TrustScreen({ parts, changed, firstVisit, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS, onRows, maxRows }: TrustScreenProps) {
   const g = useGlyphs();
   const theme = useTheme();
   const [sel, setSel] = useState(DEFAULT);
@@ -55,7 +62,9 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   const [opened, setOpened] = useState<boolean | undefined>(undefined);
   const [shownAt] = useState(() => Date.now());
 
-  const choose = (c: TrustChoice) => {
+  const options: Array<{ value: TrustChoice | "no"; label: string }> = firstVisit ? FIRST_OPTIONS : OPTIONS;
+  const choose = (c: TrustChoice | "no") => {
+    if (c === "no") return onCancel?.();
     const r = onChoice(c);
     if (c === "show") void Promise.resolve(r).then((ok) => setOpened(ok !== false), () => setOpened(false));
   };
@@ -63,7 +72,7 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   const [heldEnter] = useState(() => createHeldEnterFilter());
 
   useKeys((k, { alone }) => {
-    if (k.kind === "ctrlc") return onCancel?.();
+    if (k.kind === "ctrlc" || (firstVisit && k.kind === "escape")) return onCancel?.();
     const now = Date.now();
     const inGuard = now - shownAt < guardMs;
     // An Enter inside the guard time is ignored, and so is its auto-repeat if the key stays down.
@@ -78,14 +87,14 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
       return;
     }
     if (k.kind === "enter" && !alone) return;
-    if (k.kind === "up") move((s) => (s + OPTIONS.length - 1) % OPTIONS.length);
-    else if (k.kind === "down" || k.kind === "tab") move((s) => (s + 1) % OPTIONS.length);
+    if (k.kind === "up") move((s) => (s + options.length - 1) % options.length);
+    else if (k.kind === "down" || k.kind === "tab") move((s) => (s + 1) % options.length);
     else if (k.kind === "enter") {
-      if (!typed) choose(OPTIONS[sel].value);
+      if (!typed) choose(options[sel].value);
     }
     // A digit only moves the selection; answering always takes a lone Enter (ruling R16), so
     // type-ahead like "1. fix the build" can never trust a folder.
-    else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text) && Number(k.text) <= OPTIONS.length) move(Number(k.text) - 1);
+    else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text) && Number(k.text) <= options.length) move(Number(k.text) - 1);
   });
 
   const isChanged = changed !== undefined && changed.length > 0;
@@ -93,6 +102,22 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   const inner = Math.max(10, width - 4);
   /** The screen's lines with the first `count` parts listed (the rest summed up in one line). */
   const build = (count: number): Line[] => {
+    if (firstVisit) {
+      const first: Line[] = [
+        [seg("Do you trust the files in this folder?", { bold: true })],
+        [],
+        [seg(clean(file))],
+        [],
+        [seg("ZeeChat will read files here, and can edit them and run commands after asking you.", { dim: true })],
+        [],
+      ];
+      options.forEach((o, i) => {
+        const on = i === sel;
+        first.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${o.label}`, on ? { bold: true } : {})]);
+      });
+      if (typed) first.push([seg(typedHint(g), { role: "warning" })]);
+      return first;
+    }
     const lines: Line[] = [
       [seg(isChanged ? "ZeeChat settings that can run programs changed since you trusted this folder:" : "This folder has ZeeChat settings that can run programs:", { bold: true })],
       [],

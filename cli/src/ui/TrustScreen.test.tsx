@@ -262,3 +262,38 @@ describe("TrustScreen", () => {
     expect(onCancel).toHaveBeenCalled();
   });
 });
+
+describe("TrustScreen, first visit", () => {
+  it("shows the folder and the two options only", () => {
+    const frame = render(<TrustScreen parts={[]} firstVisit file="C:\repo" width={100} onChoice={() => {}} />).lastFrame() ?? "";
+    expect(frame).toContain("Do you trust the files in this folder?");
+    expect(frame).toContain("C:\\repo");
+    expect(frame).toContain("ZeeChat will read files here, and can edit them and run commands after asking you.");
+    expect(frame).toContain("1. Yes, trust this folder");
+    expect(frame).toContain("2. No, exit");
+    expect(frame).not.toContain("safe settings");
+    expect(frame).not.toContain("Show the file");
+  });
+
+  it("Up then Enter trusts (No is the default)", async () => {
+    const onChoice = vi.fn();
+    const { stdin } = render(<TrustScreen parts={[]} firstVisit file="C:\repo" width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(150);
+    stdin.write("\x1b[A");
+    await tick(10);
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).toHaveBeenLastCalledWith("trust");
+  });
+
+  it("Esc answers No", async () => {
+    const onChoice = vi.fn();
+    const onCancel = vi.fn();
+    const { stdin } = render(<TrustScreen parts={[]} firstVisit file="C:\repo" width={100} onChoice={onChoice} onCancel={onCancel} guardMs={0} />);
+    await tick(150);
+    stdin.write("\x1b");
+    await tick(150);
+    expect(onCancel).toHaveBeenCalled();
+    expect(onChoice).not.toHaveBeenCalled();
+  });
+});
