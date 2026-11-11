@@ -9,7 +9,7 @@ import { projectFolder } from "../settings/discover";
 import { loadSettings, type LoadedSettings, type LoadOptions, type SettingsSource } from "../settings/load";
 import { mergeSettings } from "../settings/merge";
 import { DEFAULTS, type ZSettings } from "../settings/schema";
-import { PROJECT_COMMANDS_DIR, riskyParts, safeSettings, type RiskyPart } from "./risky";
+import { PROJECT_AGENTS_DIR, PROJECT_COMMANDS_DIR, riskyParts, safeSettings, type RiskyPart } from "./risky";
 import { partId, type TrustStatus, type TrustStore } from "./store";
 
 export { projectFolder };
@@ -44,10 +44,11 @@ export async function checkTrust(loaded: LoadedSettings, folder: string, store: 
   });
   const status = store.status(root, parts);
   const onlyCommandFiles = parts.length > 0 && parts.every((p) => p.key.startsWith("command-file:"));
+  const onlyAgentFiles = parts.length > 0 && parts.every((p) => p.kind === "agent-file");
   return {
     folder: root,
     project,
-    file: project && !onlyCommandFiles ? project.path : path.join(root, PROJECT_COMMANDS_DIR),
+    file: project && !onlyCommandFiles && !onlyAgentFiles ? project.path : path.join(root, onlyAgentFiles ? PROJECT_AGENTS_DIR : PROJECT_COMMANDS_DIR),
     parts,
     status,
     changed: status === "changed" ? store.changedSince(root, parts) : [],
