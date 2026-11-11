@@ -184,9 +184,14 @@ export function markdownLines(md: string, g: Glyphs = GLYPHS.fancy, opts: Markdo
       blocks.push(renderTable(rows.map((r) => r.map(plainInline)), aligns, width, g));
       continue;
     }
-    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    // A heading still streaming in, with no text yet, draws nothing.
+    if (/^#{1,6}\s*$/.test(line)) {
+      flush();
+      continue;
+    }
+    const h = /^(#{1,6})\s+(\S.*)$/.exec(line);
     if (h) {
-      heading(h[2], h[1].length <= 2 ? { role: "accent", bold: true } : { bold: true }, h[1].length === 1);
+      heading(h[2], h[1].length <= 3 ? { role: "accent", bold: true } : { bold: true }, h[1].length === 1);
       continue;
     }
     const task = /^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
@@ -215,7 +220,8 @@ export function markdownLines(md: string, g: Glyphs = GLYPHS.fancy, opts: Markdo
         flush();
         pend = { kind: "quote", lines: [] };
       }
-      pend.lines.push(...wrapLine([seg(`${g.vbar} `, { role: "muted", dim: true }), ...inline(quote[1], { italic: true }, links)], prose, 2));
+      const bar = seg(`${g.vbar} `, { role: "muted", dim: true });
+      pend.lines.push(...wrapLine(inline(quote[1], { italic: true }, links), Math.max(1, prose - textWidth(bar.text))).map((row) => [bar, ...row]));
       continue;
     }
     // An indented line under a list item goes on with that item.
