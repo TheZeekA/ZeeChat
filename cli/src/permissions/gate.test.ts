@@ -669,7 +669,7 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     expect(await gate.askShell(cmd)).toEqual({ kind: "allow" });
     expect(values(asked[0])).toEqual(["once", "always", "deny"]);
     expect(label(asked[0], "always")).toBe(EXACT);
-    expect(store.exactRules(folder)).toEqual([cmd]);
+    expect(store.exactRules(folder, "powershell")).toEqual([cmd]);
     expect(store.rules(folder)).toEqual([]);
     // The same text, with spaces around and doubled, runs without asking.
     expect(await gate.askShell(`  Get-ChildItem  |  ForEach-Object { $_.Name }  `)).toEqual({ kind: "allow" });
@@ -690,7 +690,7 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     await gate.askShell("python metaedit.py --fix");
     expect(values(asked[0])).toEqual(["once", "always", "deny"]);
     expect(label(asked[0], "always")).toBe(EXACT);
-    expect(store.exactRules(folder)).toEqual(["python metaedit.py --fix"]);
+    expect(store.exactRules(folder, "powershell")).toEqual(["python metaedit.py --fix"]);
     expect(await gate.askShell("python metaedit.py --fix")).toEqual({ kind: "allow" });
     await gate.askShell("python metaedit.py --fix --all");
     await gate.askShell('python -c "print(1)"');
@@ -704,7 +704,7 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     await gate.askShell("npm test");
     expect(label(asked[0], "always")).toBe("Always allow `npm test` in this project");
     expect(store.rules(folder)).toEqual(["npm test"]);
-    expect(store.exactRules(folder)).toEqual([]);
+    expect(store.exactRules(folder, "powershell")).toEqual([]);
   });
 
   it("other shells: exact always is offered and honoured", async () => {
@@ -715,11 +715,30 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     expect(asked).toHaveLength(1);
   });
 
+  it("an exact approval holds only for the shell family it was given in", async () => {
+    const underCmd = await trustedGate({ shellFamily: "cmd" }, { option: "always" });
+    await underCmd.gate.askShell("echo $(Remove-Item x)");
+    expect(underCmd.store.exactRules(folder, "cmd")).toEqual(["echo $(Remove-Item x)"]);
+    // The same text under PowerShell runs the sub-expression: it asks.
+    const ps = await trustedGate({ shellFamily: "powershell" }, { option: "always" }, { option: "deny" });
+    expect((await ps.gate.askShell("echo $(Remove-Item x)")).kind).toBe("allow");
+    expect(ps.asked).toHaveLength(1);
+    expect(ps.store.exactRules(folder, "powershell")).toEqual(["echo $(Remove-Item x)"]);
+    // And the other way round: a PowerShell approval doesn't hold under "other".
+    const other = await trustedGate({ shellFamily: "other" }, { option: "deny" });
+    await other.store.load();
+    expect(other.store.exactRules(folder, "powershell")).toEqual(["echo $(Remove-Item x)"]);
+    expect((await other.gate.askShell("echo $(Remove-Item x)")).kind).toBe("deny");
+    expect(other.asked).toHaveLength(1);
+    // /permissions names the family of each.
+    expect(ps.gate.listRules().filter((r) => r.saved).map((r) => r.tool)).toEqual(["exact (powershell)", "exact (cmd)"]);
+  });
+
   it("an ask rule removes every always option and beats saved edits and exact approvals", async () => {
     const layers: RuleLayer[] = [{ source: G, trusted: true, rules: { edit: { "secret/**": "ask" }, shell: { "python*": "ask" } } }];
     const { gate, store, asked } = await trustedGate({ layers }, { option: "once" }, { option: "once" });
     await store.setEdits(folder, true);
-    await store.addExact(folder, "python metaedit.py --fix");
+    await store.addExact(folder, "powershell", "python metaedit.py --fix");
     await gate.askEdit(path.join(folder, "secret", "k.txt"), "d");
     await gate.askShell("python metaedit.py --fix");
     expect(asked.map(values)).toEqual([
@@ -735,7 +754,7 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     const layers: RuleLayer[] = [{ source: G, trusted: true, rules: { edit: { "*.lock": "deny" }, shell: { "python*": "deny" } } }];
     const { gate, store, asked } = await trustedGate({ layers });
     await store.setEdits(folder, true);
-    await store.addExact(folder, "python metaedit.py --fix");
+    await store.addExact(folder, "powershell", "python metaedit.py --fix");
     expect((await gate.askEdit(path.join(folder, "x.lock"), "d")).kind).toBe("deny");
     expect((await gate.askShell("python metaedit.py --fix")).kind).toBe("deny");
     expect(asked).toHaveLength(0);
@@ -746,7 +765,7 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     expect(gate.isTrustedFolder).toBe(false);
     await store.setEdits(folder, true);
     await store.setAuto(folder, true);
-    await store.addExact(folder, "python metaedit.py --fix");
+    await store.addExact(folder, "powershell", "python metaedit.py --fix");
     expect(gate.autoApprove).toBe(false);
     await gate.askEdit(path.join(folder, "a.ts"), "d");
     await gate.askShell("python metaedit.py --fix");
@@ -807,6 +826,44 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     expect(asked).toHaveLength(4);
   });
 
+  it("auto-approve: wrapped forms of a command an ask or deny rule covers still prompt", async () => {
+    const wrapped = ["if(1){git push}", "& {git push}", "(git push)", "git.exe push", "iex 'git push'", "C:\\git\\bin\\git.exe push origin"];
+    const ask = await trustedGate({ layers: [{ source: G, trusted: true, rules: { shell: { "git push*": "ask" } } }] }, ...wrapped.map(() => ({ option: "deny" as const })));
+    await ask.gate.setAutoApprove(true);
+    for (const c of wrapped) expect((await ask.gate.askShell(c)).kind).toBe("deny");
+    expect(ask.asked.map((r) => r.detail)).toEqual(wrapped);
+    // No exact always for a command that hides a rule's text: an approval would get round the rule.
+    expect(ask.asked.every((r) => !values(r).includes("always"))).toBe(true);
+    // Other commands still run without asking.
+    expect(await ask.gate.askShell("npm test")).toEqual({ kind: "allow" });
+
+    const deny = await trustedGate({ layers: [{ source: G, trusted: true, rules: { shell: { "Remove-Item*": "deny" } } }] }, { option: "deny" }, { option: "deny" });
+    await deny.gate.setAutoApprove(true);
+    expect((await deny.gate.askShell("& {Remove-Item x}")).kind).toBe("deny");
+    expect(deny.asked).toHaveLength(1);
+    // Any shell rule at all: an unsplittable command asks under auto (an exact approval may still allow it).
+    await deny.store.addExact(folder, "powershell", "Get-ChildItem | ForEach-Object { $_.Name }");
+    expect(await deny.gate.askShell("Get-ChildItem | ForEach-Object { $_.Name }")).toEqual({ kind: "allow" });
+    expect((await deny.gate.askShell("Get-ChildItem | ForEach-Object { $_.FullName }")).kind).toBe("deny");
+    expect(deny.asked).toHaveLength(2);
+  });
+
+  it("auto-approve: an agent's shell ask rule counts too; other shells ask while any shell rule exists", async () => {
+    const { gate, asked } = await trustedGate({ shellFamily: "cmd" }, { option: "deny" });
+    await gate.setAutoApprove(true);
+    expect(await gate.askShell("dir /b")).toEqual({ kind: "allow" });
+    gate.setAgentLayer({ source: "agent strict", trusted: true, rules: { shell: { "del *": "ask" } } });
+    expect((await gate.askShell("dir /b")).kind).toBe("deny");
+    expect(asked).toHaveLength(1);
+  });
+
+  it("auto-approve with no rules at all still allows an unsplittable command", async () => {
+    const { gate, asked } = await trustedGate({});
+    await gate.setAutoApprove(true);
+    expect(await gate.askShell("& {git push}")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(0);
+  });
+
   it("losing trust (a reload to safe settings) switches auto-approve and saved approvals off", async () => {
     const { gate, asked } = await trustedGate({}, { option: "once" });
     await gate.setAutoApprove(true);
@@ -822,18 +879,18 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     const { gate, store } = await trustedGate({});
     await gate.setAutoApprove(true);
     await store.setEdits(folder, true);
-    await store.addExact(folder, "python metaedit.py --fix");
+    await store.addExact(folder, "powershell", "python metaedit.py --fix");
     const saved = gate.listRules().filter((r) => r.saved);
     expect(saved.map((r) => [r.tool, r.pattern])).toEqual([
       ["auto", "auto-approve (saved)"],
       ["edits", "all edits inside the project folder"],
-      ["exact", "python metaedit.py --fix"],
+      ["exact (powershell)", "python metaedit.py --fix"],
     ]);
     for (const r of saved) await gate.removeStoredRule(r);
     expect(gate.listRules().filter((r) => r.saved)).toEqual([]);
     expect(gate.autoApprove).toBe(false);
     expect(store.edits(folder)).toBe(false);
-    expect(store.exactRules(folder)).toEqual([]);
+    expect(store.exactRules(folder, "powershell")).toEqual([]);
   });
 
   it("approvals saved under the project folder apply in a subfolder start", async () => {

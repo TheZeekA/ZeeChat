@@ -114,21 +114,27 @@ describe("PermissionStore", () => {
     const key = path.resolve("C:\\Proj").toLowerCase();
     const a = new PermissionStore(file);
     await a.load();
-    expect(a.exactRules("C:\\Proj")).toEqual([]);
+    expect(a.exactRules("C:\\Proj", "powershell")).toEqual([]);
     expect(a.edits("C:\\Proj")).toBe(false);
     expect(a.auto("C:\\Proj")).toBe(false);
-    await a.addExact("C:\\Proj", 'python -c "print(1)"');
-    await a.addExact("c:\\proj", 'python -c "print(1)"');
+    await a.addExact("C:\\Proj", "powershell", 'python -c "print(1)"');
+    await a.addExact("c:\\proj", "powershell", 'python -c "print(1)"');
+    await a.addExact("C:\\Proj", "cmd", "dir /b");
     await a.setEdits("C:\\Proj", true);
     await a.setAuto("C:\\Proj", true);
-    expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ [key]: { shell: [], exact: ['python -c "print(1)"'], edits: true, auto: true } });
+    expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({
+      [key]: { shell: [], exact: { powershell: ['python -c "print(1)"'], cmd: ["dir /b"] }, edits: true, auto: true },
+    });
 
     const b = new PermissionStore(file);
     await b.load();
-    expect(b.exactRules("C:\\PROJ")).toEqual(['python -c "print(1)"']);
+    expect(b.exactRules("C:\\PROJ", "powershell")).toEqual(['python -c "print(1)"']);
+    expect(b.exactRules("C:\\PROJ", "cmd")).toEqual(["dir /b"]);
+    expect(b.exactRules("C:\\PROJ", "other")).toEqual([]);
     expect(b.edits("C:\\Proj")).toBe(true);
     expect(b.auto("C:\\Proj")).toBe(true);
-    await b.removeRule("C:\\Proj", "exact", 'python -c "print(1)"');
+    await b.removeExact("C:\\Proj", "powershell", 'python -c "print(1)"');
+    await b.removeExact("C:\\Proj", "cmd", "dir /b");
     await b.setEdits("C:\\Proj", false);
     await b.setAuto("C:\\Proj", false);
     expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ [key]: { shell: [] } });
@@ -140,16 +146,24 @@ describe("PermissionStore", () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     // Non-true values are not an approval: only `true` turns edits or auto-approve on.
     const bogus = path.resolve("C:\\Bogus").toLowerCase();
-    await fs.writeFile(file, JSON.stringify({ [old]: { shell: ["npm test"] }, [only]: { auto: true }, [bogus]: { edits: "yes", auto: 1, exact: [3] } }));
+    // A flat `exact` list (an early build of this feature) didn't say which shell it was for: dropped.
+    const flat = path.resolve("C:\\Flat").toLowerCase();
+    await fs.writeFile(
+      file,
+      JSON.stringify({ [old]: { shell: ["npm test"] }, [only]: { auto: true }, [bogus]: { edits: "yes", auto: 1, exact: { powershell: [3], cmd: "x" } }, [flat]: { shell: [], exact: ["dir"] } }),
+    );
     const s = new PermissionStore(file);
     await s.load();
     expect(s.rules("C:\\Old")).toEqual(["npm test"]);
-    expect(s.exactRules("C:\\Old")).toEqual([]);
+    expect(s.exactRules("C:\\Old", "powershell")).toEqual([]);
+    expect(s.exactRules("C:\\Flat", "powershell")).toEqual([]);
+    expect(s.exactRules("C:\\Flat", "cmd")).toEqual([]);
     expect(s.edits("C:\\Old")).toBe(false);
     expect(s.auto("C:\\Old")).toBe(false);
     expect(s.auto("C:\\Only")).toBe(true);
     expect(s.edits("C:\\Bogus")).toBe(false);
     expect(s.auto("C:\\Bogus")).toBe(false);
-    expect(s.exactRules("C:\\Bogus")).toEqual([]);
+    expect(s.exactRules("C:\\Bogus", "powershell")).toEqual([]);
+    expect(s.exactRules("C:\\Bogus", "cmd")).toEqual([]);
   });
 });
