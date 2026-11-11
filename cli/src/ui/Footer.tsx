@@ -1,6 +1,8 @@
 // The bottom line: keys (or a passing hint) on the left, context use on the right.
 
 import { Box, Text } from "ink";
+import { Muted } from "./lines";
+import { useTheme } from "./theme";
 
 export const KEYS_HINT = "Enter send · Esc stop · /help";
 
@@ -14,12 +16,17 @@ export function contextText(used: number | undefined, limit: number | undefined)
 
 export function Footer({ width, used, limit, hint }: { width: number; used?: number; limit?: number; hint?: string }) {
   const right = contextText(used, limit);
+  const theme = useTheme();
   return (
     <Box width={width} justifyContent="space-between">
-      <Text dimColor={!hint} wrap="truncate">
-        {hint ?? KEYS_HINT}
-      </Text>
-      <Text dimColor>{right}</Text>
+      {hint !== undefined ? (
+        <Text color={theme("text")} wrap="truncate">
+          {hint}
+        </Text>
+      ) : (
+        <Muted wrap="truncate">{KEYS_HINT}</Muted>
+      )}
+      <Muted>{right}</Muted>
     </Box>
   );
 }

@@ -16,12 +16,12 @@ import { forgetFiles, mentionText } from "./FilePicker";
 import { Footer } from "./Footer";
 import { Input } from "./Input";
 import { useKeys } from "./keys";
-import { seg, truncate, type Line } from "./lines";
+import { Muted, seg, truncate, type Line } from "./lines";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
-import { ACCENT, GLYPH } from "./theme";
+import { useGlyphs, useTheme, type Glyphs } from "./theme";
 import { Transcript, firstRow, transcriptLines, type Entry } from "./Transcript";
 
 export type { ModelChoice } from "./ModelPicker";
@@ -86,10 +86,10 @@ const same = (a: ModelRef, b: ModelRef) => a.providerId === b.providerId && a.mo
 /** A copy the screen can keep: the runner keeps changing the message it reports. */
 const snapshot = (m: Message): Message => ({ ...m, parts: m.parts.map((p) => ({ ...p })), ...(m.meta ? { meta: { ...m.meta } } : {}) });
 
-function liveText(live: LiveState | undefined): string {
+function liveText(live: LiveState | undefined, g: Glyphs): string {
   const p = live?.progress;
   if (p && p.total > 0) return `Reading the prompt ${Math.floor((p.processed / p.total) * 100)}%`;
-  return `Working${GLYPH.ellipsis}`;
+  return `Working${g.ellipsis}`;
 }
 
 function useScreenSize(): { columns: number; rows: number } {
@@ -111,6 +111,8 @@ export function App(props: AppProps) {
   const { folder, models, prompts, contextLimit, onExit } = props;
   const { columns, rows } = useScreenSize();
   const width = Math.max(20, columns - 2);
+  const g = useGlyphs();
+  const theme = useTheme();
 
   const [model, setModel] = useState(props.initialModel);
   const session = useRef<SessionLike | null>(null);
@@ -388,10 +390,10 @@ export function App(props: AppProps) {
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
   const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows);
   const lines = useMemo(() => {
-    const ls = transcriptLines(entries, width, details);
-    const status: Line[] = busy && !prompt ? [[seg(`${liveText(live)}  Esc to stop`, { dim: true })]] : [];
+    const ls = transcriptLines(entries, width, details, g);
+    const status: Line[] = busy && !prompt ? [[seg(`${liveText(live, g)}  Esc to stop`, { dim: true })]] : [];
     return [...ls, ...status];
-  }, [entries, width, details, busy, prompt, live]);
+  }, [entries, width, details, busy, prompt, live, g]);
   const total = useRef(0);
   total.current = lines.length;
 
@@ -441,20 +443,20 @@ export function App(props: AppProps) {
 
   const choice = models.find((m) => same(m.ref, model));
   const modelLabel = choice?.label ?? model.modelId;
-  const rule = <Text dimColor>{GLYPH.rule.repeat(columns)}</Text>;
+  const rule = <Muted role="border">{g.rule.repeat(columns)}</Muted>;
   const scrolled = top !== null && firstRow(lines.length, viewH, top) < Math.max(0, lines.length - viewH);
 
   return (
     <Box flexDirection="column" width={columns}>
       <Box paddingX={1} justifyContent="space-between" width={columns}>
-        <Text wrap="truncate">
-          <Text color={ACCENT} bold>
+        <Text wrap="truncate" color={theme("text")}>
+          <Text color={theme("accent")} bold>
             ZeeChat
           </Text>
           {"  "}
           {truncate(folder, Math.max(10, width - modelLabel.length - 12))}
         </Text>
-        <Text>{modelLabel}</Text>
+        <Text color={theme("text")}>{modelLabel}</Text>
       </Box>
       {rule}
       <Box paddingX={1}>

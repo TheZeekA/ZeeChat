@@ -1,26 +1,11 @@
-// Colours and glyphs. The brand accent is used only on the brand word, the prompt marker and the
-// permission prompt border; everything else uses the terminal's own named colours (16-colour safe,
-// so light and dark themes and legacy conhost all work). Glyphs are ones conhost's default fonts
-// (Consolas, Lucida Console) carry: no check marks or exotic box pieces.
+// Colours and glyphs for the UI now come from the theme layer (cli/src/theme): segments name a role
+// (`seg(text, { role: "error" })`) and components read `useTheme()` / `useGlyphs()`. This module
+// re-exports it for the UI files.
+//
+// Round 1's look is kept under the default theme (scarlet): the brand accent on the brand word, the
+// prompt marker and the permission and trust borders; diff and status colours in the terminal's own
+// named colours; dim for secondary text.
 
-export const ACCENT = "#FF1744";
-
-export const GLYPH = {
-  bullet: "●",
-  rule: "─",
-  minus: "−",
-  ellipsis: "…",
-  item: "•",
-  prompt: ">",
-  /** An `@file` attachment line in the transcript. */
-  attachment: "📎",
-} as const;
-
-export const COLOR = {
-  added: "green",
-  removed: "red",
-  hunk: "cyan",
-  code: "cyan",
-  error: "red",
-  warn: "yellow",
-} as const;
+export { ThemeProvider, useGlyphs, useTheme, type ThemeColors } from "../theme/context";
+export { GLYPHS, glyphs, type Glyphs } from "../theme/glyphs";
+export type { Role } from "../theme/roles";

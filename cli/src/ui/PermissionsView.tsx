@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import type { ListedRule } from "../permissions/gate";
 import { useKeys } from "./keys";
 import { StyledLine, clean, seg, truncate, type Line } from "./lines";
-import { COLOR, GLYPH } from "./theme";
+import { useGlyphs, type Role } from "./theme";
 
 export interface PermissionsViewProps {
   rules: ListedRule[];
@@ -18,9 +18,10 @@ export interface PermissionsViewProps {
   onRows?(rows: number): void;
 }
 
-const EFFECT_COLOR: Record<ListedRule["effect"], string | undefined> = { allow: COLOR.added, ask: COLOR.warn, deny: COLOR.removed };
+const EFFECT_ROLE: Record<ListedRule["effect"], Role> = { allow: "success", ask: "warning", deny: "error" };
 
 export function PermissionsView({ rules, onRemove, onClose, width = 80, maxRows = 12, onRows }: PermissionsViewProps) {
+  const g = useGlyphs();
   const [sel, setSel] = useState(0);
   const [message, setMessage] = useState<string | undefined>(undefined);
   const at = Math.min(sel, Math.max(0, rules.length - 1));
@@ -56,8 +57,8 @@ export function PermissionsView({ rules, onRemove, onClose, width = 80, maxRows 
     if (on) selRow = body.length;
     const head = `${r.effect.padEnd(5)}  ${r.tool.padEnd(toolW)}  `;
     body.push([
-      seg(on ? `${GLYPH.prompt} ` : "  ", { bold: true }),
-      seg(head.slice(0, 5), { color: EFFECT_COLOR[r.effect], bold: on }),
+      seg(on ? `${g.marker} ` : "  ", { bold: true }),
+      seg(head.slice(0, 5), { role: EFFECT_ROLE[r.effect], bold: on }),
       seg(head.slice(5), { bold: on }),
       seg(truncate(clean(r.pattern), Math.max(10, width - head.length - 2)), { bold: on }),
     ]);
@@ -67,7 +68,7 @@ export function PermissionsView({ rules, onRemove, onClose, width = 80, maxRows 
   const lines: Line[] = [
     [seg("Permissions", { bold: true }), seg("  Up/Down choose · d remove a saved rule · Esc close", { dim: true })],
     ...(rules.length === 0 ? [[seg("  No permission rules: every action asks as usual.", { dim: true })]] : body.slice(first, first + maxRows)),
-    ...(message ? [[seg(truncate(clean(message), width), { color: COLOR.warn })]] : []),
+    ...(message ? [[seg(truncate(clean(message), width), { role: "warning" })]] : []),
   ];
 
   useEffect(() => {
