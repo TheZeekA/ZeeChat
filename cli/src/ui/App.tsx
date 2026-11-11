@@ -117,6 +117,8 @@ export interface AppProps {
   showThinking?: ThinkingMode;
   /** `tui.diff_style`: side by side on screens of 140 columns or more when "split". */
   diffStyle?: DiffStyle;
+  /** `tui.text_width`: reading width for answers (0: the whole width; default 100). */
+  textWidth?: number;
   /** Settings `keybinds` (default: Enter, Ctrl+J, Esc, Tab, …). */
   keybinds?: Keybinds;
   /** `tui.scroll_speed`: lines per mouse-wheel step (1–20, default 3). */
@@ -158,7 +160,7 @@ export interface ReloadResult {
   agents?: AgentDef[];
   /** The model list for the next session (`/new`): provider changes apply there. */
   models?: ModelChoice[];
-  tui?: { keybinds?: Keybinds; scrollSpeed?: number; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle };
+  tui?: { keybinds?: Keybinds; scrollSpeed?: number; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle; textWidth?: number };
 }
 
 /** What `/config` can do. */
@@ -833,14 +835,15 @@ export function App(props: AppProps) {
   // A code block's highlighting arrives after it is first drawn (plain): draw again then.
   const highlighted = useSyncExternalStore(onHighlighted, highlightVersion);
   const diffStyle = props.diffStyle;
+  const textWidth = tui.textWidth ?? props.textWidth;
   const { lines, focusRow } = useMemo(() => {
-    const view = { thinking, flipped, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick, ...(diffStyle ? { diffStyle } : {}) };
+    const view = { thinking, flipped, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick, ...(diffStyle ? { diffStyle } : {}), ...(textWidth !== undefined ? { textWidth } : {}) };
     const t = transcriptLines(entries, width, view, g);
     const status: Line[] = busy && !prompt ? [[seg(`${liveText(live, g)}  Esc to stop`, { dim: true })]] : [];
     return { lines: [...welcome, ...t.lines, ...status], focusRow: t.focusRow < 0 ? -1 : welcome.length + t.focusRow };
     // `highlighted` is read by transcriptLines through highlightVersion().
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, busy, prompt, live, g, diffStyle, highlighted]);
+  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, busy, prompt, live, g, diffStyle, textWidth, highlighted]);
   const total = useRef(0);
   total.current = lines.length;
 
