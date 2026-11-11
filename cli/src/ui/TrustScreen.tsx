@@ -1,14 +1,14 @@
 // The trust screen (spec "Trust"): shown before anything starts when a project's settings can run
 // programs. Lists those parts (or, for a folder trusted before, only what changed) and offers
 // Trust, Use safe settings only (the default) and Show the file. Keys follow PermissionPrompt's
-// rules: nothing counts for PROMPT_GUARD_MS after it appears, pasted text is ignored, Enter only
-// as a key of its own (not an auto-repeat), and a digit only moves the selection. Ctrl+C cancels
-// at once.
+// rules: nothing counts for PROMPT_GUARD_MS after it appears, Enter only as a key of its own (not
+// an auto-repeat), a digit only moves the selection, and any other typing or pasting puts it back
+// on Use safe settings only. Ctrl+C cancels at once.
 
 import { Box } from "ink";
 import { useEffect, useState } from "react";
 import type { RiskyPart } from "../trust/risky";
-import { createHeldEnterFilter, useKeys } from "./keys";
+import { createHeldEnterFilter, isTyping, useKeys } from "./keys";
 import { PROMPT_GUARD_MS } from "./PermissionPrompt";
 import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
 import { useGlyphs, useTheme } from "./theme";
@@ -57,7 +57,9 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
     // An Enter inside the guard time is ignored, and so is its auto-repeat if the key stays down.
     if (k.kind === "enter" && heldEnter(now, inGuard)) return;
     if (inGuard) return;
-    if (k.kind === "text" && k.paste) return;
+    // Typing (anything but a lone digit) means the keys were meant for a message: back to the safe
+    // choice, so the Enter that ends "1. fix the build" can't trust the folder.
+    if (isTyping(k, alone)) return setSel(DEFAULT);
     if (k.kind === "enter" && !alone) return;
     if (k.kind === "up") setSel((s) => (s + OPTIONS.length - 1) % OPTIONS.length);
     else if (k.kind === "down" || k.kind === "tab") setSel((s) => (s + 1) % OPTIONS.length);

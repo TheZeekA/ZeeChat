@@ -59,17 +59,43 @@ describe("TrustScreen", () => {
     expect(onChoice).toHaveBeenCalledWith("trust");
   });
 
-  it("slow type-ahead like \"1. fix the build\" never trusts", async () => {
+  it("slow type-ahead like \"1. fix the build\" then Enter answers safe, never trust", async () => {
     const onChoice = vi.fn();
-    const { stdin } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
     await tick(150);
-    for (const ch of "1. fix") {
+    for (const ch of "1. fix the build") {
       stdin.write(ch);
-      await tick(20);
+      await tick(15);
     }
-    stdin.write("1\r");
-    await tick();
     expect(onChoice).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("> 2. Use safe settings only");
+    await tick(150);
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).toHaveBeenCalledWith("safe");
+    expect(onChoice).not.toHaveBeenCalledWith("trust");
+  });
+
+  it("pasted or chunked text also goes back to safe; a digit then Enter still works", async () => {
+    const onChoice = vi.fn();
+    const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(150);
+    stdin.write("1");
+    await tick();
+    stdin.write("\x1b[200~x\x1b[201~");
+    await tick();
+    expect(lastFrame()).toContain("> 2. Use safe settings only");
+    stdin.write("1");
+    await tick();
+    stdin.write("fix\r");
+    await tick();
+    expect(lastFrame()).toContain("> 2. Use safe settings only");
+    expect(onChoice).not.toHaveBeenCalled();
+    stdin.write("1");
+    await tick(150);
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).toHaveBeenCalledWith("trust");
   });
 
   it("Enter within 400 ms ignored", async () => {

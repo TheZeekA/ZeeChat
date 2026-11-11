@@ -77,6 +77,22 @@ describe("PermissionPrompt", () => {
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
+  it("typing ahead puts the selection back on the default before Enter", async () => {
+    const onAnswer = vi.fn();
+    const { stdin, lastFrame } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
+    await tick(150);
+    // "2" picks Always allow; the rest of "2. fix the build" puts it back on the default.
+    for (const ch of "2. fix the build") {
+      stdin.write(ch);
+      await tick(15);
+    }
+    expect(lastFrame()).toContain("> 1. Allow once");
+    await tick(150);
+    stdin.write("\r");
+    await tick();
+    expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+  });
+
   it("denies with a reason", async () => {
     const onAnswer = vi.fn();
     const { stdin, lastFrame } = render(<PermissionPrompt request={shell(false)} width={80} onAnswer={onAnswer} guardMs={0} />);
@@ -284,6 +300,26 @@ describe("PermissionPrompt", () => {
       }
       expect(lastFrame()).toContain("1. Allow once");
       expect(lastFrame()).toMatch(/\S 3\. Deny/);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "deny" });
+    });
+
+    it("once unlocked, typing ahead after a digit goes back to Deny, not the digit's Allow once", async () => {
+      const onAnswer = vi.fn();
+      const { stdin, lastFrame } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      for (let i = 0; i < 10; i++) {
+        stdin.write(PGDN);
+        await tick(10);
+      }
+      await tick(150);
+      for (const ch of "1. fix") {
+        stdin.write(ch);
+        await tick(15);
+      }
+      expect(lastFrame()).toMatch(/\S 3\. Deny/);
+      await tick(150);
       stdin.write("\r");
       await tick(20);
       expect(onAnswer).toHaveBeenCalledWith({ option: "deny" });
