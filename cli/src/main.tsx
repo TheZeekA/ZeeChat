@@ -545,7 +545,9 @@ async function main(argv: string[]): Promise<number> {
   notices.push(...keyWarnings.map(masked));
   /** The stored session the first `createSession` carries on (`-c` / `--session`); /new starts empty. */
   let startResume = resume;
-  const createSession = (model: ModelRef, resumeFrom?: StoredSession, agent?: string) => {
+  /** The session the screen took last (the one whose agent rules the gate holds). */
+  let latestSession: AgentSession | undefined;
+  const createSession =(model: ModelRef, resumeFrom?: StoredSession, agent?: string) => {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
     firstInstructions = undefined;
@@ -561,6 +563,7 @@ async function main(argv: string[]): Promise<number> {
       ...(resumed ? { resume: resumed } : { agent: agent ?? checkDefaultAgent(agents, settings.default_agent).agent }),
     });
     sessions.add(s);
+    latestSession = s;
     return s;
   };
   // `/sessions`: the folder's saved sessions. Opening one builds its session (the stored model; the
@@ -683,10 +686,12 @@ async function main(argv: string[]): Promise<number> {
       // Commands, themes, keys: now. Instructions: the next session rereads them.
       const cmds = await readCommands(r);
       out.push(...cmds.warnings);
-      // Agents: the screen takes them on at /new (a session keeps the ones it started with).
+      // Agents: now. The open session looks its agent up again, so its rules are the reloaded ones
+      // (a trusted project switched to safe settings must not keep its agents' allow rules).
       const ags = await readAgents(r);
       out.push(...ags.warnings);
       agents = ags.agents;
+      if (latestSession) out.push(...latestSession.updateAgents(agents));
       const dw = checkDefaultAgent(agents, settings.default_agent).warning;
       if (dw) out.push(dw);
       const th = await loadThemes({ dataDir, folder: r.check.folder });
@@ -705,7 +710,7 @@ async function main(argv: string[]): Promise<number> {
       redraw();
       return {
         notices: out.map(masked),
-        summary: "Settings reloaded: permission rules, commands, keys and the look apply now; providers, agents, instructions and shell env from /new.",
+        summary: "Settings reloaded: permission rules, agents, commands, keys and the look apply now; providers, instructions and shell env from /new.",
         commands: cmds.commands,
         agents: ags.agents,
         ...(models ? { models } : {}),

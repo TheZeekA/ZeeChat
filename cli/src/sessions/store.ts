@@ -145,18 +145,29 @@ export async function deleteSession(dataDir: string, folder: string, id: string)
 }
 
 /**
- * Deletes the folder's sessions last updated more than `keepDays` days before `now`, except the ids
- * in `keep` (the one being resumed). Returns how many went. Unreadable files are left alone.
+ * Deletes the folder's sessions last written more than `keepDays` days before `now`, except the ids
+ * in `keep` (the one being resumed). Returns how many went. Goes by each file's modified time (every
+ * save rewrites the file), so start never reads and parses every session, and a file with no or a
+ * wrong `updatedAt` inside is judged by when it was really written. The id is the file name.
  */
 export async function pruneSessions(dataDir: string, folder: string, keepDays: number, keep: Set<string>, now: number = Date.now()): Promise<number> {
-  const { sessions } = await listSessions(dataDir, folder);
+  const dir = sessionDir(dataDir, folder);
+  let names: string[];
+  try {
+    names = (await fs.promises.readdir(dir)).filter((n) => n.endsWith(".json"));
+  } catch {
+    return 0;
+  }
   const cutoff = now - keepDays * 86_400_000;
   let n = 0;
-  for (const s of sessions) {
-    if (s.updatedAt >= cutoff || keep.has(s.id)) continue;
-    // A file with an odd name is left alone rather than stopping the whole prune.
+  for (const name of names) {
+    const id = path.basename(name, ".json");
+    if (keep.has(id)) continue;
+    // A file that can't be looked at, or with an odd name, is left alone rather than stopping the whole prune.
     try {
-      await deleteSession(dataDir, folder, s.id);
+      const stat = await fs.promises.stat(path.join(dir, name));
+      if (!stat.isFile() || stat.mtimeMs >= cutoff) continue;
+      await deleteSession(dataDir, folder, id);
       n++;
     } catch {
       continue;

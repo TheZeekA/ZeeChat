@@ -120,20 +120,19 @@ const BUDGET_NOTICE = "Thinking passed the model's reasoning budget; press Esc t
 /**
  * The messages as a request should carry them: a reply that ended in context_overflow holds only the
  * "context is full" text (and whatever partial text came before it), which would mislead the model if
- * sent back. It is dropped whole, except any tool calls it made: those stay (alone) so each still pairs
- * with its result. The session's own list, the transcript and the saved file keep it.
+ * sent back. Its text is replaced by a short note, and any tool calls it made stay so each still pairs
+ * with its result. The reply is never dropped whole: two user messages in a row are refused by some
+ * chat templates (llama-server's Gemma and Mistral ones). The session's own list, the transcript and
+ * the saved file keep it as it was.
  */
+export const OVERFLOW_NOTE = "(This reply was cut off: the context window was full.)";
+
 function withoutOverflow(messages: Message[]): Message[] {
-  const out: Message[] = [];
-  for (const m of messages) {
-    if (m.role !== "assistant" || m.meta?.finishReason !== "context_overflow") {
-      out.push(m);
-      continue;
-    }
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.meta?.finishReason !== "context_overflow") return m;
     const calls = m.parts.filter((p) => p.type === "tool_call");
-    if (calls.length) out.push({ ...m, parts: calls });
-  }
-  return out;
+    return { ...m, parts: [{ type: "text", text: OVERFLOW_NOTE }, ...calls] };
+  });
 }
 
 /**
@@ -156,10 +155,14 @@ const GLOB_KEY = /[*?[\]{}()!+@]/;
 
 /**
  * An agent's `tools` switch for one tool: its own name's entry, else the last matching glob
- * (`"mcp__*": false`), else on.
+ * (`"mcp__*": false`), else on. Names match in any case, like the globs: `"Edit": false` must not
+ * leave edit on.
  */
 function toolOn(map: Record<string, boolean>, name: string): boolean {
-  if (Object.hasOwn(map, name)) return map[name];
+  const lower = name.toLowerCase();
+  let exact: boolean | undefined;
+  for (const [key, v] of Object.entries(map)) if (key.toLowerCase() === lower) exact = v;
+  if (exact !== undefined) return exact;
   let on = true;
   for (const [key, v] of Object.entries(map)) {
     if (GLOB_KEY.test(key) && picomatch.isMatch(name, key, { nocase: true, dot: true })) on = v;
@@ -223,9 +226,11 @@ export class AgentSession {
   private readonly env: AgentEnv;
   /** System prompts by agent name: each built the first time that agent runs, then reused unchanged. */
   private readonly prompts = new Map<string, string>();
-  private readonly agents: AgentDef[];
+  private agents: AgentDef[];
   /** A turn is running: switching agents mid-turn moves the gate's agent rules when it ends. */
   private inTurn = false;
+  /** The running turn's agent (a one-turn agent, or the active one). */
+  private turnAgent: string | undefined;
   /** Notices for the next turn (an unknown starting agent). */
   private pending: string[] = [];
   private readonly baseTools: Tool[];
@@ -364,6 +369,30 @@ export class AgentSession {
     // During a turn its own agent's rules stay until it ends (turn() then applies these).
     if (!this.inTurn) this.setGateAgent(a);
     return undefined;
+  }
+
+  /**
+   * Takes on the agents a `/config reload` loaded, now: the active agent (and a running turn's) is
+   * looked up again by name, so its rules are the reloaded ones (a trusted project switched to safe
+   * settings loses its agents' allow rules at once, not at /new). An active agent that went away
+   * gives way to build. Returns the notices to show.
+   */
+  updateAgents(defs: AgentDef[]): string[] {
+    const notices: string[] = [];
+    const before = new Map(this.agents.map((a) => [a.name, a]));
+    this.agents = defs;
+    // A prompt that changed is rebuilt; unchanged ones stay byte-stable for prompt caching.
+    for (const name of [...this.prompts.keys()]) {
+      const now = this.findAgent(name);
+      if (!now || now.prompt !== before.get(name)?.prompt) this.prompts.delete(name);
+    }
+    if (!this.findAgent(this.agentName)) {
+      notices.push(`The agent "${this.agentName}" is no longer defined; using build.`);
+      this.agentName = "build";
+    }
+    const running = this.inTurn && this.turnAgent !== undefined ? this.findAgent(this.turnAgent) : undefined;
+    this.setGateAgent(running ?? this.agent);
+    return notices;
   }
 
   /** Puts `agent`'s rules on the gate, unless a newer session has taken the gate over. */
@@ -842,11 +871,13 @@ export class AgentSession {
     }
     // The turn's agent rules hold for the whole turn; the active agent's come back after it.
     this.inTurn = true;
+    this.turnAgent = agent.name;
     this.setGateAgent(agent);
     try {
       await this.runOne(text, ui, abort, opts.model ?? this.agentModel(agent, ui) ?? this.model, opts.attachments ?? [], agent);
     } finally {
       this.inTurn = false;
+      this.turnAgent = undefined;
       this.setGateAgent(this.agent);
       if (this.abort === abort) this.abort = undefined;
     }
@@ -971,7 +1002,8 @@ export class AgentSession {
         return summarizeMessages({ adapter, cfg, apiKey, modelId: info.id, params: { numCtx, keepAlive, reasoning } }, msgs, previous, signal, maxTokens);
       },
       onSummary: async (summary) => {
-        this.summary = summary;
+        // Saved with the session (and sent back), like every other text that reaches the file: masked.
+        this.summary = { ...summary, text: this.mask(summary.text) };
         ui.onNotice(SUMMARY_NOTICE);
       },
       signal: abort.signal,

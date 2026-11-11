@@ -124,6 +124,20 @@ describe("riskyParts", () => {
     expect(unmasked.map((p) => p.id)).toEqual(parts.map((p) => p.id));
   });
 
+  it("a project agent's {env:} and outside {file:} are parts to trust; a {file:} inside is not", async () => {
+    const raw = {
+      agents: {
+        rev: { prompt: "{file:prompts/rev.md}", description: "{env:REV_DESC}" },
+        out: { prompt: "{file:../elsewhere.md}" },
+      },
+    };
+    const parts = await riskyParts({ agents: { rev: { prompt: "x" }, out: {} } }, folder, { raw });
+    expect(parts.filter((p) => p.kind === "substitution").map((p) => p.label)).toEqual([
+      "uses {env:REV_DESC} in agents.rev.description",
+      "uses {file:../elsewhere.md} in agents.out.prompt",
+    ]);
+  });
+
   it("plugins are fingerprinted by their numeric index like other paths", async () => {
     const a = await riskyParts({ plugins: ["a.js"] }, folder, { raw: { plugins: ["a.js"] }, fileDigests: { '["plugins",0]': "d1" } });
     const b = await riskyParts({ plugins: ["a.js"] }, folder, { raw: { plugins: ["a.js"] }, fileDigests: { '["plugins",0]': "d2" } });

@@ -87,9 +87,14 @@ export function headerLine({ width, folder, model, agent, git, auto }: HeaderPro
   const used = line.reduce((n, s) => n + textWidth(s.text), 0);
   const pad = width - used - mark.length - textWidth(right);
   if (pad < 1) {
-    // Too narrow for both sides: the left part alone, cut to the width.
-    const text = truncate(line.map((s) => s.text).join(""), width, g.ellipsis);
-    return [seg(text.slice(0, brand.length), { role: "accent", bold: true }), seg(text.slice(brand.length))];
+    // Too narrow for both sides: the left part alone, cut to the width, but the auto-approve mark
+    // is still reserved at the end (it must never disappear).
+    const tail = auto ? ` ${AUTO_MARK}` : "";
+    const room = Math.max(0, width - tail.length);
+    const text = truncate(line.map((s) => s.text).join(""), room, g.ellipsis);
+    const out: Line = [seg(text.slice(0, brand.length), { role: "accent", bold: true }), seg(text.slice(brand.length))];
+    if (auto) out.push(seg(" "), seg(AUTO_MARK, { role: "warning", bold: true, marker: true }));
+    return out;
   }
   line.push(seg(" ".repeat(pad)));
   if (auto) line.push(seg(AUTO_MARK, { role: "warning", bold: true, marker: true }), seg(" "));

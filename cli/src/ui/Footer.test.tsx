@@ -45,4 +45,11 @@ describe("Footer agent hint", () => {
     expect(frame).toContain("auto-approve on · /auto off · Shift+Tab plan · / commands");
     expect(keysHint("Esc", undefined, true)).toBe("auto-approve on · /auto off · / commands · @ files · Esc stop");
   });
+
+  it("a passing hint while auto-approve is on still starts with it", () => {
+    const frame = render(<Footer width={80} hint="Press Ctrl+C again to exit" auto />).lastFrame() ?? "";
+    expect(frame).toContain("auto-approve on · Press Ctrl+C again to exit");
+    const off = render(<Footer width={80} hint="Press Ctrl+C again to exit" />).lastFrame() ?? "";
+    expect(off).not.toContain("auto-approve on");
+  });
 });

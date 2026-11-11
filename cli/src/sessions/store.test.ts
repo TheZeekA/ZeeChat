@@ -107,7 +107,7 @@ describe("deleteSession and pruneSessions", () => {
 
   it("a file whose inner id differs from its name is deleted by file name", async () => {
     const now = Date.UTC(2026, 10, 12);
-    const f = write("real", base("other", now - 100 * 86_400_000));
+    const f = aged(write("real", base("other", now - 100 * 86_400_000)), now - 100 * 86_400_000);
     const s = snap("real");
     expect((await listSessions(dataDir, folder)).sessions[0].id).toBe("real");
     expect(await pruneSessions(dataDir, folder, 90, new Set(), now)).toBe(1);
@@ -129,19 +129,51 @@ describe("deleteSession and pruneSessions", () => {
   it("prune deletes sessions older than keep days except the kept ids, with their snapshots", async () => {
     const now = Date.UTC(2026, 10, 12);
     const day = 86_400_000;
-    const oldF = write("old", base("old", now - 100 * day));
-    const newF = write("new", base("new", now - 10 * day));
+    const oldF = aged(write("old", base("old", now - 100 * day)), now - 100 * day);
+    const newF = aged(write("new", base("new", now - 10 * day)), now - 10 * day);
     const s = snap("old");
     expect(await pruneSessions(dataDir, folder, 90, new Set(), now)).toBe(1);
     expect(fs.existsSync(oldF)).toBe(false);
     expect(fs.existsSync(s)).toBe(false);
     expect(fs.existsSync(newF)).toBe(true);
 
-    const oldF2 = write("old2", base("old2", now - 100 * day));
+    const oldF2 = aged(write("old2", base("old2", now - 100 * day)), now - 100 * day);
     expect(await pruneSessions(dataDir, folder, 90, new Set(["old2"]), now)).toBe(0);
     expect(fs.existsSync(oldF2)).toBe(true);
   });
+
+  it("prune goes by the file's modified time, never its contents", async () => {
+    const now = Date.UTC(2026, 10, 12);
+    const day = 86_400_000;
+    // Recently written, though the file says otherwise (or says nothing): kept.
+    const noStamp = { ...base("nostamp", 0) } as Record<string, unknown>;
+    delete noStamp.updatedAt;
+    const recentA = aged(write("nostamp", noStamp), now - day);
+    const recentB = aged(write("saysold", base("saysold", now - 300 * day)), now - day);
+    // Not written for 100 days, though it claims to be new, or can't even be parsed: removed.
+    const oldA = aged(write("saysnew", base("saysnew", now)), now - 100 * day);
+    const oldB = aged(write("damaged", "{ not json"), now - 100 * day);
+    expect(await pruneSessions(dataDir, folder, 90, new Set(), now)).toBe(2);
+    expect(fs.existsSync(recentA)).toBe(true);
+    expect(fs.existsSync(recentB)).toBe(true);
+    expect(fs.existsSync(oldA)).toBe(false);
+    expect(fs.existsSync(oldB)).toBe(false);
+  });
+
+  it("prune leaves a file whose name isn't a valid id alone", async () => {
+    const now = Date.UTC(2026, 10, 12);
+    const odd = aged(write("odd name", base("x", 1)), now - 100 * 86_400_000);
+    expect(await pruneSessions(dataDir, folder, 90, new Set(), now)).toBe(0);
+    expect(fs.existsSync(odd)).toBe(true);
+  });
 });
+
+/** Sets the file's modified time (what prune goes by). */
+function aged(file: string, mtimeMs: number): string {
+  const t = new Date(mtimeMs);
+  fs.utimesSync(file, t, t);
+  return file;
+}
 
 describe("findSession", () => {
   const meta = (id: string) => ({ id, file: `${id}.json`, title: id, updatedAt: 1, providerId: "p", modelId: "m", messageCount: 1, preview: { user: "", assistant: "" } });

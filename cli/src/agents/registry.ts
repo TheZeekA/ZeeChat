@@ -9,6 +9,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { permissionTools } from "../settings/load";
 import { ENTRY_SCHEMAS, type ZSettings } from "../settings/schema";
 import { fileRefInside } from "../settings/substitute";
 import { PROJECT_AGENTS_DIR, frontMatter, withoutAllow } from "../trust/risky";
@@ -95,7 +96,7 @@ function body(text: string): string {
  * The entry an agent file describes, or the key that is wrong. Values are validated by the same
  * schema as a settings entry, so a file can't say anything settings couldn't.
  */
-function parseFile(text: string): { entry: Entry } | { key: string; why: string } {
+function parseFile(file: string, text: string, warnings: string[]): { entry: Entry } | { key: string; why: string } {
   const fm = frontMatter(text);
   const raw: Record<string, unknown> = {};
   for (const key of ["description", "mode", "model"]) if (fm[key] !== undefined) raw[key] = fm[key];
@@ -110,6 +111,9 @@ function parseFile(text: string): { entry: Entry } | { key: string; why: string 
       return { key, why: "must be JSON on one line" };
     }
   }
+  // Tool names as in a settings file: any case, and a typo is warned about (it would silently drop a deny rule).
+  const perms = raw.permissions;
+  if (perms && typeof perms === "object" && !Array.isArray(perms)) raw.permissions = permissionTools(file, perms as Record<string, unknown>, "permissions", warnings);
   const prompt = body(text);
   if (prompt.trim()) raw.prompt = prompt;
   const r = ENTRY_SCHEMAS.agents.safeParse(raw);
@@ -146,7 +150,7 @@ async function loadDir(base: string, trusted: boolean, warnings: string[], guard
       warnings.push(`${file}: agent names may use letters, digits, ".", "-" and "_"; skipped.`);
       continue;
     }
-    const parsed = parseFile(text);
+    const parsed = parseFile(file, text, warnings);
     if ("key" in parsed) {
       warnings.push(`${file}: "${parsed.key}" ${parsed.why}; agent skipped.`);
       continue;
