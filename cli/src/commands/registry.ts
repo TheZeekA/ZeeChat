@@ -86,11 +86,11 @@ export interface CommandDef {
 /** Built-in names a custom command can never take: this phase's and the ones later phases add. */
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions", "auto",
-  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit",
+  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit", "clear",
 ]);
 
 /** Other names for a built-in. */
-const ALIASES: Record<string, string> = { quit: "exit" };
+const ALIASES: Record<string, string> = { quit: "exit", clear: "new" };
 
 /** A command name: segments of letters, digits, `.`, `-`, `_`, joined by `:`. */
 const NAME = /^[\w.-]+(?::[\w.-]+)*$/;
@@ -108,7 +108,7 @@ export function builtinCommands(): CommandDef[] {
     b("plan", "switch to the plan agent (read-only)", (_a, ctx) => ctx.switchAgent("plan")),
     b("build", "switch to the build agent", (_a, ctx) => ctx.switchAgent("build")),
     b("agent", "list the agents; /agent <name> switches", (a, ctx) => (a.trim() ? ctx.switchAgent(a.trim()) : ctx.listAgents())),
-    b("new", "start a fresh session in this folder", (_a, ctx) => ctx.newSession()),
+    b("new", "start a fresh session in this folder (also /clear)", (_a, ctx) => ctx.newSession()),
     b("sessions", "list earlier sessions in this folder; Enter resumes", (_a, ctx) => ctx.openSessionPicker()),
     b("init", "write an AGENTS.md for this project", (_a, ctx) => ctx.sendPrompt(INIT_PROMPT, "/init"), { idle: true }),
     b("undo", "put back the files the agent changed in the last turn, and remove the turn", (_a, ctx) => ctx.undo(), { idle: true }),
