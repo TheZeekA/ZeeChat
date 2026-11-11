@@ -5,7 +5,8 @@
 
 import { Box } from "ink";
 import { useEffect, useState } from "react";
-import { BUSY_TEXT, PLAN_REFUSAL, pickRemote, pullCommand, pushCommand, validateRemoteUrl, validateUserField } from "../git/actions";
+import { BUSY_TEXT, PLAN_REFUSAL, pickRemote, pullCommand, pushCommand, quoteProblem, validateRemoteUrl, validateUserField } from "../git/actions";
+import type { ShellFamily } from "../permissions/gate";
 import { REFUSED_TEXT, type GitPanelInfo, type GitRemote } from "../git/info";
 import { useKeys } from "./keys";
 import { StyledLine, clean, seg, statusMark, truncate, type Line } from "./lines";
@@ -27,6 +28,8 @@ export interface GitViewProps {
   info: GitPanelInfo | undefined;
   /** The plan agent is in use: changing actions are refused. */
   plan?: boolean;
+  /** The session's shell (typed values are quoted for it; default PowerShell). */
+  shellFamily?: ShellFamily;
   /** A reply is running: actions that run commands or send prompts wait. */
   busy?: boolean;
   /** After `i`: offer to have the agent write a .gitignore. */
@@ -47,21 +50,27 @@ type Mode =
 const CHANGING = new Set(["c", "p", "l", "r", "i", "u", "s"]);
 
 /** The action keys the panel offers for `info` (in order), each with its label. */
-export function actionKeys(info: GitPanelInfo | undefined): Array<[string, string]> {
+export function actionKeys(info: GitPanelInfo | undefined, family: ShellFamily = "powershell"): Array<[string, string]> {
   if (!info || info.kind === "refused") return [];
   if (info.kind === "none") return [["i", "start a repository"], ["u", "name/email"]];
   const out: Array<[string, string]> = [];
   const ch = info.changes;
   if (ch && ch.staged + ch.unstaged + ch.untracked > 0) out.push(["c", "commit"]);
-  if ("command" in pushCommand(info)) out.push(["p", "push"]);
-  if ("command" in pullCommand(info)) out.push(["l", "pull"]);
+  // Push, pull and sign-in run git through the shell tool, without the panel's hardening: not
+  // where the repository could make that git run programs (info.shellRisk).
+  const shellOk = !info.shellRisk;
+  if (shellOk && "command" in pushCommand(info, family)) out.push(["p", "push"]);
+  if (shellOk && "command" in pullCommand(info)) out.push(["l", "pull"]);
   out.push(["r", info.remotes?.some((r) => r.name === "origin") ? "change origin" : "connect"]);
   out.push(["u", "name/email"]);
-  if (pickRemote(info)) out.push(["k", "check connection"], ["s", "sign in again"]);
+  if (pickRemote(info)) {
+    out.push(["k", "check connection"]);
+    if (shellOk) out.push(["s", "sign in again"]);
+  }
   return out;
 }
 
-export function GitView({ info, plan = false, busy = false, offer, width, onAction, onClose, onRows }: GitViewProps) {
+export function GitView({ info, plan = false, shellFamily = "powershell", busy = false, offer, width, onAction, onClose, onRows }: GitViewProps) {
   const g = useGlyphs();
   const [mode, setMode] = useState<Mode>({ kind: "keys" });
   const [message, setMessage] = useState<string | undefined>(undefined);
@@ -72,10 +81,11 @@ export function GitView({ info, plan = false, busy = false, offer, width, onActi
   const press = (key: string) => {
     if (!info) return;
     if (info.kind === "refused") return;
-    if (!actionKeys(info).some(([k]) => k === key)) {
-      if (key === "c" && repo) setMessage("Nothing to commit.");
+    if (!actionKeys(info, shellFamily).some(([k]) => k === key)) {
+      if (repo?.shellRisk && (key === "p" || key === "l" || key === "s")) setMessage(`Push, pull and sign-in are off here: ${repo.shellRisk}. Use your own git tool.`);
+      else if (key === "c" && repo) setMessage("Nothing to commit.");
       else if (key === "p") {
-        const r = pushCommand(info);
+        const r = pushCommand(info, shellFamily);
         if ("error" in r) setMessage(r.error);
       } else if (key === "l") {
         const r = pullCommand(info);
@@ -112,18 +122,18 @@ export function GitView({ info, plan = false, busy = false, offer, width, onActi
 
   const submit = () => {
     if (mode.kind === "url") {
-      const err = validateRemoteUrl(mode.text);
+      const err = validateRemoteUrl(mode.text) ?? quoteProblem(shellFamily, mode.text);
       if (err) return setMessage(err);
       return act({ kind: "connect", url: mode.text.trim() });
     }
     if (mode.kind === "name") {
-      const err = validateUserField("name", mode.text);
+      const err = validateUserField("name", mode.text) ?? quoteProblem(shellFamily, mode.text);
       if (err) return setMessage(err);
       setMessage(undefined);
       return setMode({ kind: "email", name: mode.text.trim(), text: repo?.user?.email ?? "" });
     }
     if (mode.kind === "email") {
-      const err = validateUserField("email", mode.text);
+      const err = validateUserField("email", mode.text) ?? quoteProblem(shellFamily, mode.text);
       if (err) return setMessage(err);
       setMessage(undefined);
       // Outside a repository there is only the global config.
@@ -236,7 +246,8 @@ export function GitView({ info, plan = false, busy = false, offer, width, onActi
     lines.push(row("", [seg("For this repository or all repositories (global)? ", { bold: true }), seg("r this one · g global · Esc back", { dim: true })]));
   } else {
     // As many keys per row as fit; the rest on the next.
-    const items = [...actionKeys(info).map(([k, l]) => `${k} ${l}`), "Esc close"];
+    if (repo?.shellRisk) lines.push(row("", [seg(cut(`Push, pull and sign-in are off: ${repo.shellRisk}.`, room - 10), { dim: true })]));
+    const items = [...actionKeys(info, shellFamily).map(([k, l]) => `${k} ${l}`), "Esc close"];
     const fit = Math.max(20, room - 10);
     let cur = "";
     for (const it of items) {

@@ -18,6 +18,7 @@ import type { DiffStyle } from "./Diff";
 import { forgetFiles, mentionText } from "./FilePicker";
 import { COMMIT_PROMPT, GITIGNORE_PROMPT, PLAN_REFUSAL, connectCommand, pullCommand, pushCommand, reconnectPlan, userCommands } from "../git/actions";
 import type { ConnectionResult, GitPanelInfo, GitRemote } from "../git/info";
+import type { ShellFamily } from "../permissions/gate";
 import { GitView, type GitAction } from "./GitView";
 import { Footer } from "./Footer";
 import type { GitInfo } from "./gitStatus";
@@ -152,6 +153,8 @@ export interface GitControl {
   info(): Promise<GitPanelInfo>;
   check(remote: GitRemote): Promise<ConnectionResult>;
   hasCredentialManager(): Promise<boolean>;
+  /** The session's shell, for quoting typed values (default PowerShell). */
+  shellFamily?: ShellFamily;
 }
 
 /** What `/theme` can do: the themes, the one in effect, a live preview, and keeping one. */
@@ -718,6 +721,11 @@ export function App(props: AppProps) {
     if (agentName === "plan" && a.kind !== "check") return addNotice(PLAN_REFUSAL, "warn");
     if (busy && a.kind !== "check") return addNotice(BUSY, "warn");
     const failed = (e: unknown) => addNotice(`/git: ${e instanceof Error ? e.message : String(e)}`, "error");
+    const family = props.git?.shellFamily ?? "powershell";
+    // Push, pull and sign-in: never where the repository could make the shell's git run programs.
+    if ((a.kind === "push" || a.kind === "pull" || a.kind === "reconnect") && info?.kind === "repo" && info.shellRisk) {
+      return addNotice(`Push, pull and sign-in are off here: ${info.shellRisk}. Use your own git tool.`, "warn");
+    }
     switch (a.kind) {
       case "commit":
         return send(COMMIT_PROMPT, "/git commit");
@@ -726,14 +734,15 @@ export function App(props: AppProps) {
       case "push":
       case "pull": {
         if (!info) return;
-        const r = a.kind === "push" ? pushCommand(info) : pullCommand(info);
+        const r = a.kind === "push" ? pushCommand(info, family) : pullCommand(info);
         if ("error" in r) return addNotice(r.error, "warn");
         await gitShell([r.command]);
         return;
       }
       case "connect": {
         if (!info) return;
-        const r = connectCommand(info, a.url);
+        const r = connectCommand(info, a.url, family);
+        if ("error" in r) return addNotice(r.error, "warn");
         addNotice(r.replaces ? "origin exists: changing its URL (git remote set-url)." : "Adding the remote origin (git remote add).");
         await gitShell([r.command]);
         return;
@@ -742,7 +751,9 @@ export function App(props: AppProps) {
         if (await gitShell(["git init"])) openGit("gitignore");
         return;
       case "user":
-        await gitShell(userCommands(a.name, a.email, a.global));
+        const u = userCommands(a.name, a.email, a.global, family);
+        if ("error" in u) return addNotice(u.error, "warn");
+        await gitShell(u.commands);
         return;
       case "check": {
         const api = props.git;
@@ -1120,6 +1131,7 @@ export function App(props: AppProps) {
             info={gitView.info}
             {...(gitView.offer ? { offer: gitView.offer } : {})}
             plan={agentName === "plan"}
+            shellFamily={props.git?.shellFamily ?? "powershell"}
             busy={busy}
             width={width}
             onAction={(a) => void gitAction(a)}

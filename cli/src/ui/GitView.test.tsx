@@ -6,6 +6,8 @@ import {
   SSH_SIGN_IN_TEXT,
   connectCommand,
   psQuote,
+  quoteProblem,
+  shellQuote,
   pushCommand,
   reconnectPlan,
   userCommands,
@@ -186,13 +188,53 @@ describe("git actions", () => {
     expect(psQuote("O'Brien")).toBe("'O''Brien'");
     expect(psQuote("a\u2019b")).toBe("'a\u2019\u2019b'");
     expect(psQuote("$env:X `whoami`")).toBe("'$env:X `whoami`'");
-    expect(userCommands("O'Brien", "ob@example.com", false)).toEqual(["git config user.name 'O''Brien'", "git config user.email 'ob@example.com'"]);
-    expect(userCommands("Me", "me@x.io", true)[0]).toBe("git config --global user.name 'Me'");
+    expect(userCommands("O'Brien", "ob@example.com", false)).toEqual({ commands: ["git config user.name 'O''Brien'", "git config user.email 'ob@example.com'"] });
+    expect(userCommands("Me", "me@x.io", true)).toEqual({ commands: ["git config --global user.name 'Me'", "git config --global user.email 'me@x.io'"] });
+  });
+
+  it("quotes for each shell family", () => {
+    // PowerShell: single quotes, ' doubled.
+    expect(shellQuote("powershell", "O'Brien")).toBe("'O''Brien'");
+    // cmd.exe: double quotes; what cmd expands even inside them is refused.
+    expect(shellQuote("cmd", "O'Brien")).toBe(`"O'Brien"`);
+    for (const bad of ['a"b', "50%", "a&b", "a|b", "a^b", "a<b", "a>b", "hi!"]) expect(shellQuote("cmd", bad)).toBeUndefined();
+    expect(userCommands("O'Brien", "ob@example.com", true, "cmd")).toEqual({ commands: [`git config --global user.name "O'Brien"`, `git config --global user.email "ob@example.com"`] });
+    expect(userCommands("Tom & Jerry", "t@x.io", true, "cmd")).toMatchObject({ error: expect.stringContaining("cmd.exe") });
+    expect(quoteProblem("cmd", "Tom & Jerry")).toContain("cmd.exe");
+    expect(quoteProblem("powershell", "Tom & Jerry")).toBeUndefined();
+    // POSIX shells: single quotes, ' closed, given in double quotes, reopened.
+    expect(shellQuote("other", "O'Brien")).toBe(`'O'"'"'Brien'`);
+    expect(shellQuote("other", "$HOME `x`")).toBe("'$HOME `x`'");
+    expect(connectCommand({ ...full, remotes: [] } as GitPanelInfo, "https://github.com/a/b", "cmd")).toEqual({ command: `git remote add origin "https://github.com/a/b"`, replaces: false });
+    expect(pushCommand({ ...full, upstream: undefined } as GitPanelInfo, "other")).toEqual({ command: "git push -u origin 'main'" });
+  });
+
+  it("the panel refuses a value cmd.exe can't take", async () => {
+    const { stdin, onAction, lastFrame } = show({ ...full, user: { scope: "unset" } }, { shellFamily: "cmd" });
+    await tick(10);
+    await type(stdin, "u", "Tom & Jerry", "\r");
+    expect(lastFrame()).toContain("cmd.exe");
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("push, pull and sign-in are hidden when the repository could make the shell's git run programs", async () => {
+    const risky: GitPanelInfo = { ...full, shellRisk: "this repository has git hooks installed" } as GitPanelInfo;
+    const { stdin, onAction, lastFrame } = show(risky);
+    await tick(10);
+    const f = lastFrame() ?? "";
+    expect(f).not.toContain("p push");
+    expect(f).not.toContain("l pull");
+    expect(f).not.toContain("s sign in");
+    expect(f).toContain("k check connection");
+    expect(f).toContain("Push, pull and sign-in are off: this repository has git hooks installed.");
+    await type(stdin, "p");
+    await type(stdin, "s");
+    expect(onAction).not.toHaveBeenCalled();
   });
 
   it("validates URLs", () => {
     for (const ok of ["https://github.com/o/r.git", "ssh://git@host:22/o/r", "git@github.com:o/r.git"]) expect(validateRemoteUrl(ok)).toBeUndefined();
-    for (const bad of ["", "github.com/o/r", "https://github.com/o r", "https://x/'a'", "https://x/\x07", "file:///c/x", "--upload-pack=evil", "ext::sh -c x", "https://user:tok@github.com/o/r"]) {
+    for (const bad of ["", "github.com/o/r", "https://github.com/o r", "https://x/'a'", "https://x/\x07", "file:///c/x", "--upload-pack=evil", "ext::sh -c x", "https://user:tok@github.com/o/r", "https://h/o&calc", "https://h/a|b", "https://h/%PATH%", "git@h:o/r^x", "https://h/<x>"]) {
       expect(validateRemoteUrl(bad)).toBeDefined();
     }
   });
@@ -200,6 +242,8 @@ describe("git actions", () => {
   it("validates name and email", () => {
     expect(validateUserField("name", "O'Brien")).toBeUndefined();
     expect(validateUserField("name", "a\x1bb")).toBeDefined();
+    expect(validateUserField("name", "Say \"hi\"")).toBeDefined();
+    expect(validateUserField("email", "a\"b@c")).toBeDefined();
     expect(validateUserField("name", "")).toBeDefined();
     expect(validateUserField("email", "a@b.c")).toBeUndefined();
     expect(validateUserField("email", "a b@c")).toBeDefined();
@@ -212,7 +256,7 @@ describe("git actions", () => {
     expect(pushCommand(noUp)).toEqual({ command: "git push -u origin 'main'" });
     expect("error" in pushCommand({ ...noUp, remotes: [] } as GitPanelInfo)).toBe(true);
     expect(connectCommand(full, "https://github.com/a/b")).toEqual({ command: "git remote set-url origin 'https://github.com/a/b'", replaces: true });
-    expect(connectCommand({ ...full, remotes: [] } as GitPanelInfo, "https://github.com/a/b").command).toBe("git remote add origin 'https://github.com/a/b'");
+    expect(connectCommand({ ...full, remotes: [] } as GitPanelInfo, "https://github.com/a/b")).toMatchObject({ command: "git remote add origin 'https://github.com/a/b'" });
   });
 
   it("reconnect: GitHub login, a fetch for other https hosts, help for ssh, and no GCM", () => {
