@@ -12,15 +12,15 @@ import type { LiveState } from "../../../src/engine/runner";
 
 /** ZeeChat's own list of friendly verbs. */
 export const STATUS_WORDS: readonly string[] = [
-  "Pondering", "Tinkering", "Untangling", "Brewing", "Mulling", "Sleuthing", "Weaving", "Sifting",
-  "Calibrating", "Noodling", "Rummaging", "Polishing", "Assembling", "Percolating", "Charting", "Puzzling",
-  "Sketching", "Tuning", "Unravelling", "Distilling", "Composing", "Kneading", "Simmering", "Juggling",
+  "Winnowing", "Tinkering", "Untangling", "Plotting", "Collating", "Sleuthing", "Weaving", "Sifting",
+  "Calibrating", "Burnishing", "Rummaging", "Polishing", "Assembling", "Cross-checking", "Charting", "Refining",
+  "Sketching", "Tuning", "Unravelling", "Distilling", "Composing", "Kneading", "Surveying", "Juggling",
   "Whittling", "Threading", "Mapping", "Gathering", "Stitching", "Shaping", "Tracing", "Sorting",
-  "Piecing together", "Connecting dots", "Warming up", "Lining up", "Fitting pieces", "Folding", "Forging", "Cooking up",
+  "Piecing together", "Connecting the dots", "Warming up", "Lining up", "Fitting pieces", "Folding", "Deciphering", "Aligning",
 ];
 
 export const WORD_MS = 4000;
-export const SPINNER_MS = 120;
+export const SPINNER_MS = 150;
 export const SPINNER_MS_ASCII = 250;
 const MAX_WORD = 40;
 
@@ -29,8 +29,8 @@ export function statusWordList(setting: boolean | readonly string[] | undefined)
   if (!Array.isArray(setting)) return STATUS_WORDS;
   const words = (setting as readonly string[])
     .filter((w): w is string => typeof w === "string")
-    .map((w) => clean(w).replace(/\s+/g, " ").trim())
-    .map((w) => (w.length > MAX_WORD ? w.slice(0, MAX_WORD).trimEnd() : w))
+    .map((w) => clean(w).replace(/[‪-‮⁦-⁩]/g, "").replace(/\s+/g, " ").trim())
+    .map((w) => Array.from(w).slice(0, MAX_WORD).join("").trimEnd())
     .filter((w) => w.length > 0);
   return words.length ? words : STATUS_WORDS;
 }
@@ -84,7 +84,7 @@ export function StatusLine({
   }
   const mark = spinnerFrame(frame, g);
   const label = reading ?? `${word.current.text}${g.ellipsis}`;
-  const rest = ` ${elapsedText(now - start.current)} · ${stopKey} to stop`;
+  const rest = `${reading ? " ·" : ""} ${elapsedText(now - start.current)} · ${stopKey} to stop`;
   return (
     <Box width={width}>
       <Text wrap="truncate">
