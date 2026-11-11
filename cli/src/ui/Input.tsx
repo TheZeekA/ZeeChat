@@ -21,7 +21,7 @@ import { CommandPalette, filterCommands, paletteRows, type PaletteControl } from
 import { FilePicker, mentionText, type PickerControl } from "./FilePicker";
 import { useKeys, type Key } from "./keys";
 import { StyledLine, charWidth, seg, type Line } from "./lines";
-import { ACCENT, GLYPH } from "./theme";
+import { useGlyphs, type Glyphs } from "./theme";
 
 const PASTE_MS = 30;
 
@@ -119,14 +119,14 @@ export function edit(ed: Editor, k: Key): Editor {
 }
 
 /** The box's rows, wrapped to `width`, with the cursor shown as an inverse cell when `cursor`. */
-function rows(ed: Editor, width: number, showCursor: boolean): { rows: Line[]; cursorRow: number } {
+function rows(ed: Editor, width: number, showCursor: boolean, g: Glyphs): { rows: Line[]; cursorRow: number } {
   const out: Line[] = [];
   let cursorRow = 0;
   const logical = ed.text.split("\n");
   let offset = 0;
   const avail = Math.max(4, width - 2);
   logical.forEach((ln, li) => {
-    const prefix = li === 0 ? seg(`${GLYPH.prompt} `, { color: ACCENT, bold: true }) : seg("  ");
+    const prefix = li === 0 ? seg(`${g.marker} `, { role: "accent", bold: true }) : seg("  ");
     let row: Line = [prefix];
     let used = 0;
     const push = (s: string, cursorHere: boolean) => {
@@ -154,6 +154,7 @@ function rows(ed: Editor, width: number, showCursor: boolean): { rows: Line[]; c
 }
 
 export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, files }: InputProps) {
+  const g = useGlyphs();
   const ed = useRef<Editor>({ text: "", cursor: 0 });
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const pending = useRef<NodeJS.Timeout | undefined>(undefined);
@@ -260,8 +261,8 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
 
   const empty = ed.current.text === "";
   const view = empty && placeholder
-    ? { rows: [[seg(`${GLYPH.prompt} `, { color: ACCENT, bold: true }), ...(active ? [seg(" ", { inverse: true })] : []), seg(placeholder, { dim: true })]], cursorRow: 0 }
-    : rows(ed.current, width, active);
+    ? { rows: [[seg(`${g.marker} `, { role: "accent", bold: true }), ...(active ? [seg(" ", { inverse: true })] : []), seg(placeholder, { dim: true })]], cursorRow: 0 }
+    : rows(ed.current, width, active, g);
   const first = Math.max(0, Math.min(view.cursorRow - maxRows + 1, view.rows.length - maxRows));
   const shown = view.rows.slice(first, first + maxRows);
   const total = shown.length + (paletteOpen ? paletteRows(matches.length) : 0) + (pickerOpen ? fileMatches : 0);

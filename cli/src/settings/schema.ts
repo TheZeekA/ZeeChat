@@ -149,6 +149,7 @@ export const SettingsShape = {
       show_thinking: z.enum(["collapsed", "expanded", "hidden"]).optional(),
       diff_style: z.enum(["unified", "split"]).optional(),
       timestamps: z.boolean().optional(),
+      ascii: z.boolean().optional().meta({ description: "Draw only ASCII symbols (for console fonts without ◆ ● ✓ 📎 …). Default: on in legacy consoles." }),
     })
     .optional(),
   keybinds: z

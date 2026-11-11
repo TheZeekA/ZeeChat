@@ -2,10 +2,14 @@
 // scrolled and virtualised (only the rows on screen are rendered).
 
 import { Box, Text } from "ink";
+import { useTheme, type ThemeColors } from "../theme/context";
+import type { Role } from "../theme/roles";
+import type { ReactNode } from "react";
 
 export interface Seg {
   text: string;
-  color?: string;
+  /** The theme role it is drawn in (none: the terminal's own colour). */
+  role?: Role;
   bold?: boolean;
   dim?: boolean;
   italic?: boolean;
@@ -98,23 +102,47 @@ export function wrapLine(line: Line, width: number, indent = 0): Line[] {
 }
 
 function sameStyle(a: Seg, b: Seg): boolean {
-  return a.color === b.color && a.bold === b.bold && a.dim === b.dim && a.italic === b.italic && a.inverse === b.inverse;
+  return a.role === b.role && a.bold === b.bold && a.dim === b.dim && a.italic === b.italic && a.inverse === b.inverse;
 }
 
 export function wrapLines(lines: Line[], width: number): Line[] {
   return lines.flatMap((l) => wrapLine(l, width));
 }
 
+/**
+ * How a segment is coloured: its role's colour; else a dim segment takes the theme's `muted` colour
+ * (drawn faint only when the theme leaves `muted` to the terminal, as scarlet does), and any other
+ * segment the theme's `text` colour.
+ */
+export function segColor(s: Omit<Seg, "text">, t: ThemeColors): { color?: string; dimColor?: boolean } {
+  const own = s.role ? t(s.role) : undefined;
+  if (own !== undefined) return { color: own };
+  if (!s.dim) return { color: t("text") };
+  const muted = t("muted");
+  return muted !== undefined ? { color: muted } : { dimColor: true };
+}
+
 /** One row on screen. */
 export function StyledLine({ line }: { line: Line }) {
+  const t = useTheme();
   if (line.length === 0 || plain(line) === "") return <Text> </Text>;
   return (
     <Text wrap="truncate">
       {line.map((s, i) => (
-        <Text key={i} color={s.color} bold={s.bold} dimColor={s.dim} italic={s.italic} inverse={s.inverse}>
+        <Text key={i} {...segColor(s, t)} bold={s.bold} italic={s.italic} inverse={s.inverse}>
           {s.text}
         </Text>
       ))}
+    </Text>
+  );
+}
+
+/** Text in the theme's muted colour (faint when the theme leaves it to the terminal). */
+export function Muted({ children, role = "muted", wrap }: { children?: ReactNode; role?: Role; wrap?: "truncate" }) {
+  const t = useTheme();
+  return (
+    <Text {...segColor({ role, dim: true }, t)} wrap={wrap}>
+      {children}
     </Text>
   );
 }

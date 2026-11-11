@@ -37,6 +37,13 @@ import { PromptBridge } from "./ui/promptBridge";
 import { clean } from "./ui/lines";
 import { RENDER_OPTIONS } from "./ui/renderOptions";
 import { TrustScreen } from "./ui/TrustScreen";
+import { detectBackground } from "./theme/background";
+import { autoTheme } from "./theme/builtin";
+import { detectColorDepth, isConhost, type ColorDepth } from "./theme/color";
+import { pickTheme, ThemeProvider } from "./theme/context";
+import { wantAsciiGlyphs } from "./theme/glyphs";
+import { loadThemes } from "./theme/load";
+import type { Background } from "./theme/roles";
 
 const REINSTALL = "Reinstall ZeeChat if this keeps happening.";
 /** Longest wait on exit for the session, the MCP servers and the backend to stop. */
@@ -88,6 +95,12 @@ function muteConsole(): void {
   console.debug = none;
 }
 
+/** What the terminal can show: its colour depth and whether its background is dark or light. */
+interface Look {
+  depth: ColorDepth;
+  background: Background;
+}
+
 function modelChoices(config: LoadedConfig): ModelChoice[] {
   return config.providers.flatMap(({ cfg, origin }) =>
     cfg.models.map((m) => ({ ref: { providerId: cfg.id, modelId: m.id }, label: m.label || m.id, provider: cfg.name || cfg.id, origin })),
@@ -98,7 +111,7 @@ function modelChoices(config: LoadedConfig): ModelChoice[] {
  * Shows the trust screen until the user trusts the folder, picks safe settings, or presses Ctrl+C.
  * "Show the file" opens the editor and keeps the screen up.
  */
-function askTrust(check: TrustCheck, onMount: (screen: Instance | undefined) => void): Promise<TrustAnswer> {
+function askTrust(check: TrustCheck, look: Look, onMount: (screen: Instance | undefined) => void): Promise<TrustAnswer> {
   return new Promise((resolve) => {
     let screen: Instance | undefined;
     const done = (c: TrustAnswer) => {
@@ -111,18 +124,21 @@ function askTrust(check: TrustCheck, onMount: (screen: Instance | undefined) => 
       writeNow("\x1b[2J\x1b[H");
       resolve(c);
     };
+    // Before the settings are read: the automatic theme for the background (scarlet on dark).
     screen = render(
-      <TrustScreen
-        parts={check.parts}
-        changed={check.status === "changed" ? check.changed : undefined}
-        file={check.file}
-        width={Math.max(40, process.stdout.columns || 80)}
-        onChoice={(c) => {
-          if (c === "show") return openInEditor(check.file);
-          done(c);
-        }}
-        onCancel={() => done("cancel")}
-      />,
+      <ThemeProvider theme={autoTheme(look.background)} depth={look.depth} background={look.background} ascii={wantAsciiGlyphs(undefined)}>
+        <TrustScreen
+          parts={check.parts}
+          changed={check.status === "changed" ? check.changed : undefined}
+          file={check.file}
+          width={Math.max(40, process.stdout.columns || 80)}
+          onChoice={(c) => {
+            if (c === "show") return openInEditor(check.file);
+            done(c);
+          }}
+          onCancel={() => done("cancel")}
+        />
+      </ThemeProvider>,
       RENDER_OPTIONS,
     );
     onMount(screen);
@@ -187,6 +203,9 @@ async function main(argv: string[]): Promise<number> {
     process.stderr.write("zeechat needs an interactive terminal.\n");
     return 2;
   }
+  // Asked before anything reads the keyboard, so the terminal's answer is never typed (≤ 150 ms,
+  // Windows Terminal only).
+  const look: Look = { depth: detectColorDepth(process.env, isConhost()), background: await detectBackground() };
 
   // ---- the backend ----
   let host: HostClient;
@@ -255,7 +274,7 @@ async function main(argv: string[]): Promise<number> {
     if (exiting) return "cancel";
     enterScreen();
     muteConsole();
-    return askTrust(check, (i) => (app = i));
+    return askTrust(check, look, (i) => (app = i));
   });
   if (exiting) return exiting;
   if (!resolved) return quit(130, "zeechat: stopped at the trust screen; nothing from the folder's settings was used.");
@@ -330,6 +349,12 @@ async function main(argv: string[]): Promise<number> {
     trusted: commandsTrusted,
   });
   notices.push(...commandWarnings.map(masked));
+  // Themes: built-in, the user's, the project's (only colours, so trust doesn't matter; files are
+  // read only inside the project folder).
+  const { themes, warnings: themeWarnings } = await loadThemes({ dataDir, folder: resolved.check.folder });
+  const picked = pickTheme(settings.theme, themes, look.background);
+  notices.push(...[...themeWarnings, ...(picked.warning ? [picked.warning] : [])].map(masked));
+  const ascii = wantAsciiGlyphs(settings.tui?.ascii);
   const createSession = (model: ModelRef) => {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
@@ -356,21 +381,23 @@ async function main(argv: string[]): Promise<number> {
   enterScreen();
   muteConsole();
   app = render(
-    <App
-      folder={folder}
-      models={models}
-      initialModel={initial}
-      createSession={createSession}
-      prompts={prompts}
-      contextLimit={contextLimit}
-      onModelChange={(m) => void state.setLastModel(m).catch(() => {})}
-      onExit={() => exitWith(0)}
-      notices={notices}
-      laterNotices={laterNotices}
-      permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
-      commands={commands}
-      files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
-    />,
+    <ThemeProvider theme={picked.theme} depth={look.depth} background={look.background} ascii={ascii}>
+      <App
+        folder={folder}
+        models={models}
+        initialModel={initial}
+        createSession={createSession}
+        prompts={prompts}
+        contextLimit={contextLimit}
+        onModelChange={(m) => void state.setLastModel(m).catch(() => {})}
+        onExit={() => exitWith(0)}
+        notices={notices}
+        laterNotices={laterNotices}
+        permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
+        commands={commands}
+        files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
+      />
+    </ThemeProvider>,
     RENDER_OPTIONS,
   );
   await app.waitUntilExit();

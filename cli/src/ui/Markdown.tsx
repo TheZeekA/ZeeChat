@@ -1,8 +1,9 @@
 // Just enough Markdown for a terminal: headings and **bold** in bold, `code` and fenced code blocks
-// in the code colour, list items with a bullet. Everything else is shown as written.
+// in the code colour (`code_string`; scarlet: cyan), list items with a bullet. Everything else is
+// shown as written.
 
 import { StyledLines, clean, seg, type Line, type Seg } from "./lines";
-import { COLOR, GLYPH } from "./theme";
+import { GLYPHS, useGlyphs, type Glyphs } from "./theme";
 
 /** Inline spans: **bold**, __bold__, `code`. */
 export function inline(text: string, base: Omit<Seg, "text"> = {}): Seg[] {
@@ -12,14 +13,14 @@ export function inline(text: string, base: Omit<Seg, "text"> = {}): Seg[] {
   for (let m = re.exec(text); m; m = re.exec(text)) {
     if (m.index > last) out.push(seg(text.slice(last, m.index), base));
     if (m[2] !== undefined) out.push(seg(m[2], { ...base, bold: true }));
-    else out.push(seg(m[3], { ...base, color: COLOR.code }));
+    else out.push(seg(m[3], { ...base, role: "code_string" }));
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push(seg(text.slice(last), base));
   return out;
 }
 
-export function markdownLines(md: string): Line[] {
+export function markdownLines(md: string, g: Glyphs = GLYPHS.fancy): Line[] {
   const out: Line[] = [];
   let fence: string | undefined;
   for (const raw of md.replace(/\r\n/g, "\n").split("\n")) {
@@ -31,7 +32,7 @@ export function markdownLines(md: string): Line[] {
       continue;
     }
     if (fence) {
-      out.push([seg("  " + line, { color: COLOR.code })]);
+      out.push([seg("  " + line, { role: "code_string" })]);
       continue;
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
@@ -41,16 +42,16 @@ export function markdownLines(md: string): Line[] {
     }
     const li = /^(\s*)([-*+])\s+(.*)$/.exec(line);
     if (li) {
-      out.push([seg(`${li[1]}${GLYPH.item} `), ...inline(li[3])]);
+      out.push([seg(`${li[1]}${g.item} `), ...inline(li[3])]);
       continue;
     }
     if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
-      out.push([seg(GLYPH.rule.repeat(8), { dim: true })]);
+      out.push([seg(g.rule.repeat(8), { role: "border", dim: true })]);
       continue;
     }
     const quote = /^>\s?(.*)$/.exec(line);
     if (quote) {
-      out.push([seg("│ ", { dim: true }), ...inline(quote[1], { italic: true })]);
+      out.push([seg(g.rule === "-" ? "| " : "│ ", { role: "border", dim: true }), ...inline(quote[1], { italic: true })]);
       continue;
     }
     out.push(inline(line));
@@ -67,5 +68,5 @@ export function markdownLines(md: string): Line[] {
 }
 
 export function Markdown({ text }: { text: string }) {
-  return <StyledLines lines={markdownLines(text)} />;
+  return <StyledLines lines={markdownLines(text, useGlyphs())} />;
 }

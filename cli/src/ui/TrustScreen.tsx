@@ -10,7 +10,7 @@ import type { RiskyPart } from "../trust/risky";
 import { useKeys } from "./keys";
 import { PROMPT_GUARD_MS } from "./PermissionPrompt";
 import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
-import { ACCENT, GLYPH } from "./theme";
+import { useGlyphs, useTheme } from "./theme";
 
 export type TrustChoice = "trust" | "safe" | "show";
 
@@ -34,6 +34,8 @@ const OPTIONS: Array<{ value: TrustChoice; label: string }> = [
 const DEFAULT = 1;
 
 export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS }: TrustScreenProps) {
+  const g = useGlyphs();
+  const theme = useTheme();
   const [sel, setSel] = useState(DEFAULT);
   const [opened, setOpened] = useState<boolean | undefined>(undefined);
   const [shownAt] = useState(() => Date.now());
@@ -72,11 +74,11 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   lines.push([], [seg("Trust this folder?", { bold: true })]);
   OPTIONS.forEach((o, i) => {
     const on = i === sel;
-    lines.push([seg(on ? `${GLYPH.prompt} ` : "  ", { bold: true }), seg(`${i + 1}. ${o.label}`, on ? { bold: true } : {})]);
+    lines.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${o.label}`, on ? { bold: true } : {})]);
   });
 
   return (
-    <Box flexDirection="column" borderStyle="single" borderColor={ACCENT} paddingX={1} width={width}>
+    <Box flexDirection="column" borderStyle="single" borderColor={theme("accent")} paddingX={1} width={width}>
       {wrapLines(lines, inner).map((l, i) => (
         <StyledLine key={i} line={l} />
       ))}

@@ -5,7 +5,7 @@ import type { Part } from "../../../src/engine/types";
 import { makeDiff } from "../tools/diff";
 import { addedLines, diffLines } from "./Diff";
 import { StyledLines, clean, seg, truncate, type Line } from "./lines";
-import { COLOR, GLYPH } from "./theme";
+import { GLYPHS, useGlyphs, type Glyphs, type Role } from "./theme";
 
 export type ToolCall = Extract<Part, { type: "tool_call" }>;
 
@@ -20,7 +20,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 const firstLine = (s: string) => s.split(/\r?\n/, 1)[0] ?? "";
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
-function target(call: ToolCall): string {
+function target(call: ToolCall, g: Glyphs): string {
   const a = call.args ?? {};
   switch (call.name) {
     case "read":
@@ -34,7 +34,7 @@ function target(call: ToolCall): string {
     case "grep":
       return `"${str(a.pattern)}"` + (str(a.path) ? ` in ${str(a.path)}` : "");
     case "shell":
-      return firstLine(str(a.command)) + (str(a.command).includes("\n") ? " …" : "");
+      return firstLine(str(a.command)) + (str(a.command).includes("\n") ? ` ${g.ellipsis}` : "");
     default: {
       let json = "";
       try {
@@ -53,8 +53,8 @@ function rowCount(result: string): number {
   return body === "" ? 0 : body.split("\n").length;
 }
 
-function shortResult(call: ToolCall): Pick<ToolSummary, "result" | "tone"> {
-  if (call.status === "pending" || call.status === "running" || call.result === undefined) return { result: GLYPH.ellipsis, tone: "dim" };
+function shortResult(call: ToolCall, g: Glyphs): Pick<ToolSummary, "result" | "tone"> {
+  if (call.status === "pending" || call.status === "running" || call.result === undefined) return { result: g.ellipsis, tone: "dim" };
   if (call.status === "skipped") return { result: "skipped", tone: "dim" };
   const r = call.result;
   if (r.startsWith("The user declined")) return { result: "declined", tone: "warn" };
@@ -77,7 +77,7 @@ function shortResult(call: ToolCall): Pick<ToolSummary, "result" | "tone"> {
     case "edit":
     case "write": {
       const counts = /: \+(\d+) −(\d+) lines$/.exec(r);
-      if (counts) return { result: `+${counts[1]} ${GLYPH.minus}${counts[2]}` };
+      if (counts) return { result: `+${counts[1]} ${g.minus}${counts[2]}` };
       const created = /^Created .* \((\d+) lines?\)$/.exec(r);
       if (created) return { result: `+${created[1]} new` };
       if (r.startsWith("No change")) return { result: "no change", tone: "dim" };
@@ -95,24 +95,24 @@ function shortResult(call: ToolCall): Pick<ToolSummary, "result" | "tone"> {
   }
 }
 
-export function toolSummary(call: ToolCall): ToolSummary {
-  return { name: call.name, target: target(call), ...shortResult(call) };
+export function toolSummary(call: ToolCall, g: Glyphs = GLYPHS.fancy): ToolSummary {
+  return { name: call.name, target: target(call, g), ...shortResult(call, g) };
 }
 
-const TONE: Record<NonNullable<ToolSummary["tone"]>, { color?: string; dim?: boolean }> = {
-  error: { color: COLOR.error },
-  warn: { color: COLOR.warn },
+const TONE: Record<NonNullable<ToolSummary["tone"]>, { role?: Role; dim?: boolean }> = {
+  error: { role: "error" },
+  warn: { role: "warning" },
   dim: { dim: true },
 };
 
 /** Lines for one tool call: the summary line, then (expanded) its diff or output. */
-export function toolLines(call: ToolCall, expanded = false, width = 100): Line[] {
-  const s = toolSummary(call);
+export function toolLines(call: ToolCall, expanded = false, width = 100, g: Glyphs = GLYPHS.fancy): Line[] {
+  const s = toolSummary(call, g);
   const name = s.name.length < 6 ? s.name.padEnd(6) : s.name;
   const room = Math.max(10, width - name.length - s.result.length - 6);
   const head: Line = [
-    seg(`${GLYPH.bullet} `, { dim: call.status === "running" || call.status === "pending" }),
-    seg(name, { bold: true }),
+    seg(`${g.bullet} `, { dim: call.status === "running" || call.status === "pending" }),
+    seg(name, { role: "tool", bold: true }),
     seg(" "),
     seg(truncate(clean(s.target), room)),
     seg("  "),
@@ -123,10 +123,10 @@ export function toolLines(call: ToolCall, expanded = false, width = 100): Line[]
   const indent = (lines: Line[]) => lines.map((l) => [seg("    "), ...l]);
   if (call.name === "edit" && typeof a.old_string === "string" && typeof a.new_string === "string") {
     const { diff } = makeDiff(str(a.path), a.old_string, a.new_string);
-    return [head, ...indent(diffLines(diff, 200))];
+    return [head, ...indent(diffLines(diff, 200, g))];
   }
   if (call.name === "write" && typeof a.content === "string") {
-    return [head, ...indent(addedLines(a.content, 200))];
+    return [head, ...indent(addedLines(a.content, 200, g))];
   }
   if (call.name === "shell" && call.result) {
     const body = call.result.split("\n").slice(1, 21).map((l) => [seg(clean(l), { dim: true })]);
@@ -136,5 +136,5 @@ export function toolLines(call: ToolCall, expanded = false, width = 100): Line[]
 }
 
 export function ToolLine({ call, expanded, width }: { call: ToolCall; expanded?: boolean; width?: number }) {
-  return <StyledLines lines={toolLines(call, expanded, width)} />;
+  return <StyledLines lines={toolLines(call, expanded, width, useGlyphs())} />;
 }

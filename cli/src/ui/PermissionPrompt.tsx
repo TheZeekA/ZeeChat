@@ -13,7 +13,7 @@ import type { PromptAnswer, PromptChoice, PromptRequest } from "../permissions/t
 import { addedLines, diffLines } from "./Diff";
 import { useKeys } from "./keys";
 import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
-import { ACCENT, GLYPH } from "./theme";
+import { useGlyphs, useTheme } from "./theme";
 
 export interface PermissionPromptProps {
   request: PromptRequest;
@@ -55,6 +55,8 @@ function detailLines(req: PromptRequest): Line[] {
 const FIXED_ROWS = 4;
 
 export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRows, guardMs = PROMPT_GUARD_MS }: PermissionPromptProps) {
+  const g = useGlyphs();
+  const theme = useTheme();
   const all = choices(request);
   const inner = Math.max(10, width - 4);
   const detail = useMemo(() => wrapLines(detailLines(request), inner), [request, inner]);
@@ -129,7 +131,7 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   if (reason === undefined) {
     list.forEach((c, i) => {
       const on = i === at;
-      lines.push([seg(on ? `${GLYPH.prompt} ` : "  ", { bold: true }), seg(`${i + 1}. ${clean(c.label)}`, on ? { bold: true } : {})]);
+      lines.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${clean(c.label)}`, on ? { bold: true } : {})]);
     });
     if (!unlocked) lines.push([seg("Allowing is offered once you have read to the end.", { dim: true })]);
   } else {
@@ -143,7 +145,7 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   }, [rows, onRows]);
 
   return (
-    <Box flexDirection="column" borderStyle="single" borderColor={ACCENT} paddingX={1} width={width}>
+    <Box flexDirection="column" borderStyle="single" borderColor={theme("accent")} paddingX={1} width={width}>
       {lines.map((l, i) => (
         <StyledLine key={i} line={l} />
       ))}
