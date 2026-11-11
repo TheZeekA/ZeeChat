@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Tool } from "../../../src/engine/tools/types";
 import { errMessage, strArg, type FileToolDeps } from "./common";
 import { joinShown } from "./glob";
-import { guardPath } from "./paths";
+import { guardPath, withoutHidden } from "./paths";
 
 const LIMIT = 500;
 
@@ -66,10 +66,13 @@ export function createGrepTool(deps: FileToolDeps): Tool {
           caseInsensitive: args.case_insensitive === true,
           limit: LIMIT,
         });
-        const matches = onlyFile ? r.matches.filter((m) => m.file === onlyFile) : r.matches;
-        if (matches.length === 0) return "No matches found.";
+        const found = onlyFile ? r.matches.filter((m) => m.file === onlyFile) : r.matches;
+        // Files a read deny/ask rule covers are left out, as a read of them would be refused.
+        const { kept: matches, note } = withoutHidden(deps.permissions, found, (m) => path.join(dir, m.file), "searched");
+        const tail = note ? `\n\n${note}` : "";
+        if (matches.length === 0) return `No matches found.${tail}`;
         const out = matches.map((m) => `${joinShown(shown, dir, g.inside, m.file)}:${m.line}: ${m.text}`).join("\n");
-        return r.truncated ? `${out}\n\n(results truncated at ${LIMIT}; narrow the pattern or path)` : out;
+        return (r.truncated ? `${out}\n\n(results truncated at ${LIMIT}; narrow the pattern or path)` : out) + tail;
       } catch (e) {
         const kind = (e as { kind?: string })?.kind;
         if (kind === "parse") return `Error: invalid regex: ${errMessage(e)}`;

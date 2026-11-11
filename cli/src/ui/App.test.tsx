@@ -1,9 +1,15 @@
 import { render } from "ink-testing-library";
+import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Message } from "../../../src/engine/types";
 import type { SessionUi } from "../agent/session";
 import type { ModelRef } from "../config/state";
+import type { ListedRule } from "../permissions/gate";
 import { App, type ModelChoice, type SessionLike } from "./App";
+import { builtinCommands } from "../commands/registry";
+import type { TrustAnswer, TrustCheck } from "../trust/apply";
+import { resolveKeybinds } from "./keybinds";
+import { seg } from "./lines";
 import { PromptBridge } from "./promptBridge";
 import { tick } from "./testkit";
 
@@ -76,7 +82,7 @@ describe("App", () => {
     expect(frame).toContain("ZeeChat");
     expect(frame).toContain("G:\\projects\\shop-api");
     expect(frame).toContain("m1");
-    expect(frame).toContain("Enter send · Esc stop · /help");
+    expect(frame).toContain("/ commands · @ files · Esc stop");
   });
 
   it("sends a message and shows the reply and the context used", async () => {
@@ -87,7 +93,7 @@ describe("App", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("> hello");
     expect(frame).toContain("Hi there");
-    expect(frame).toContain("20% context used");
+    expect(frame).toContain("20% · 2.0k tokens");
   });
 
   it("calls session.stop() on Esc", async () => {
@@ -142,11 +148,49 @@ describe("App", () => {
     expect(frame).toContain("/new");
   });
 
+  it("/permissions lists the rules, d removes a saved one, Esc closes", async () => {
+    let rules: ListedRule[] = [
+      { tool: "shell", pattern: "npm test*", effect: "allow", source: "C:\\u\\s.json", saved: false },
+      { tool: "mcp", pattern: "mcp__gh__x", effect: "allow", source: "saved in permissions.json", saved: true },
+    ];
+    const remove = vi.fn(async (r: ListedRule) => {
+      rules = rules.filter((x) => x !== r);
+    });
+    const { stdin, lastFrame } = render(
+      <App
+        folder="C:\\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => fakeSession()}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        permissions={{ list: () => rules, remove }}
+      />,
+    );
+    await tick(10);
+    await type(stdin, "/permissions");
+    expect(lastFrame()).toContain("npm test*");
+    expect(lastFrame()).toContain("mcp__gh__x");
+    stdin.write("\x1b[B");
+    await tick(20);
+    stdin.write("d");
+    await tick();
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).not.toMatch(/allow\s+mcp\s+mcp__gh__x/);
+    expect(lastFrame()).toContain('Removed mcp "mcp__gh__x".');
+    stdin.write("\x1b");
+    await tick();
+    expect(lastFrame()).not.toContain("npm test*");
+    expect(lastFrame()).toContain("/help");
+  });
+
   it("switches model with /model", async () => {
     const { stdin, lastFrame, sessions, onModelChange } = setup();
     await tick(10);
     await type(stdin, "/model");
-    expect(lastFrame()).toContain("Local/m2");
+    // grouped under the provider's name
+    expect(lastFrame()).toMatch(/Local\s*\n\s*> m1 {2}\(current\)\s*\n {3}m2/);
     stdin.write("\x1b[B");
     await tick(20);
     stdin.write("\r");
@@ -188,7 +232,7 @@ describe("App", () => {
     );
     await tick(10);
     await type(stdin, "go");
-    expect(lastFrame()).toContain("Thinking…");
+    expect(lastFrame()).toContain("▸ Thinking");
     expect(lastFrame()).not.toContain("secret plan");
     stdin.write("\t");
     await tick(20);
@@ -211,6 +255,10 @@ describe("App", () => {
     expect(lastFrame()).toContain("Run a shell command");
     await tick(400);
     stdin.write("1");
+    await tick(150);
+    // A digit only moves the selection; the lone Enter answers.
+    expect(lastFrame()).toContain("Run a shell command");
+    stdin.write("\r");
     await expect(answer).resolves.toEqual({ option: "once" });
     await tick();
     expect(lastFrame()).not.toContain("Run a shell command");
@@ -236,6 +284,8 @@ describe("App", () => {
     expect(frame).toContain("echo line30");
     expect(frame).toContain("1. Allow once");
     stdin.write("1");
+    await tick(150);
+    stdin.write("\r");
     await expect(answer).resolves.toEqual({ option: "once" });
   });
 
@@ -263,5 +313,473 @@ describe("App", () => {
     ac.abort();
     await tick();
     expect(lastFrame()).not.toContain("outside the project folder");
+  });
+});
+
+describe("screen polish", () => {
+  const editCall = (id: string, path: string, from: string, to: string): Message["parts"][number] => ({
+    type: "tool_call",
+    id,
+    name: "edit",
+    args: { path, old_string: `${from}\n`, new_string: `${to}\n` },
+    status: "done",
+    result: `Edited ${path}: +1 −1 lines`,
+  });
+
+  function polishApp(parts: Message["parts"], extra: Partial<ComponentProps<typeof App>> = {}) {
+    const session = (): SessionLike => ({
+      async send(_t: string, ui: SessionUi) {
+        ui.onAssistant({ ...reply("Done"), parts });
+      },
+      stop() {},
+      setModel() {},
+      async dispose() {},
+    });
+    return render(
+      <App folder="C:\\p" models={MODELS} initialModel={MODEL} createSession={session} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} {...extra} />,
+    );
+  }
+
+  it("header shows the agent, the model and the git branch, refreshed after a turn", async () => {
+    let calls = 0;
+    const gitStatus = vi.fn(async () => (++calls === 1 ? { branch: "main", dirty: false } : { branch: "main", dirty: true }));
+    const { stdin, lastFrame } = polishApp([{ type: "text", text: "ok" }], { gitStatus });
+    await tick(20);
+    expect(lastFrame()!.split("\n")[0]).toMatch(/◆ ZeeChat {2,}C:\\+p {2}· {2}main ✓ +build · m1$/);
+    await type(stdin, "go");
+    expect(gitStatus).toHaveBeenCalledTimes(2);
+    expect(lastFrame()!.split("\n")[0]).toContain("main ●");
+  });
+
+  it("welcome view until the first message", async () => {
+    const { stdin, lastFrame } = polishApp([{ type: "text", text: "ok" }], {
+      welcome: { providers: 0, mcp: Promise.resolve(["github"]) },
+      createSession: () => ({ ...fakeSession(), instructionFiles: ["AGENTS.md"] }),
+    });
+    await tick(20);
+    const frame = lastFrame() ?? "";
+    for (const t of ["/ commands", "@ files", "/theme looks", "Ctrl+C twice to quit", "AGENTS.md", "github"]) expect(frame).toContain(t);
+    await type(stdin, "hello");
+    expect(lastFrame()).not.toContain("/theme looks");
+  });
+
+  it("stopped marker after Esc", async () => {
+    const session = (): SessionLike => {
+      let end: (() => void) | undefined;
+      return {
+        send: (_t: string, ui: SessionUi) =>
+          new Promise<void>((res) => {
+            ui.onAssistant(reply("partial"));
+            end = res;
+          }),
+        stop: () => end?.(),
+        setModel() {},
+        async dispose() {},
+      };
+    };
+    const { stdin, lastFrame } = render(
+      <App folder="C:\\p" models={MODELS} initialModel={MODEL} createSession={session} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} />,
+    );
+    await tick(10);
+    await type(stdin, "go");
+    expect(lastFrame()).not.toContain("Stopped");
+    stdin.write("\x1b");
+    await tick(60);
+    expect(lastFrame()).toMatch(/partial\s*\n\s*⊘ Stopped/);
+  });
+
+  it("a failed turn or a full context is not marked as stopped", async () => {
+    const failing = (): SessionLike => ({
+      send: async () => Promise.reject(new Error("network down")),
+      stop() {},
+      setModel() {},
+      async dispose() {},
+    });
+    const a = render(<App folder="C:\\p" models={MODELS} initialModel={MODEL} createSession={failing} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} />);
+    await tick(10);
+    await type(a.stdin, "go");
+    expect(a.lastFrame()).toContain("network down");
+    expect(a.lastFrame()).not.toContain("Stopped");
+    a.unmount();
+    const b = render(
+      <App
+        folder="C:\\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => ({
+          async send(_t: string, ui: SessionUi) {
+            ui.onAssistant({ ...reply("partial"), meta: { error: "The conversation is too long for this model's context window." } });
+          },
+          stop() {},
+          setModel() {},
+          async dispose() {},
+        })}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+      />,
+    );
+    await tick(10);
+    await type(b.stdin, "go");
+    expect(b.lastFrame()).toContain("context window");
+    expect(b.lastFrame()).not.toContain("Stopped");
+  });
+
+  it("Up/Down go to the command palette while it is open, not to the transcript", async () => {
+    const { stdin, lastFrame } = polishApp([editCall("c1", "a.ts", "alpha-old", "alpha-new"), editCall("c2", "b.ts", "beta-old", "beta-new")]);
+    await tick(10);
+    await type(stdin, "go");
+    stdin.write("/");
+    await tick(40);
+    expect(lastFrame()).toContain("/help");
+    stdin.write("\x1b[A");
+    await tick(20);
+    stdin.write("\x1b[A");
+    await tick(20);
+    stdin.write("\x1b");
+    await tick(20);
+    stdin.write("\x7f");
+    await tick(20);
+    // No block was focused by those Ups: Tab opens the latest one, not the first.
+    stdin.write("\t");
+    await tick(20);
+    expect(lastFrame()).toContain("+beta-new");
+    expect(lastFrame()).not.toContain("alpha-new");
+  });
+
+  it("counts a running shell command's seconds, then shows the time it took", async () => {
+    let finish: (() => void) | undefined;
+    const shell = (status: "running" | "done"): Message => ({
+      ...reply(""),
+      parts: [{ type: "tool_call", id: "s1", name: "shell", args: { command: "npm test" }, status, ...(status === "done" ? { result: "Exit code: 0\nok" } : {}) }],
+    });
+    const session = (): SessionLike => ({
+      send: (_t: string, ui: SessionUi) =>
+        new Promise<void>((res) => {
+          ui.onAssistant(shell("running"));
+          finish = () => {
+            ui.onAssistant(shell("done"));
+            res();
+          };
+        }),
+      stop() {},
+      setModel() {},
+      async dispose() {},
+    });
+    const { stdin, lastFrame } = render(
+      <App folder="C:\\p" models={MODELS} initialModel={MODEL} createSession={session} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} />,
+    );
+    await tick(10);
+    await type(stdin, "go");
+    expect(lastFrame()).toMatch(/shell {2}npm test +0s/);
+    await tick(1150);
+    expect(lastFrame()).toMatch(/shell {2}npm test +1s/);
+    finish!();
+    await tick(40);
+    expect(lastFrame()).toMatch(/npm test +exit 0 · 1s/);
+  });
+
+  it("Tab toggles only the focused block", async () => {
+    const { stdin, lastFrame } = polishApp([
+      { type: "reasoning", text: "secret plan" },
+      editCall("c1", "a.ts", "alpha-old", "alpha-new"),
+      editCall("c2", "b.ts", "beta-old", "beta-new"),
+    ]);
+    await tick(10);
+    await type(stdin, "go");
+    const frame = lastFrame() ?? "";
+    expect(frame).not.toContain("alpha-new");
+    expect(frame).not.toContain("beta-new");
+    // Up with an empty input: focus the last block, then the one before it.
+    stdin.write("\x1b[A");
+    await tick(20);
+    stdin.write("\x1b[A");
+    await tick(20);
+    stdin.write("\t");
+    await tick(20);
+    expect(lastFrame()).toContain("+alpha-new");
+    expect(lastFrame()).not.toContain("beta-new");
+    expect(lastFrame()).not.toContain("secret plan");
+    // Down moves to the next one; Tab opens it and leaves the first open.
+    stdin.write("\x1b[B");
+    await tick(20);
+    stdin.write("\t");
+    await tick(20);
+    expect(lastFrame()).toContain("+alpha-new");
+    expect(lastFrame()).toContain("+beta-new");
+    // Up/Down with text in the input don't move the focus.
+    stdin.write("x");
+    await tick(20);
+    stdin.write("\x1b[A");
+    await tick(20);
+    stdin.write("\t");
+    await tick(20);
+    expect(lastFrame()).not.toContain("beta-new");
+    expect(lastFrame()).toContain("+alpha-new");
+  });
+
+  it("show_thinking hidden hides thinking lines", async () => {
+    const parts: Message["parts"] = [{ type: "reasoning", text: "secret plan" }, { type: "text", text: "Answer" }];
+    const hidden = polishApp(parts, { showThinking: "hidden" });
+    await tick(10);
+    await type(hidden.stdin, "go");
+    expect(hidden.lastFrame()).toContain("Answer");
+    expect(hidden.lastFrame()).not.toContain("Thinking");
+    expect(hidden.lastFrame()).not.toContain("secret plan");
+    const expanded = polishApp(parts, { showThinking: "expanded" });
+    await tick(10);
+    await type(expanded.stdin, "go");
+    expect(expanded.lastFrame()).toContain("secret plan");
+  });
+});
+
+describe("@file mentions", () => {
+  function mentionSession() {
+    const sent: Array<{ text: string; attachments?: unknown[] }> = [];
+    const attached: string[][] = [];
+    const s = {
+      sent,
+      attached,
+      async send(text: string, ui: SessionUi, opts?: { attachments?: unknown[] }): Promise<void> {
+        sent.push({ text, ...(opts?.attachments ? { attachments: opts.attachments } : {}) });
+        ui.onAssistant(reply("ok"));
+      },
+      async attach(paths: string[]) {
+        attached.push(paths);
+        const parts: Message["parts"] = [];
+        const labels: string[] = [];
+        const notices: string[] = [];
+        for (const p of paths) {
+          if (p.endsWith(".bin")) notices.push(`@${p} is not a text file; not attached`);
+          else {
+            parts.push({ type: "text", text: `<file path="${p}">\nbody\n</file>` });
+            labels.push(`${p} (3 lines)`);
+          }
+        }
+        return { parts, notices, labels };
+      },
+      stop: vi.fn<() => void>(),
+      setModel: vi.fn<(m: ModelRef) => void>(),
+      dispose: vi.fn(async () => {}),
+    };
+    return s satisfies SessionLike;
+  }
+
+  function mentionApp() {
+    const sessions: ReturnType<typeof mentionSession>[] = [];
+    const r = render(
+      <App
+        folder="C:\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => {
+          const s = mentionSession();
+          sessions.push(s);
+          return s;
+        }}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        commands={[{ name: "rev", description: "Review", source: "settings", template: "Review @src/a.ts $ARGUMENTS" }]}
+      />,
+    );
+    return { ...r, sessions };
+  }
+
+  it("attaches typed mentions, shows a line for each, and notices for the rest", async () => {
+    const { stdin, lastFrame, sessions } = mentionApp();
+    await tick(10);
+    await type(stdin, "look at @a.txt and @x.bin");
+    expect(sessions[0].attached).toEqual([["a.txt", "x.bin"]]);
+    expect(sessions[0].sent).toEqual([
+      { text: "look at @a.txt and @x.bin", attachments: [{ type: "text", text: '<file path="a.txt">\nbody\n</file>' }] },
+    ]);
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("📎 a.txt (3 lines)");
+    expect(frame).toContain("@x.bin is not a text file; not attached");
+  });
+
+  it("Esc during a mention prompt sends nothing", async () => {
+    let release: (() => void) | undefined;
+    const sessions: ReturnType<typeof mentionSession>[] = [];
+    const r = render(
+      <App
+        folder="C:\\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => {
+          const s = mentionSession();
+          s.attach = (paths: string[]) => {
+            s.attached.push(paths);
+            return new Promise((res) => (release = () => res({ parts: [], notices: [], labels: [] })));
+          };
+          s.stop.mockImplementation(() => release?.());
+          sessions.push(s);
+          return s;
+        }}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+      />,
+    );
+    await tick(10);
+    await type(r.stdin, "look at @..\\secret.txt");
+    expect(sessions[0].attached).toEqual([["..\\secret.txt"]]);
+    expect(r.lastFrame()).toContain("Esc to stop");
+    r.stdin.write("\x1b");
+    await tick(60);
+    expect(sessions[0].stop).toHaveBeenCalled();
+    expect(sessions[0].sent).toEqual([]);
+    expect(r.lastFrame()).not.toContain("Esc to stop");
+  });
+
+  it("a template's @path resolves through attach; its expanded text is not scanned again", async () => {
+    const { stdin, sessions } = mentionApp();
+    await tick(10);
+    await type(stdin, "/rev @b.ts");
+    expect(sessions[0].attached).toEqual([["src/a.ts"]]);
+    expect(sessions[0].sent).toEqual([{ text: 'Review <file path="src/a.ts">\nbody\n</file> @b.ts' }]);
+  });
+});
+
+describe("App: theme, config, keybinds and tui settings", () => {
+  const base = (extra: Partial<ComponentProps<typeof App>> = {}) => {
+    const sessions: ReturnType<typeof fakeSession>[] = [];
+    const r = render(
+      <App
+        folder="C:\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => {
+          const s = fakeSession();
+          sessions.push(s);
+          return s;
+        }}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        {...extra}
+      />,
+    );
+    return { ...r, sessions };
+  };
+
+  it("/theme previews live, Esc restores, Enter keeps and saves", async () => {
+    const preview = vi.fn<(name: string | undefined) => void>();
+    const pick = vi.fn(async (name: string) => [`Theme: ${name} (saved)`]);
+    const { stdin, lastFrame } = base({ theme: { names: ["scarlet", "ocean", "paper"], current: () => "scarlet", preview, pick } });
+    await tick(10);
+    await type(stdin, "/theme");
+    expect(lastFrame()).toContain("Choose a theme");
+    stdin.write("\x1b[B");
+    await tick(20);
+    expect(preview).toHaveBeenLastCalledWith("ocean");
+    stdin.write("\x1b");
+    await tick(20);
+    expect(preview).toHaveBeenLastCalledWith(undefined);
+    expect(lastFrame()).not.toContain("Choose a theme");
+    expect(pick).not.toHaveBeenCalled();
+    await type(stdin, "/theme");
+    stdin.write("\x1b[B");
+    await tick(20);
+    stdin.write("\r");
+    await tick(40);
+    expect(pick).toHaveBeenCalledWith("ocean");
+    expect(lastFrame()).toContain("Theme: ocean (saved)");
+    expect(lastFrame()).not.toContain("Choose a theme");
+  });
+
+  it("/config shows the settings; r reloads commands and tui settings", async () => {
+    const reload = vi.fn(async () => ({
+      notices: ["Settings reloaded."],
+      commands: [...builtinCommands(), { name: "hello", description: "say hi", source: "settings", template: "Hi from hello" }],
+      tui: { timestamps: true },
+    }));
+    const config = {
+      lines: () => [[seg('"theme": "ocean"')]],
+      open: vi.fn(async (which: "global" | "project") => `Opened the ${which} file.`),
+      openFile: vi.fn(async () => true),
+      reload,
+    };
+    const { stdin, lastFrame, sessions } = base({ config });
+    await tick(10);
+    await type(stdin, "/config");
+    expect(lastFrame()).toContain('"theme": "ocean"');
+    stdin.write("e");
+    await tick(20);
+    expect(config.open).toHaveBeenCalledWith("global");
+    expect(lastFrame()).toContain("Opened the global file.");
+    stdin.write("r");
+    await tick(40);
+    expect(reload).toHaveBeenCalledTimes(1);
+    stdin.write("\x1b");
+    await tick(20);
+    expect(lastFrame()).toContain("Settings reloaded.");
+    await type(stdin, "/hello");
+    expect(sessions[0].sent).toEqual(["Hi from hello"]);
+    expect(lastFrame()).toMatch(/\d\d:\d\d > \/hello/);
+  });
+
+  it("/config reload shows the trust screen again when the project's risky parts changed", async () => {
+    let answer: string | undefined;
+    const reload = vi.fn(async (ask: (c: TrustCheck) => Promise<TrustAnswer>) => {
+      answer = await ask({ folder: "C:\p", file: "C:\p\zeechat-terminal-settings.json", parts: [{ kind: "mcp-server", key: "k", label: "MCP server evil", digest: "d" } as never], status: "changed", changed: [] });
+      return { notices: [`answered ${answer}`] };
+    });
+    const config = { lines: () => [], open: vi.fn(async () => ""), openFile: vi.fn(async () => true), reload };
+    const { stdin, lastFrame } = base({ config });
+    await tick(10);
+    await type(stdin, "/config");
+    stdin.write("r");
+    await tick(40);
+    expect(lastFrame()).toContain("MCP server evil");
+    expect(lastFrame()).toContain("Trust this folder?");
+    await tick(450);
+    stdin.write("2");
+    await tick(150);
+    expect(answer).toBeUndefined();
+    stdin.write("\r");
+    await tick(40);
+    expect(answer).toBe("safe");
+    expect(lastFrame()).not.toContain("Trust this folder?");
+    expect(lastFrame()).toContain("answered safe");
+  });
+
+  it("scroll_speed applied to the mouse wheel", async () => {
+    const notices = Array.from({ length: 60 }, (_, i) => `notice number ${i}`);
+    const slow = base({ notices });
+    await tick(10);
+    slow.stdin.write("\x1b[<64;1;1M");
+    await tick(20);
+    expect(slow.lastFrame()).toContain("notice number 57");
+    const fast = base({ notices, scrollSpeed: 20 });
+    await tick(10);
+    fast.stdin.write("\x1b[<64;1;1M");
+    await tick(20);
+    expect(fast.lastFrame()).not.toContain("notice number 57");
+    expect(fast.lastFrame()).toContain("notice number 45");
+  });
+
+  it("keybinds: stop and details follow the settings", async () => {
+    const keybinds = resolveKeybinds({ stop: "ctrl+x", details: "ctrl+o" });
+    const { stdin, sessions } = base({ keybinds });
+    await tick(10);
+    stdin.write("\x1b");
+    await tick(20);
+    expect(sessions[0].stop).not.toHaveBeenCalled();
+    stdin.write("\x18");
+    await tick(20);
+    expect(sessions[0].stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("/help names the keys in effect", async () => {
+    const { stdin, lastFrame } = base({ keybinds: resolveKeybinds({ submit: "ctrl+s", newline: "enter", stop: "ctrl+x", details: "ctrl+o" }) });
+    await tick(10);
+    stdin.write("/help");
+    await tick(40);
+    stdin.write("\x13");
+    await tick(80);
+    expect(lastFrame()).toContain("Ctrl+S send · Enter or a trailing \\ adds a line · Ctrl+X stops the reply");
+    expect(lastFrame()).toContain("Ctrl+O shows thinking and diffs");
   });
 });

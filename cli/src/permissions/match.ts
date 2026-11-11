@@ -208,13 +208,62 @@ function isRunnerOption(word: string): boolean {
   return RUNNER_OPTIONS.some((o) => (name.length >= 2 && o.startsWith(name)) || name.startsWith(o));
 }
 
+/** True for a package-manager command part carrying a runner option: it is never auto-allowed. */
+export function hasRunnerOption(part: string): boolean {
+  return runnerOptionIn(words(part));
+}
+
+function runnerOptionIn(part: string[]): boolean {
+  if (part.length === 0 || !PACKAGE_MANAGERS.has(commandName(part[0]))) return false;
+  const bare = part.map((w) => w.replace(/["']/g, ""));
+  const end = bare.indexOf("--");
+  const own = end === -1 ? bare : bare.slice(0, end);
+  return own.some(isRunnerOption);
+}
+
+/**
+ * Interpreter options that run code given on the command line or load extra code (`node -e`,
+ * `python -c`, `node --require x`), compared case-insensitively, with attached values
+ * (`--require=x`, `-c'print(1)'`). git and the package managers are left out: their risky options
+ * come before the subcommand (which a two-word rule fixes) or are the runner options above.
+ */
+const CODE_LONG = /^--(eval|exec|require|import|loader|experimental-loader|print)/;
+// dotnet's -c is the build configuration and it has no inline-code option.
+const NO_CODE_FLAG_CHECK = new Set(["git", "npm", "yarn", "pnpm", "dotnet"]);
+
+/** True when `word` names one of RUNTIMES (with or without a path or `.exe`/`.cmd`). */
+export function isRuntime(word: string): boolean {
+  return RUNTIMES.has(commandName(word));
+}
+
+/**
+ * True for an interpreter command carrying an option that runs inline or extra code anywhere in
+ * it (`-e`, `-c`, `--eval=…`, `--require`, or a short-option cluster like `-pe`): never auto-allowed.
+ */
+export function hasCodeFlag(part: string): boolean {
+  return codeFlagIn(words(part));
+}
+
+function codeFlagIn(part: string[]): boolean {
+  if (part.length === 0) return false;
+  const name = commandName(part[0]);
+  if (!RUNTIMES.has(name) || NO_CODE_FLAG_CHECK.has(name)) return false;
+  // PowerShell removes quotes inside a word (`-"e"`, `--"eval"=1` reach the program as `-e`,
+  // `--eval=1`), so every quote and backtick goes before the checks.
+  const bare = part.slice(1).map((raw) => raw.replace(/["'`]/g, "").toLowerCase());
+  // Subcommands that run code typed on the command line.
+  if ((name === "deno" && (bare[0] === "eval" || bare[0] === "repl")) || (name === "bun" && bare[0] === "repl")) return true;
+  return bare.some((w) => {
+    if (CODE_LONG.test(w)) return true;
+    // A short option or cluster whose leading letters include a code-running one, whatever is
+    // attached after them: -e, -c'print(1)', -r./x.js, -pe, -Ic.
+    const short = /^-([a-z]+)/.exec(w);
+    return short !== null && /[ecmpr]/.test(short[1]);
+  });
+}
+
 function matches(part: string[], rule: string[]): boolean {
-  if (PACKAGE_MANAGERS.has(commandName(part[0]))) {
-    const bare = part.map((w) => w.replace(/["']/g, ""));
-    const end = bare.indexOf("--");
-    const own = end === -1 ? bare : bare.slice(0, end);
-    if (own.some(isRunnerOption)) return false;
-  }
+  if (runnerOptionIn(part) || codeFlagIn(part)) return false;
   if (part.length < rule.length) return false;
   if (part[0].toLowerCase() !== rule[0].toLowerCase()) return false;
   for (let i = 1; i < rule.length; i++) if (part[i] !== rule[i]) return false;
@@ -222,7 +271,7 @@ function matches(part: string[], rule: string[]): boolean {
 }
 
 /** Splits on whitespace outside quotes. */
-function words(s: string): string[] {
+export function words(s: string): string[] {
   const out: string[] = [];
   let cur = "";
   let quote: string | null = null;
@@ -245,7 +294,7 @@ function words(s: string): string[] {
 }
 
 /** `C:\Windows\System32\cmd.exe` and `"pwsh.exe"` → `cmd`, `pwsh`. */
-function commandName(word: string): string {
+export function commandName(word: string): string {
   const bare = word.replace(/^["']|["']$/g, "");
   return path.win32.basename(bare).toLowerCase().replace(/\.(exe|com|bat|cmd)$/, "");
 }

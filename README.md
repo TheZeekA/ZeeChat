@@ -356,9 +356,47 @@ zeechat --model "My Ollama/qwen3:8b"   # or pick one: <provider>/<model>
 The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window after installing so it picks that up. The terminal uses the providers, keys and models you set up in the desktop app, so add a provider there first. It works in that folder: it can read and search files, edit them and run PowerShell commands, and shows each step as it goes.
 
 - **Permissions:** every edit shows a diff and every command is shown before it runs. Allow it once, allow all edits for the session, or deny it (optionally telling the model why). For commands you trust, *Always allow* remembers them for that folder. A long command or diff scrolls with PgUp/PgDn, and allowing it is only offered once you have read to the end.
-- **MCP tools:** the terminal asks before each MCP tool call. In this version an MCP tool can be allowed once or for the rest of the session only; there is no *Always allow* for MCP tools yet. Session approvals (edits and MCP tools) end with `/new`.
-- **Commands:** `/model` switches model, `/new` starts a fresh session in the same folder, `/help` lists the keys, `/exit` quits.
-- **Keys:** Enter sends, Ctrl+J adds a line, Esc stops the reply, PgUp/PgDn scroll, Tab shows diffs and command output, Ctrl+C twice quits.
+- **MCP tools:** the terminal asks before each MCP tool call: allow it once, for the session, or *Always allow this tool in this folder*. Session approvals (edits and MCP tools) end with `/new`.
+- **Commands:** type `/` for a list you can filter. `/model` switches model, `/new` starts a fresh session in the same folder, `/theme` picks the colours (it previews as you move and saves your pick), `/config` shows the settings in effect, `/permissions` lists every permission rule and where it came from (and removes saved ones), `/init` asks the agent to write an `AGENTS.md` for the project, `/help` lists the commands and keys, `/exit` quits. New in this version: a message like `/word …` where `word` is not a command shows *Unknown command* instead of being sent to the model (text such as a path, `/src/app.ts is broken`, is still sent).
+- **`@file`:** type `@` to pick a file from the folder (Tab or Enter inserts it, `@src/` a folder listing). The file is attached to your message in full, up to 2000 lines, and shown as `hello.txt (1 line)`; images go to models that can see them. Files outside the folder ask first.
+- **Project instructions:** `AGENTS.md` (or `ZEECHAT.md`; `CLAUDE.md` if neither exists) from the git root down to the folder is added to what the agent is told, plus your own `AGENTS.md` in `%APPDATA%\com.zeechat.app\cli\`. The start screen lists the files it found.
+- **Keys:** Enter sends, Ctrl+J adds a line, Esc stops the reply, PgUp/PgDn scroll, Tab shows diffs and command output, Ctrl+C twice quits. The send, new-line, stop and details keys can be changed in the settings file (`keybinds`).
+
+### Settings file
+
+The terminal reads an optional settings file (JSON with comments) so you can set the model, permission rules, your own slash commands, the theme and more without command-line flags:
+
+- **Yours, for every folder:** `%APPDATA%\com.zeechat.app\cli\zeechat-terminal-settings.json`. `zeechat config init` writes a commented starter file there.
+- **The project's:** `zeechat-terminal-settings.json` or `.zeechat\settings.json` (that one wins if a folder has both) in the folder you start `zeechat` in, or the nearest parent folder that has one, up to the git root. `zeechat config init --project` writes one. The project's settings are applied on top of yours.
+- `zeechat config path` prints which files are in effect; `/config` shows the merged result (keys masked as `••••`), `e`/`p` open your file or the project's in your editor and `r` reloads them. The files point at `zeechat-terminal-settings.schema.json` next to `zeechat.exe`, so VS Code completes and checks them.
+
+```jsonc
+{
+  "model": "My Ollama/qwen3:8b",            // <provider>/<model>
+  "theme": "ocean",                          // scarlet, ember, ocean, forest, graphite, paper (light consoles), high-contrast, terminal, auto
+  "permissions": {
+    "shell": { "npm test*": "allow", "git push*": "ask", "Remove-Item*": "deny" },
+    "edit": { "*.lock": "deny" }
+  },
+  "commands": {
+    "review": { "description": "Review my changes", "template": "Review the output of `git diff` for bugs. $ARGUMENTS" }
+  },
+  "providers": {
+    "OpenRouter": {
+      "kind": "openai-compatible",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key": "{env:OPENROUTER_API_KEY}",  // keys only from {env:NAME} or {file:path}, never written in the file
+      "models": ["qwen/qwen3-coder"]
+    }
+  }
+}
+```
+
+- **Permission rules** are `allow`, `ask` or `deny` per pattern (or one value for every use of a tool). A `deny` in any file always wins, then `ask`, then `allow`. A rule never allows a whole program that runs code (`"node*"`, `"git *"`): name the full command instead (`"npm test*"`).
+- **Custom commands** come from `commands` above or from Markdown files: `.zeechat\commands\<name>.md` in the project or `%APPDATA%\com.zeechat.app\cli\commands\<name>.md` for yours (front matter may give a `description`). In a template, `$ARGUMENTS` is what you type after the command and `$1`…`$9` its words. A custom command never replaces a built-in one.
+- **API keys** in the settings file may only come from `{env:NAME}` (an environment variable) or `{file:path}`; a key written in the file is refused, because a project file may be committed to a repository. Providers set up in the desktop app keep appearing as before; `disabled_providers` hides one from the terminal.
+- **Folder trust:** a project's settings can make things run (allow rules, MCP servers, shell settings, providers, commands that pick an agent). The first time you start `zeechat` in such a folder it lists those parts and asks: *Trust* applies them; *Use safe settings only* (the default) applies the rest and skips them; *Show the file* opens it. If those parts change later, it asks again, showing only what changed. Your own settings file is always trusted.
+- **Accepted, not used yet:** `small_model`, `default_agent`, `agents`, `snapshots`, `compaction`, `lsp`, `formatter` and `plugins` are part of the file format but only arrive in later versions (agents, sessions and undo, language servers, formatters and plugins); setting them now does nothing.
 
 ---
 

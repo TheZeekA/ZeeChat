@@ -22,8 +22,8 @@ const INSTRUCTIONS = [
   "- When you are done, say briefly what you changed and why, and anything left for the user to do.",
 ];
 
-export function buildAgentSystemPrompt(env: AgentEnv): string {
-  return [
+export function buildAgentSystemPrompt(env: AgentEnv, extra?: string): string {
+  const base = [
     ...INSTRUCTIONS,
     "",
     "Environment:",
@@ -33,4 +33,5 @@ export function buildAgentSystemPrompt(env: AgentEnv): string {
     `- Git repository: ${env.isGitRepo ? "yes" : "no"}`,
     `- Date: ${env.date}`,
   ].join("\n");
+  return extra ? `${base}\n\nProject instructions:\n\n${extra}` : base;
 }

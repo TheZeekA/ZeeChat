@@ -1,14 +1,64 @@
-// The permission gate every edit, write, shell command, MCP call and outside-folder access
+// The permission gate every edit, write, shell command, MCP call, web tool and outside-folder access
 // goes through. Prompts are shown one at a time: a second ask waits for the first answer.
+//
+// Settings-file rules come first (spec "Permissions" → "Order of sources"): a deny rule from any
+// file refuses without asking; an ask rule prompts even when a saved rule or a session approval
+// would allow; then an allow rule (trusted files only), a saved rule or a session approval allows;
+// otherwise round 1's behaviour applies.
 
 import fs from "node:fs";
 import path from "node:path";
 import { isInside } from "../tools/paths";
 import { isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
+import { evaluate, isRefusedAllow, ruleEntries, type Effect, type RuleHit, type RuleLayer, type RuleTool } from "./rules";
 import type { PermissionStore } from "./store";
-import type { Decision, PermissionGate, PromptAnswer, PromptOption, PromptRequest } from "./types";
+import { ruleDeniedText, type Decision, type PermissionGate, type PromptAnswer, type PromptOption, type PromptRequest } from "./types";
 
 const ALLOW: Decision = { kind: "allow" };
+
+/** The shell the commands run in. Only PowerShell commands can be allowed without asking. */
+export type ShellFamily = "powershell" | "cmd" | "other";
+
+/**
+ * The family of a shell program, by its file name exactly: `pwsh`, `powershell` or `cmd` (with or
+ * without `.exe`). Anything else (`notpwsh.exe`, `powershell-wrapper.exe`) is "other", so it gets
+ * no PowerShell allow rules.
+ */
+export function shellFamilyOf(program: string): ShellFamily {
+  const base = path.win32.basename(program.trim()).toLowerCase().replace(/\.exe$/, "");
+  if (base === "pwsh" || base === "powershell") return "powershell";
+  if (base === "cmd") return "cmd";
+  return "other";
+}
+
+/** Where a rule saved with "Always allow" is shown as coming from. */
+export const SAVED_SOURCE = "saved in permissions.json";
+
+/** One active rule, as `/permissions` lists it. */
+export interface ListedRule {
+  tool: string;
+  pattern: string;
+  effect: Effect;
+  /** The settings file, or SAVED_SOURCE. */
+  source: string;
+  /** Saved in permissions.json (removable from `/permissions`). */
+  saved: boolean;
+}
+
+export interface GateOptions {
+  /** The settings files' permission rules, lowest first (see trust: each knows whether it's trusted). */
+  layers?: RuleLayer[];
+  /** Default "powershell". */
+  shellFamily?: ShellFamily;
+}
+
+const WEB_TOOLS: Record<string, string> = { fetch_url: "Fetch a web page", web_search: "Search the web" };
+
+const slashPath = (p: string) => p.split(path.sep).join("/");
+
+function ruleDeny(hit: RuleHit): Decision {
+  return { kind: "deny", text: ruleDeniedText(hit.rule ?? "", hit.source ?? "") };
+}
 
 export class Gate implements PermissionGate {
   private queue: Promise<unknown> = Promise.resolve();
@@ -23,11 +73,47 @@ export class Gate implements PermissionGate {
    * `prompt` gets an AbortSignal that fires when the prompt is cancelled (the turn was stopped): the
    * UI should close it then; its answer is ignored.
    */
+  private layers: RuleLayer[];
+  private readonly powershell: boolean;
+
   constructor(
     private readonly folder: string,
     private readonly store: PermissionStore,
     private readonly prompt: (req: PromptRequest, signal?: AbortSignal) => Promise<PromptAnswer>,
-  ) {}
+    opts: GateOptions = {},
+  ) {
+    this.layers = opts.layers ?? [];
+    this.powershell = (opts.shellFamily ?? "powershell") === "powershell";
+  }
+
+  private check(tool: RuleTool, subject: string): RuleHit {
+    return evaluate(tool, subject, this.layers, this.powershell);
+  }
+
+  /** The settings files' rules changed (`/config reload`): they apply from the next check on. */
+  setLayers(layers: RuleLayer[]): void {
+    this.layers = layers;
+  }
+
+  /** Every active rule: the settings files' (allow rules only from trusted files), then the saved ones. */
+  listRules(): ListedRule[] {
+    const out: ListedRule[] = [];
+    for (const layer of this.layers) {
+      for (const e of ruleEntries(layer)) {
+        if (e.effect === "allow" && (!layer.trusted || isRefusedAllow(e))) continue;
+        out.push({ tool: e.tool, pattern: e.pattern, effect: e.effect, source: layer.source, saved: false });
+      }
+    }
+    for (const r of this.store.rules(this.folder)) out.push({ tool: "shell", pattern: r, effect: "allow", source: SAVED_SOURCE, saved: true });
+    for (const r of this.store.mcpRules(this.folder)) out.push({ tool: "mcp", pattern: r, effect: "allow", source: SAVED_SOURCE, saved: true });
+    return out;
+  }
+
+  /** Removes a rule saved in permissions.json; a settings-file rule is left alone (edit the file). */
+  async removeStoredRule(rule: ListedRule): Promise<void> {
+    if (!rule.saved) return;
+    await this.store.removeRule(this.folder, rule.tool === "mcp" ? "mcp" : "shell", rule.pattern);
+  }
 
   /** Denies the open prompt (its signal fires) and every queued ask; later asks prompt as usual. */
   cancelPending(): void {
@@ -44,13 +130,16 @@ export class Gate implements PermissionGate {
     this.sessionMcp.clear();
   }
 
-  askEdit(file: string, diff: string): Promise<Decision> {
+  askEdit(file: string, diff: string, tool: "edit" | "write" = "edit"): Promise<Decision> {
     return this.serial(async () => {
       const root = this.rootOf(file);
       const inside = root !== undefined;
-      if (inside && this.sessionEdits) return ALLOW;
+      const hit = this.check(tool, inside ? slashPath(path.relative(root, path.resolve(file))) : slashPath(path.resolve(file)));
+      if (hit.effect === "deny") return ruleDeny(hit);
+      const forced = hit.effect === "ask";
+      if (!forced && (hit.effect === "allow" || (inside && this.sessionEdits))) return ALLOW;
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
-      if (inside) options.push({ value: "session", label: "Allow all edits this session" });
+      if (inside && !forced) options.push({ value: "session", label: "Allow all edits this session" });
       options.push(DENY);
       // Inside the folder the title names the file as the transcript does (relative); outside, in full.
       const shown = inside ? path.relative(root, path.resolve(file)) : file;
@@ -62,12 +151,22 @@ export class Gate implements PermissionGate {
 
   askShell(command: string): Promise<Decision> {
     return this.serial(async () => {
-      if (isAllowed(command, this.store.rules(this.folder))) return ALLOW;
+      const hit = this.check("shell", command);
+      if (hit.effect === "deny") return ruleDeny(hit);
+      const forced = hit.effect === "ask";
       const parts = splitCommand(command);
+      // Only PowerShell commands are auto-allowed: the splitter understands PowerShell alone. Each
+      // part may be covered by a settings rule or a saved one.
+      if (!forced && this.powershell) {
+        if (hit.effect === "allow") return ALLOW;
+        const saved = this.store.rules(this.folder);
+        if (parts && parts.length > 0 && parts.every((p) => isAllowed(p, saved) || this.check("shell", p).effect === "allow")) return ALLOW;
+      }
       const rules = parts ? [...new Set(parts.map(suggestRule).filter(Boolean))] : [];
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
-      // No "always" when a part's rule would allow a whole runtime (`node`, `git`).
-      if (rules.length > 0 && !rules.some(isBlanketRule)) {
+      // No "always" when a part's rule would allow a whole runtime (`node`, `git`), when an ask
+      // rule asked, or for a shell other than PowerShell.
+      if (!forced && this.powershell && rules.length > 0 && !rules.some(isBlanketRule)) {
         options.push({ value: "always", label: `Always allow ${rules.map((r) => `\`${r}\``).join(", ")} in this folder` });
       }
       options.push(DENY);
@@ -83,12 +182,16 @@ export class Gate implements PermissionGate {
     });
   }
 
-  askOutside(tool: string, file: string): Promise<Decision> {
+  askOutside(tool: string, file: string, via?: string): Promise<Decision> {
     return this.serial(async () => {
+      // Allowed only by an edit/write/read rule naming that outside path (an absolute pattern).
+      const hit = this.check(tool === "edit" || tool === "write" ? tool : "read", slashPath(path.resolve(file)));
+      if (hit.effect === "deny") return ruleDeny(hit);
+      if (hit.effect === "allow") return ALLOW;
       const a = await this.ask({
         kind: "outside",
         title: `${tool}: a path outside the project folder`,
-        detail: file,
+        detail: via ? `${via} → ${file}` : file,
         options: [{ value: "once", label: "Allow once" }, DENY],
       });
       return decide(a);
@@ -97,16 +200,66 @@ export class Gate implements PermissionGate {
 
   askMcp(tool: string, args: unknown): Promise<Decision> {
     return this.serial(async () => {
-      if (this.sessionMcp.has(tool)) return ALLOW;
-      const a = await this.ask({
-        kind: "mcp",
-        title: `Use the MCP tool ${tool}`,
-        detail: showArgs(args),
-        options: [{ value: "once", label: "Allow once" }, { value: "session", label: `Allow ${tool} this session` }, DENY],
-      });
+      const hit = this.check("mcp", tool);
+      if (hit.effect === "deny") return ruleDeny(hit);
+      const forced = hit.effect === "ask";
+      if (!forced && (hit.effect === "allow" || this.sessionMcp.has(tool) || this.store.mcpRules(this.folder).includes(tool))) return ALLOW;
+      const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
+      if (!forced) {
+        options.push({ value: "session", label: `Allow ${tool} this session` }, { value: "always", label: "Always allow this tool in this folder" });
+      }
+      options.push(DENY);
+      const a = await this.ask({ kind: "mcp", title: `Use the MCP tool ${tool}`, detail: showArgs(args), options });
       if (a.option === "session") this.sessionMcp.add(tool);
+      if (a.option === "always") {
+        try {
+          await this.store.addMcpRule(this.folder, tool);
+        } catch {
+          // The rule stays in memory for this session; the call itself was approved.
+        }
+      }
       return decide(a);
     });
+  }
+
+  /** `fetch_url` / `web_search`: allowed (as in round 1) unless a settings rule denies or asks. */
+  askTool(tool: string, subject: string): Promise<Decision> {
+    const title = WEB_TOOLS[tool];
+    if (!title) return Promise.resolve(ALLOW);
+    return this.byRule(tool as RuleTool, subject, { kind: "tool", title, detail: subject });
+  }
+
+  /** A read-only tool on a path inside the folder: allowed unless a read deny or ask rule matches. */
+  askRead(tool: string, file: string): Promise<Decision> {
+    const root = this.rootOf(file);
+    // Outside the folder askOutside decides.
+    if (root === undefined) return Promise.resolve(ALLOW);
+    const rel = slashPath(path.relative(root, path.resolve(file))) || ".";
+    return this.byRule("read", rel, { kind: "tool", title: `${tool}: ${rel}`, detail: rel });
+  }
+
+  /** True when a read deny or ask rule covers `file` (searches and listings leave it out). */
+  readHidden(file: string): boolean {
+    const root = this.rootOf(file);
+    const subject = root !== undefined ? slashPath(path.relative(root, path.resolve(file))) || "." : slashPath(path.resolve(file));
+    const effect = this.check("read", subject).effect;
+    return effect === "deny" || effect === "ask";
+  }
+
+  /**
+   * True when any read deny or ask rule exists, so a search or listing may have left files out.
+   * It depends only on the rules, never on what a search found (that would reveal hidden files).
+   */
+  hasReadLimits(): boolean {
+    return this.layers.some((l) => ruleEntries(l).some((e) => e.tool === "read" && e.effect !== "allow"));
+  }
+
+  /** Allows without queueing unless a rule denies (refused) or asks (prompts, once or deny). */
+  private byRule(tool: RuleTool, subject: string, req: Omit<PromptRequest, "options">): Promise<Decision> {
+    const hit = this.check(tool, subject);
+    if (hit.effect === "deny") return Promise.resolve(ruleDeny(hit));
+    if (hit.effect !== "ask") return Promise.resolve(ALLOW);
+    return this.serial(async () => decide(await this.ask({ ...req, options: [{ value: "once", label: "Allow once" }, DENY] })));
   }
 
   /** The signal of the ask being run by `serial` (set while it runs). */

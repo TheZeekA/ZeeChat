@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
+import { hasCodeFlag, isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
 
 const rules = ["npm test", "git status"];
 
@@ -176,5 +176,52 @@ describe("suggestRule", () => {
     expect(suggestRule("  git   log --oneline")).toBe("git log");
     expect(suggestRule("ls")).toBe("ls");
     expect(suggestRule("cat file.txt")).toBe("cat");
+  });
+});
+
+describe("interpreter code options", () => {
+  it("a saved two-word rule never covers -e/-c/--require and friends", () => {
+    expect(isAllowed("node build.js --prod", ["node build.js"])).toBe(true);
+    for (const cmd of ["node build.js -e x", "node build.js --eval=x", "NODE.EXE build.js -pe x", "python gen.py -c x", "python gen.py -m x", "node build.js -r ./x"]) {
+      expect(isAllowed(cmd, ["node build.js", "python gen.py", "node.exe build.js"]), cmd).toBe(false);
+      expect(hasCodeFlag(cmd), cmd).toBe(true);
+    }
+    expect(hasCodeFlag("git commit -m msg")).toBe(false);
+    expect(hasCodeFlag("dotnet build -c Release")).toBe(false);
+    expect(hasCodeFlag("ls -c")).toBe(false);
+  });
+});
+
+describe("code options with attached values", () => {
+  it("are found whatever follows the letters", () => {
+    for (const cmd of [
+      "python -u -c'print(1)'",
+      'python -u -c"print(1)"',
+      "node --no-warnings -r./x.js a.js",
+      "node --require=./x.js a.js",
+      "node --evalx",
+      "node --import=./x.mjs a.js",
+      "node --loader=./l.mjs a.js",
+      "python '-c' x",
+      "python -Wd -c x",
+    ]) {
+      expect(hasCodeFlag(cmd), cmd).toBe(true);
+    }
+    expect(hasCodeFlag("python -u -3 x.py")).toBe(false);
+    expect(hasCodeFlag("node --no-warnings a.js")).toBe(false);
+  });
+});
+
+describe("quotes inside option words", () => {
+  it("are removed before the checks, as PowerShell does", () => {
+    for (const cmd of [`npx tsx -"e" x`, `npx tsx -'e' x`, `npx tsx --"eval"=x`, `bun run -"e" x`, `bun run --"eval"=x`, `node a.js -'c'x`, "node a.js -`e x"]) {
+      expect(hasCodeFlag(cmd), cmd).toBe(true);
+    }
+  });
+
+  it("deno eval, deno repl and bun repl are code-running subcommands", () => {
+    for (const cmd of ["deno eval x", "deno repl", `deno "eval" x`, "bun repl"]) expect(hasCodeFlag(cmd), cmd).toBe(true);
+    expect(hasCodeFlag("deno run main.ts")).toBe(false);
+    expect(isAllowed("deno eval x", ["deno eval"])).toBe(false);
   });
 });

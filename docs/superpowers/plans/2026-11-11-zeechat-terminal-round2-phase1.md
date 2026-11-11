@@ -47,7 +47,7 @@ Decides whether phase 4 plugins can load inside the signed SEA. Code lives in th
 - [ ] **Step 2:** Build the SEA, sign a copy with `signtool sign /fd SHA256 /sha1 90B5A30DD690CB9EA272644B548290D8F39ADDEF`, run it against both plugins from a different working directory. Pass: both print `hi`; a plugin that throws at load gives a catchable error; startup stays under 1 s.
 - [ ] **Step 3:** Record the result and commit the plan change:
 
-  **Plugin loading decision:** _(fill in: CJS via createRequire works yes/no, ESM via import() works yes/no, any flags or caveats)_
+  **Plugin loading decision:** both work inside the signed SEA, run from a different cwd than the exe and the plugins, no flags. CJS via `createRequire(pluginPath)(pluginPath)`: yes (plugin `require`d a sibling `.js` and a `.json`). ESM via `await import(pathToFileURL(p).href)`: yes (plugin imported a sibling `.mjs`; top-level await in a plugin also loads); a bare Windows path to `import()` fails with ERR_UNSUPPORTED_ESM_URL_SCHEME, so always use the file URL. Errors: a plugin that throws at load is an ordinary catchable exception for both kinds (message is the plugin's own); a missing file gives MODULE_NOT_FOUND (CJS) or ERR_MODULE_NOT_FOUND (ESM), also catchable. Startup (7 runs, no Ink): about 26 ms with no plugin, 28 ms with a CJS plugin, 30 ms with an ESM plugin, so under 5 ms each. Caveats: bare-package imports from a plugin resolve only from the plugin's own folder (untested; per Node rules, the host bundle's packages are not reachable, so pass host APIs in as arguments); plugins run with full process privileges outside the exe's Authenticode signature. Spike: session scratchpad plugin-spike.
 
 ### Task 1: Settings core (load, substitute, merge, validate, schema)
 

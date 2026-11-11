@@ -3,15 +3,20 @@ fn main() {
     tauri_build::build()
 }
 
-/// `bundle.resources` in tauri.conf.json ships the terminal program (`cli/dist/zeechat.exe`) and
-/// the release `zeechat-host.exe` in the installers. Only the bundler needs them: the desktop app
-/// never reads them at run time. tauri-build would otherwise copy them next to every build's exe
-/// (88 MB), fail any `cargo build`/`cargo test`/`tauri dev` until both had been built, and watch
-/// `target/release/zeechat-host.exe`, which every release build of this crate rewrites. So they
-/// are removed from the config tauri-build reads, through its documented `TAURI_CONFIG` merge
-/// patch (a `null` deletes a key). The bundler reads the config itself and is unaffected.
+/// `bundle.resources` in tauri.conf.json ships the terminal program (`cli/dist/zeechat.exe`), its
+/// settings schema and the release `zeechat-host.exe` in the installers. Only the bundler needs
+/// them: the desktop app never reads them at run time. tauri-build would otherwise copy them next
+/// to every build's exe (88 MB), fail any `cargo build`/`cargo test`/`tauri dev` until both exes
+/// had been built, and watch `target/release/zeechat-host.exe`, which every release build of this
+/// crate rewrites. So they are removed from the config tauri-build reads, through its documented
+/// `TAURI_CONFIG` merge patch (a `null` deletes a key). The bundler reads the config itself and is
+/// unaffected.
 fn hide_cli_resources_from_tauri_build() {
-    const CLI_RESOURCES: [&str; 2] = ["../cli/dist/zeechat.exe", "target/release/zeechat-host.exe"];
+    const CLI_RESOURCES: [&str; 3] = [
+        "../cli/dist/zeechat.exe",
+        "target/release/zeechat-host.exe",
+        "../cli/schema/zeechat-terminal-settings.schema.json",
+    ];
 
     let mut patch: serde_json::Value = match std::env::var("TAURI_CONFIG") {
         Ok(s) => serde_json::from_str(&s).expect("TAURI_CONFIG is not valid JSON"),

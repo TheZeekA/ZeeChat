@@ -65,6 +65,38 @@ describe("pickModel", () => {
     expect(pickModel({ settings: normalizeSettings({}), providers: [] }, emptyState())).toBeUndefined();
   });
 
+  it("settings model beats last-used", async () => {
+    const state = emptyState();
+    await state.setLastModel({ providerId: "p2", modelId: "m3" });
+    const cfg = { ...config({ defaultProviderId: "p1", defaultModelId: "m2" }), settingsModel: { name: "first/m1", source: "G:/x.json" } };
+    const notices: string[] = [];
+    expect(pickModel(cfg, state, undefined, (n) => notices.push(n))).toEqual({ providerId: "p1", modelId: "m1" });
+    expect(notices).toEqual([]);
+    // --model still wins over it
+    expect(pickModel(cfg, state, "p2/m3")).toEqual({ providerId: "p2", modelId: "m3" });
+  });
+
+  it("a settings provider is matched by its settings key as well as its display name", () => {
+    const base = config();
+    const cfg: LoadedConfig = {
+      ...base,
+      providers: [...base.providers, { cfg: prov("settings:lc", "My llama", ["local"]), origin: "settings" }],
+      settingsModel: { name: "lc/local", source: "G:/x.json" },
+    };
+    expect(pickModel(cfg, emptyState())).toEqual({ providerId: "settings:lc", modelId: "local" });
+    expect(pickModel({ ...cfg, settingsModel: { name: "my llama/local", source: "G:/x.json" } }, emptyState())).toEqual({ providerId: "settings:lc", modelId: "local" });
+    expect(pickModel(cfg, emptyState(), "LC/local")).toEqual({ providerId: "settings:lc", modelId: "local" });
+  });
+
+  it("a settings model that isn't available falls through with one notice", async () => {
+    const state = emptyState();
+    await state.setLastModel({ providerId: "p2", modelId: "m3" });
+    const cfg = { ...config(), settingsModel: { name: "Dropped/y", source: "G:/repo/zeechat-terminal-settings.json" } };
+    const notices: string[] = [];
+    expect(pickModel(cfg, state, undefined, (n) => notices.push(n))).toEqual({ providerId: "p2", modelId: "m3" });
+    expect(notices).toEqual(['Model "Dropped/y" from G:/repo/zeechat-terminal-settings.json isn\'t available; using OpenRouter/m3.']);
+  });
+
   it("the last model persists in state.json", async () => {
     const state = emptyState();
     await state.setLastModel({ providerId: "p2", modelId: "m3" });

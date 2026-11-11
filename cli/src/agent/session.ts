@@ -15,15 +15,19 @@ import { runTurn, type LiveState, type RunnerDeps } from "../../../src/engine/ru
 import { summarizeMessages } from "../../../src/engine/summarize";
 import { enabledTools } from "../../../src/engine/tools/registry";
 import type { Tool } from "../../../src/engine/tools/types";
-import type { ContextSummary, Conversation, Message, ProviderAdapter, ProviderKind } from "../../../src/engine/types";
+import type { ContextSummary, Conversation, Message, Part, ProviderAdapter, ProviderKind } from "../../../src/engine/types";
 import type { LoadedConfig } from "../config/load";
 import { agentConvParams, smallContextWarning } from "../config/model";
 import { writeFileAtomic, type ModelRef } from "../config/state";
 import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
+import { resolveMentions, type ResolvedMentions } from "../mentions/resolve";
+import { maskSecrets } from "../settings/mask";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
+import type { ZSettings } from "../settings/schema";
+import { outputCaps, type OutputCaps } from "../tools/common";
 import { createFileTools } from "../tools/files";
-import { createShellTool, type ShellName } from "../tools/shell";
+import { createShellTool, type ShellInfo } from "../tools/shell";
 import { buildAgentSystemPrompt, type AgentEnv } from "./systemPrompt";
 
 export interface SessionUi {
@@ -33,12 +37,25 @@ export interface SessionUi {
   onNotice(text: string): void;
 }
 
+export interface SendOptions {
+  /** The model for this one turn (a custom command's `model`); the session's model is unchanged. */
+  model?: ModelRef;
+  /** Added to the user message after its text (`@file` mentions resolved with `attach`). */
+  attachments?: Part[];
+}
+
 export interface AgentSessionOptions {
   folder: string;
   config: LoadedConfig;
   host: HostClient;
   gate: PermissionGate;
-  shell: { exe: string; name: string };
+  /** The detected shell (`detectShell(settings.shell.program)`); family default "powershell". */
+  shell: ShellInfo & { name: string };
+  /**
+   * The effective settings file settings (trust applied): `shell.timeout`/`shell.env` reach the
+   * shell tool and `tool_output` sets the output caps. Absent: round 1's defaults.
+   */
+  settings?: ZSettings;
   model: ModelRef;
   dataDir: string;
   /** Tests: a stand-in for the engine's runTurn. */
@@ -50,6 +67,13 @@ export interface AgentSessionOptions {
   now?: () => number;
   /** Longest wait in dispose() for the turn and the session file (default 5000 ms). */
   disposeTimeoutMs?: number;
+  /**
+   * Values masked in error text and notices before they reach the screen or the session file (the
+   * settings files' `secretValues`). Every provider's API key and header values are added here.
+   */
+  secrets?: Iterable<string>;
+  /** Project instructions loaded by the caller (`loadInstructions`); added to the system prompt. */
+  instructions?: { text: string; files: string[]; warnings?: string[] };
 }
 
 /** Agent-turn options for the runner (see the design: long turns, ended by the user with Esc). */
@@ -63,6 +87,9 @@ export const AGENT_RUN_OPTIONS = {
 
 /** What a tool gets when its permission prompt was closed because the user stopped the turn. */
 const STOPPED: Decision = { kind: "deny", reason: "The user stopped the turn." };
+
+/** The engine's web tools and the argument the permission rules match: the URL, the query. */
+const WEB_SUBJECT: Record<string, string> = { fetch_url: "url", web_search: "query" };
 
 export const SUMMARY_NOTICE = "Earlier messages were summarised to make room in the context window.";
 
@@ -90,6 +117,12 @@ function localDate(d: Date): string {
 export class AgentSession {
   readonly id = randomUUID();
   messages: Message[] = [];
+  /** Output limits from settings `tool_output` (the tools use them; `@file` mentions will too). */
+  readonly caps: OutputCaps;
+  /** The instruction files in the system prompt (the welcome view lists them). */
+  readonly instructionFiles: string[];
+  /** Warnings from loading them (shown after /new; the first session's go in the start notices). */
+  readonly instructionWarnings: string[];
 
   private readonly opts: AgentSessionOptions;
   private readonly systemPrompt: string;
@@ -109,9 +142,16 @@ export class AgentSession {
   private stops = 0;
   /** The gate the tools use: every ask also ends as a denial when the turn is stopped. */
   private readonly gate: PermissionGate;
+  /** Masked in errors and notices (never in what is sent to the provider). */
+  private readonly secrets: Set<string>;
 
   constructor(opts: AgentSessionOptions) {
     this.opts = opts;
+    this.secrets = new Set(opts.secrets ?? []);
+    for (const p of opts.config.providers) {
+      if (p.apiKey) this.secrets.add(p.apiKey);
+      for (const v of Object.values(p.cfg.headers ?? {})) if (v) this.secrets.add(v);
+    }
     this.now = opts.now ?? Date.now;
     this.createdAt = this.now();
     this.model = { ...opts.model };
@@ -122,13 +162,24 @@ export class AgentSession {
       date: localDate(new Date(this.createdAt)),
       os: `Windows ${os.release()}`,
       ...opts.env,
-    });
+    }, opts.instructions?.text);
+    this.instructionFiles = [...(opts.instructions?.files ?? [])];
+    this.instructionWarnings = [...(opts.instructions?.warnings ?? [])];
     // A fresh session (at start and on /new) starts without the last one's session approvals.
     opts.gate.resetSession?.();
     this.gate = this.stoppable(opts.gate);
+    this.caps = outputCaps(opts.settings?.tool_output);
+    const shellSettings = opts.settings?.shell;
     this.baseTools = [
-      ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate }),
-      createShellTool({ root: opts.folder, shell: { exe: opts.shell.exe, name: opts.shell.name as ShellName }, permissions: this.gate }),
+      ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate, caps: this.caps }),
+      createShellTool({
+        root: opts.folder,
+        shell: { exe: opts.shell.exe, name: opts.shell.name, ...(opts.shell.family ? { family: opts.shell.family } : {}) },
+        permissions: this.gate,
+        maxOutputChars: this.caps.shellChars,
+        ...(shellSettings?.timeout !== undefined ? { defaultTimeoutMs: shellSettings.timeout } : {}),
+        ...(shellSettings?.env ? { env: shellSettings.env } : {}),
+      }),
     ];
     this.file = path.join(sessionDir(opts.dataDir, opts.folder), `${this.id}.json`);
   }
@@ -141,12 +192,95 @@ export class AgentSession {
     this.model = { ...m };
   }
 
-  /** Runs one user turn. Resolves when the turn has ended (answered, stopped or failed). */
-  async send(text: string, ui: SessionUi): Promise<void> {
+  /**
+   * Runs one user turn. Resolves when the turn has ended (answered, stopped or failed).
+   * `opts.model` is used for this turn only (a custom command's `model`).
+   */
+  async send(text: string, ui: SessionUi, opts: SendOptions = {}): Promise<void> {
     const stops = this.stops;
-    const turn = this.running.then(() => (stops === this.stops ? this.turn(text, ui) : undefined));
+    const turn = this.running.then(() => (stops === this.stops ? this.turn(text, this.maskedUi(ui), opts) : undefined));
     this.running = turn.catch(() => {});
-    await turn;
+    try {
+      await turn;
+    } catch (e) {
+      throw new Error(this.mask(e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  /**
+   * Resolves `@file` mentions for a turn on `model` (default: the session's): its `vision` decides
+   * whether images attach, `tool_output` caps the text, and the session's gate asks for paths
+   * outside the folder and applies the read rules (Esc denies an open prompt, as in a turn).
+   */
+  async attach(paths: string[], model: ModelRef = this.model): Promise<ResolvedMentions> {
+    const info = this.opts.config.providers.find((p) => p.cfg.id === model.providerId)?.cfg.models.find((m) => m.id === model.modelId);
+    await this.running;
+    // stop() aborts this like a turn: the open prompt is denied and no further mention is asked about.
+    const abort = new AbortController();
+    this.abort = abort;
+    try {
+      const r = await resolveMentions(paths, {
+        root: this.opts.folder,
+        host: this.opts.host,
+        gate: this.gate,
+        vision: info?.vision === true,
+        toolOutput: { max_lines: this.caps.maxLines, max_bytes: this.caps.maxBytes },
+        signal: abort.signal,
+      });
+      return { ...r, notices: r.notices.map((n) => this.mask(n)) };
+    } finally {
+      if (this.abort === abort) this.abort = undefined;
+    }
+  }
+
+  /**
+   * Runs `command` with the session's shell tool, asking the gate first exactly like the agent's
+   * own calls, and returns the tool's result: the output, or the denial text (a custom command's
+   * `` !`command` ``). stop() ends it, and its prompt, like a turn.
+   */
+  async runShell(command: string): Promise<string> {
+    const shell = this.baseTools.find((t) => t.definition.name === "shell");
+    if (!shell) return "Error: the shell tool isn't available";
+    await this.running;
+    const abort = new AbortController();
+    this.abort = abort;
+    try {
+      return await shell.run({ command }, { settings: this.opts.config.settings, signal: abort.signal });
+    } catch (e) {
+      return `Error: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      if (this.abort === abort) this.abort = undefined;
+    }
+  }
+
+  private mask(text: string): string {
+    return maskSecrets(text, this.secrets);
+  }
+
+  /**
+   * A copy of the message (and its meta) with the error and notices masked; parts are shared and
+   * untouched. Always a copy: the runner fills in the error on its own object after handing it out.
+   */
+  private masked(m: Message): Message {
+    const meta = m.meta;
+    if (!meta) return { ...m };
+    return {
+      ...m,
+      meta: {
+        ...meta,
+        ...(meta.error !== undefined ? { error: this.mask(meta.error) } : {}),
+        ...(meta.notices ? { notices: meta.notices.map((n) => this.mask(n)) } : {}),
+      },
+    };
+  }
+
+  private maskedUi(ui: SessionUi): SessionUi {
+    return {
+      onAssistant: (m) => ui.onAssistant(this.masked(m)),
+      onToolMessage: (m) => ui.onToolMessage(this.masked(m)),
+      ...(ui.onLive ? { onLive: ui.onLive } : {}),
+      onNotice: (t) => ui.onNotice(this.mask(t)),
+    };
   }
 
   /**
@@ -177,20 +311,19 @@ export class AgentSession {
     }
   }
 
-  private async turn(text: string, ui: SessionUi): Promise<void> {
+  private async turn(text: string, ui: SessionUi, opts: SendOptions): Promise<void> {
     // Set before anything else, so a stop during the steps below is not lost.
     const abort = new AbortController();
     this.abort = abort;
     try {
-      await this.runOne(text, ui, abort);
+      await this.runOne(text, ui, abort, opts.model ?? this.model, opts.attachments ?? []);
     } finally {
       if (this.abort === abort) this.abort = undefined;
     }
   }
 
-  private async runOne(text: string, ui: SessionUi, abort: AbortController): Promise<void> {
+  private async runOne(text: string, ui: SessionUi, abort: AbortController, model: ModelRef, attachments: Part[]): Promise<void> {
     const { config } = this.opts;
-    const model = this.model;
     const entry = config.providers.find((p) => p.cfg.id === model.providerId);
     const info = entry?.cfg.models.find((m) => m.id === model.modelId);
     if (!entry || !info) {
@@ -228,7 +361,7 @@ export class AgentSession {
       conversationId: this.id,
       role: "user",
       createdAt: this.now(),
-      parts: [{ type: "text", text }],
+      parts: [{ type: "text", text }, ...attachments],
       ...(this.messages.length ? { parentId: this.messages[this.messages.length - 1].id } : {}),
     };
     this.messages.push(user);
@@ -245,17 +378,19 @@ export class AgentSession {
       tools: this.tools(),
       systemPrompt: this.systemPrompt,
       ...AGENT_RUN_OPTIONS,
+      // What is kept and saved has its error text masked; the runner's own copy (and so what goes
+      // to the provider) is never changed.
       onAssistant: (m) => {
-        this.upsert(m);
+        this.upsert(this.masked(m));
         ui.onAssistant(m);
       },
       onToolMessage: (m) => {
-        this.upsert(m);
+        this.upsert(this.masked(m));
         ui.onToolMessage(m);
       },
       onLive: ui.onLive,
       persist: async (m) => {
-        this.upsert(m);
+        this.upsert(this.masked(m));
         await this.trySave(ui);
       },
       // Earlier turns that no longer fit are summarised by the same model, with its own window.
@@ -295,18 +430,43 @@ export class AgentSession {
       });
     };
     return {
-      askEdit: (file, diff) => race(() => gate.askEdit(file, diff)),
+      askEdit: (file, diff, tool) => race(() => gate.askEdit(file, diff, tool)),
       askShell: (command) => race(() => gate.askShell(command)),
-      askOutside: (tool, file) => race(() => gate.askOutside(tool, file)),
+      askOutside: (tool, file, via) => race(() => (via === undefined ? gate.askOutside(tool, file) : gate.askOutside(tool, file, via))),
       askMcp: (tool, args) => race(() => gate.askMcp(tool, args)),
+      ...(gate.askTool ? { askTool: (tool: string, subject: string) => race(() => gate.askTool!(tool, subject)) } : {}),
+      ...(gate.askRead ? { askRead: (tool: string, file: string) => race(() => gate.askRead!(tool, file)) } : {}),
+      ...(gate.readHidden ? { readHidden: (file: string) => gate.readHidden!(file) } : {}),
+      ...(gate.hasReadLimits ? { hasReadLimits: () => gate.hasReadLimits!() } : {}),
       cancelPending: () => gate.cancelPending?.(),
     };
   }
 
-  /** File tools, shell, the built-ins enabled in desktop settings, and the running MCP servers' tools (asking first). */
+  /**
+   * File tools, shell, the built-ins enabled in desktop settings (`fetch_url`/`web_search` checked
+   * against the settings rules first), and the running MCP servers' tools (asking first).
+   */
   private tools(): Tool[] {
-    const extra = enabledTools(this.opts.config.settings).map((t) => (t.mcpServerId ? this.askFirst(t) : t));
+    const extra = enabledTools(this.opts.config.settings).map((t) =>
+      t.mcpServerId ? this.askFirst(t) : WEB_SUBJECT[t.definition.name] ? this.checkFirst(t, WEB_SUBJECT[t.definition.name]) : t,
+    );
     return [...this.baseTools, ...extra];
+  }
+
+  /** A web tool that asks the gate (with its URL or query) before it runs. */
+  private checkFirst(tool: Tool, subjectArg: string): Tool {
+    const gate = this.gate;
+    return {
+      ...tool,
+      async run(args, ctx) {
+        if (gate.askTool) {
+          const v = (args as Record<string, unknown>)[subjectArg];
+          const d = await gate.askTool(tool.definition.name, typeof v === "string" ? v.trim() : "");
+          if (d.kind === "deny") return denialText(d);
+        }
+        return tool.run(args, ctx);
+      },
+    };
   }
 
   private askFirst(tool: Tool): Tool {
