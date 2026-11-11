@@ -36,6 +36,9 @@ describe("the shipped JSON Schema", () => {
     expect(fromFile.safeParse({ shell: { timeout: "30s" } }).success).toBe(true);
     expect(fromFile.safeParse({ shell: { timeout: 1500 } }).success).toBe(true);
     expect(fromFile.safeParse({ shell: { timeout: "soon" } }).success).toBe(false);
+    expect(fromFile.safeParse({ shell: { timeout: 0 } }).success).toBe(false);
+    expect(fromFile.safeParse({ shell: { timeout: "0s" } }).success).toBe(false);
+    expect(fromFile.safeParse({ shell: { timeout: "0.5s" } }).success).toBe(true);
   });
 });
 

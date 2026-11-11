@@ -15,7 +15,10 @@ export const DOT_SETTINGS = ".zeechat/settings.json";
 
 export type Effect = "allow" | "ask" | "deny";
 
-const DURATION_RE = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/;
+/** A positive number with a unit (the lookahead refuses all-zero values like "0s"). */
+const DURATION_RE = /^(?=[^1-9]*[1-9])(\d+(?:\.\d+)?)(ms|s|m|h)$/;
+/** The longest default shell timeout (matches the shell tool's MAX_TIMEOUT_MS). */
+export const MAX_SHELL_TIMEOUT_MS = 600_000;
 const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 
 /** `"30s"`, `"2m"`, `"1h"`, `"250ms"` or a number of milliseconds → milliseconds. */
@@ -29,8 +32,8 @@ export function durationMs(v: string | number): number {
 /** A duration in the file; milliseconds in the parsed result. */
 const duration = z
   .union([
-    z.number().nonnegative(),
-    z.string().regex(DURATION_RE, { message: 'expected a duration like "30s", "2m", "1h" or a number of milliseconds' }),
+    z.number().positive(),
+    z.string().regex(DURATION_RE, { message: 'expected a positive duration like "30s", "2m", "1h" or a number of milliseconds' }),
   ])
   .transform((v) => durationMs(v))
   .meta({ description: 'A duration: "30s", "2m", "1h", or a number of milliseconds.' });
@@ -111,7 +114,7 @@ export const SettingsShape = {
   shell: z
     .strictObject({
       program: z.string().optional().meta({ description: "pwsh | powershell | cmd | <path to exe>" }),
-      timeout: duration.optional(),
+      timeout: duration.optional().meta({ description: "Default per command; at most 10m (larger values are clamped)." }),
       env: stringMap.optional(),
     })
     .optional(),
@@ -162,6 +165,16 @@ export const SettingsShape = {
 } as const;
 
 export const Settings = z.strictObject(SettingsShape);
+
+/** Entry schemas of the named records, so the loader can drop one bad entry and keep the rest. */
+export const ENTRY_SCHEMAS = {
+  providers: provider,
+  commands: customCommand,
+  agents: agent,
+  lsp: lspServer,
+  formatter,
+} as const;
+export const MCP_SERVER_SCHEMA = mcpServer;
 
 /** Parsed settings: every key optional, durations in milliseconds. */
 export type ZSettings = z.output<typeof Settings>;

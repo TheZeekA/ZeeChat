@@ -247,15 +247,15 @@
           "type": "string"
         },
         "timeout": {
-          "description": "A duration: \"30s\", \"2m\", \"1h\", or a number of milliseconds.",
+          "description": "Default per command; at most 10m (larger values are clamped).",
           "anyOf": [
             {
               "type": "number",
-              "minimum": 0
+              "exclusiveMinimum": 0
             },
             {
               "type": "string",
-              "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m|h)$"
+              "pattern": "^(?=[^1-9]*[1-9])(\\d+(?:\\.\\d+)?)(ms|s|m|h)$"
             }
           ]
         },
@@ -306,11 +306,11 @@
                 "anyOf": [
                   {
                     "type": "number",
-                    "minimum": 0
+                    "exclusiveMinimum": 0
                   },
                   {
                     "type": "string",
-                    "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m|h)$"
+                    "pattern": "^(?=[^1-9]*[1-9])(\\d+(?:\\.\\d+)?)(ms|s|m|h)$"
                   }
                 ]
               }
