@@ -389,6 +389,10 @@ async function main(argv: string[]): Promise<number> {
   };
   // MCP servers start only after the exit paths above exist, so even an early Ctrl+C stops them.
   // Errors are masked: a settings server's env values (secretValues) must not reach the screen.
+  // `git status` (the header's dirty mark) runs only in a folder the user chose to trust: a copied
+  // repository's own git config could otherwise run code (ruling R14). Elsewhere the branch is
+  // read from .git/HEAD without starting git.
+  const gitTrusted = resolved.outcome !== "safe" && (resolved.outcome === "trusted" || trustStore.has(resolved.check.folder) || trustStore.has(folder));
   const mcpStart = hasMcpServers(config, settings.mcp) ? startMcp(config, settings.mcp) : undefined;
   const laterNotices = mcpStart?.then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)));
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
@@ -414,7 +418,7 @@ async function main(argv: string[]): Promise<number> {
         permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
-        gitStatus={() => gitStatus(folder)}
+        gitStatus={() => gitStatus(folder, { trusted: gitTrusted })}
         welcome={{ providers: config.providers.filter((p) => p.origin === "settings").length, ...(mcpNames ? { mcp: mcpNames } : {}) }}
         showThinking={settings.tui?.show_thinking ?? "collapsed"}
       />

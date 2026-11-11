@@ -1,4 +1,5 @@
-// The top line: `◆ ZeeChat   <folder>  ·  <branch> ✓|●          <agent> · <model>`. Always one row:
+// The top line: `◆ ZeeChat   <folder>  ·  <branch> ✓|●          <agent> · <model>` (no ✓|● in a
+// folder that isn't trusted). Always one row:
 // the folder is cut in the middle first, then the branch, then the model, so nothing wraps.
 
 import type { GitInfo } from "./gitStatus";
@@ -57,7 +58,7 @@ export function headerLine({ width, folder, model, agent, git }: HeaderProps, g:
   const branchW = git ? Math.min(BRANCH_MAX, textWidth(clean(git.branch))) : 0;
   const over = fixed + minFolder + (git ? 7 + branchW : 0) + textWidth(right) - width;
   const branch = git ? truncate(clean(git.branch), Math.max(Math.min(10, branchW), branchW - Math.max(0, over)), g.ellipsis) : "";
-  const gitW = git ? 5 + textWidth(branch) + 2 : 0; // "  ·  " branch " ✓"
+  const gitW = git ? 5 + textWidth(branch) + (git.dirty !== undefined ? 2 : 0) : 0; // "  ·  " branch " ✓"
   let showGit = !!git;
   if (fixed + minFolder + gitW + textWidth(right) > width) {
     right = truncate(right, Math.max(8, width - fixed - minFolder - gitW), g.ellipsis);
@@ -67,8 +68,9 @@ export function headerLine({ width, folder, model, agent, git }: HeaderProps, g:
   const dir = middleTruncate(clean(folder), folderRoom, g.ellipsis);
   const line: Line = [seg(brand, { role: "accent", bold: true }), seg("   "), seg(dir, { role: "text" })];
   if (showGit && git) {
-    line.push(seg("  ·  ", { dim: true }), seg(branch, { role: "text" }), seg(" "));
-    line.push(git.dirty ? seg(g.bullet, { role: "warning", marker: true }) : seg(g.ok, { role: "success", marker: true }));
+    line.push(seg("  ·  ", { dim: true }), seg(branch, { role: "text" }));
+    // No mark when the state isn't known (an untrusted folder: git isn't run there).
+    if (git.dirty !== undefined) line.push(seg(" "), git.dirty ? seg(g.bullet, { role: "warning", marker: true }) : seg(g.ok, { role: "success", marker: true }));
   }
   const used = line.reduce((n, s) => n + textWidth(s.text), 0);
   const pad = width - used - textWidth(right);

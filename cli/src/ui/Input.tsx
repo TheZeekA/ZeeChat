@@ -39,8 +39,12 @@ export interface InputProps {
   commands?: CommandDef[];
   /** Told when the palette or the file picker opens and closes (it then has Esc and Tab). */
   onPalette?(open: boolean): void;
-  /** Told when the box becomes empty or not (Up/Down then move the transcript's focus instead). */
-  onEmpty?(empty: boolean): void;
+  /**
+   * Up (-1) / Down (1) pressed while the box is empty and no palette or picker is open: they move
+   * the transcript's focus instead of the cursor. Decided here, key by key, so a chunk like
+   * "Backspace, Up" or "Enter, Up" is judged on the text as it is at that key.
+   */
+  onEmptyArrow?(dir: -1 | 1): void;
   /** The `@` file picker's source (no picker without it); `hidden`: what read rules hide. */
   files?: { root: string; host: Pick<HostClient, "invoke">; hidden?(abs: string): boolean };
 }
@@ -155,7 +159,7 @@ function rows(ed: Editor, width: number, showCursor: boolean, g: Glyphs): { rows
   return { rows: out, cursorRow };
 }
 
-export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, onEmpty, files }: InputProps) {
+export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, onEmptyArrow, files }: InputProps) {
   const g = useGlyphs();
   const ed = useRef<Editor>({ text: "", cursor: 0 });
   const [, bump] = useReducer((x: number) => x + 1, 0);
@@ -163,6 +167,8 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
   const lastChunk = useRef(0);
   const submitRef = useRef(onSubmit);
   submitRef.current = onSubmit;
+  const emptyArrow = useRef(onEmptyArrow);
+  emptyArrow.current = onEmptyArrow;
   /** Esc closed the palette; it stays closed until the text stops starting with `/`. */
   const dismissed = useRef(false);
   const palette = useRef<PaletteControl | null>(null);
@@ -256,7 +262,8 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
       ed.current = edit(ed.current, k);
     } else {
       settle(false);
-      ed.current = edit(ed.current, k);
+      if ((k.kind === "up" || k.kind === "down") && ed.current.text === "" && emptyArrow.current) emptyArrow.current(k.kind === "up" ? -1 : 1);
+      else ed.current = edit(ed.current, k);
     }
     bump();
   }, active);
@@ -272,9 +279,6 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
   useEffect(() => {
     onRows?.(total);
   }, [total, onRows]);
-  useEffect(() => {
-    onEmpty?.(empty);
-  }, [empty, onEmpty]);
 
   return (
     <Box flexDirection="column" width={width}>
