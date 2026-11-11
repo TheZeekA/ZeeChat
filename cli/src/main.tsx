@@ -730,6 +730,7 @@ async function main(argv: string[]): Promise<number> {
         onExit={() => exitWith(0)}
         notices={notices}
         laterNotices={laterNotices}
+        mask={masked}
         permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}

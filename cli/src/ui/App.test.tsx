@@ -1175,3 +1175,18 @@ describe("agents on screen", () => {
     expect(header(lastFrame())).toMatch(/plan · m1$/);
   });
 });
+
+describe("App highlight failure notice", () => {
+  it("masks secrets in the reason", async () => {
+    const { _setHighlighterFactory, highlight } = await import("./highlight");
+    const r = render(<App folder="C:\p" models={MODELS} initialModel={MODEL} createSession={() => fakeSession()} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} mask={(t) => t.split("sk-secret-9999").join("••••")} />);
+    await tick(20);
+    _setHighlighterFactory(() => Promise.reject(new Error("cannot load with key sk-secret-9999")));
+    await highlight("let a", "ts");
+    await tick(50);
+    const frame = r.lastFrame() ?? "";
+    expect(frame).toContain("Code highlighting isn't available");
+    expect(frame).not.toContain("sk-secret-9999");
+    _setHighlighterFactory(undefined);
+  });
+});
