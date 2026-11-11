@@ -8,6 +8,7 @@ import { createFileTools, type FileToolDeps } from "./files";
 import { Gate } from "../permissions/gate";
 import { PermissionStore } from "../permissions/store";
 import { globLiteral } from "./grep";
+import { outputCaps } from "./common";
 
 let tmp: string;
 let root: string;
@@ -265,6 +266,24 @@ describe("read", () => {
     const big = await tools().run("read", { path: "big.txt" });
     expect(Buffer.byteLength(big)).toBeLessThanOrEqual(256 * 1024 + 200);
     expect(big).toMatch(/\(showing lines 1–\d+ of 1000\)$/);
+  });
+
+  it("tool_output limits applied and clamped", async () => {
+    expect(outputCaps(undefined)).toEqual({ maxLines: 2000, maxBytes: 256 * 1024, shellChars: 30_000 });
+    expect(outputCaps({ max_lines: 50, max_bytes: 4096 })).toEqual({ maxLines: 50, maxBytes: 4096, shellChars: 4096 });
+    expect(outputCaps({ max_lines: 999_999, max_bytes: 50_000_000 })).toEqual({ maxLines: 20_000, maxBytes: 1024 * 1024, shellChars: 1024 * 1024 });
+    expect(outputCaps({ max_lines: 10 })).toEqual({ maxLines: 10, maxBytes: 256 * 1024, shellChars: 30_000 });
+
+    await put("many.txt", Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
+    const read = createFileTools({ root, host: { invoke: noHost }, permissions: fakeGate(), caps: outputCaps({ max_lines: 5, max_bytes: 4096 }) })[0];
+    expect(read.definition.description).toContain("up to 5 lines");
+    const out = await read.run({ path: "many.txt" }, {} as ToolContext);
+    expect(out).toBe("1\tline 1\n2\tline 2\n3\tline 3\n4\tline 4\n5\tline 5\n\n(showing lines 1–5 of 30)");
+    await put("wide.txt", ("z".repeat(500) + "\n").repeat(100));
+    const small = createFileTools({ root, host: { invoke: noHost }, permissions: fakeGate(), caps: outputCaps({ max_bytes: 2000 }) })[0];
+    const wide = await small.run({ path: "wide.txt" }, {} as ToolContext);
+    expect(Buffer.byteLength(wide)).toBeLessThanOrEqual(2000 + 100);
+    expect(wide).toMatch(/\(showing lines 1–3 of 100\)$/);
   });
 
   it("asks before reading outside the folder, and returns the denial", async () => {

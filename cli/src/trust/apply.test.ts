@@ -165,6 +165,19 @@ describe("effectiveSettings", () => {
     expect(untrustedNotices(trusted)).toEqual([]);
   });
 
+  it("an untrusted project can't hide desktop MCP servers; the global file can", async () => {
+    await write(globalFile(), '{ "mcp": { "disabled": ["global-srv"] } }');
+    await write(projectFile(), '{ "mcp": { "disabled": ["desk-srv"] } }');
+    const untrusted = await load();
+    expect(effectiveSettings(untrusted).mcp?.disabled).toEqual(["global-srv"]);
+    expect(untrustedNotices(untrusted)).toEqual([`${projectFile()} wants to hide MCP server desk-srv; trust this folder to apply it.`]);
+    const check = await checkTrust(untrusted, folder, store);
+    expect(check.parts.map((p) => p.label)).toEqual(['hides MCP server "desk-srv"']);
+    const trusted = await load({}, true);
+    expect(effectiveSettings(trusted).mcp?.disabled).toEqual(["desk-srv"]);
+    expect(untrustedNotices(trusted)).toEqual([]);
+  });
+
   it("layers: defaults, global, project (safe or whole), then flags", async () => {
     await write(globalFile(), '{ "theme": "forest", "model": "g/m", "tui": { "mouse": false } }');
     await write(projectFile(), '{ "theme": "ocean", "permissions": { "edit": "allow" }, "shell": { "program": "cmd", "timeout": "5s" } }');

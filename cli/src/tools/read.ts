@@ -1,25 +1,24 @@
 import fs from "node:fs/promises";
 import type { Tool } from "../../../src/engine/tools/types";
-import { errMessage, intArg, strArg, type FileToolDeps } from "./common";
+import { DEFAULT_OUTPUT_CAPS, errMessage, intArg, strArg, type FileToolDeps } from "./common";
 import { guardPath } from "./paths";
 import { readTextFile } from "./textfile";
 
-const DEFAULT_LIMIT = 2000;
 const MAX_LINE_CHARS = 2000;
-const MAX_OUTPUT_BYTES = 256 * 1024;
 
 export function createReadTool(deps: FileToolDeps): Tool {
+  const { maxLines: DEFAULT_LIMIT, maxBytes: MAX_OUTPUT_BYTES } = deps.caps ?? DEFAULT_OUTPUT_CAPS;
   return {
     definition: {
       name: "read",
       description:
-        "Read a text file. Returns lines as `<line number>\\t<text>` (numbers start at 1). Reads up to 2000 lines from `offset`; use `offset`/`limit` for longer files. Lines over 2000 characters are cut. Refuses binary files.",
+        `Read a text file. Returns lines as \`<line number>\\t<text>\` (numbers start at 1). Reads up to ${DEFAULT_LIMIT} lines from \`offset\`; use \`offset\`/\`limit\` for longer files. Lines over 2000 characters are cut. Refuses binary files.`,
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "File path, relative to the project folder or absolute." },
           offset: { type: "integer", description: "First line to read (1-based). Default 1." },
-          limit: { type: "integer", description: "How many lines to read. Default 2000." },
+          limit: { type: "integer", description: `How many lines to read. Default ${DEFAULT_LIMIT}.` },
         },
         required: ["path"],
       },

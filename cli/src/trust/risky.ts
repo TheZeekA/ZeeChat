@@ -218,6 +218,10 @@ export async function riskyParts(project: ZSettings, folder: string, opts: Risky
       `MCP server ${q(name)}: ${cmd(s.command, "mcp", "servers", name, "command")}${env.length ? ` (env: ${env.join(", ")})` : ""}`,
     );
   }
+  // Hiding a desktop MCP server, like hiding a provider, needs trust (controller ruling).
+  for (const name of new Set(project.mcp?.disabled ?? [])) {
+    add("mcp-server", `mcp.disabled.${name}`, `hides MCP server ${q(name)}`);
+  }
 
   if (project.shell?.program !== undefined) {
     add("shell", `shell.program#${fp(project.shell.program, "shell", "program")}`, `shell program: ${str(project.shell.program, "shell", "program")}`);
@@ -267,7 +271,7 @@ function withoutAllow(perms: Permissions): Permissions {
 
 /**
  * The project's settings with exactly the risky parts removed: allow rules (also inside agents),
- * MCP servers, the shell program and env, providers and `disabled_providers`, the `agent` of commands, plugins, and
+ * MCP servers and `mcp.disabled`, the shell program and env, providers and `disabled_providers`, the `agent` of commands, plugins, and
  * language-server/formatter entries that name a command. Everything else is kept. (Command files
  * in `.zeechat/commands` are not settings: their loader drops `agent` when the folder is not trusted.)
  */
@@ -279,6 +283,7 @@ export function safeSettings(project: ZSettings): ZSettings {
   }
   if (s.mcp) {
     delete s.mcp.servers;
+    delete s.mcp.disabled;
   }
   if (s.shell) {
     delete s.shell.program;

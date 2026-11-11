@@ -4,7 +4,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ToolContext } from "../../../src/engine/tools/types";
-import type { Decision, PermissionGate } from "../permissions/types";
+import { Gate } from "../permissions/gate";
+import { PermissionStore } from "../permissions/store";
+import type { Decision, PermissionGate, PromptRequest } from "../permissions/types";
 import { createShellTool, detectShell } from "./shell";
 
 const PS = "powershell.exe";
@@ -313,16 +315,120 @@ describe("shell tool", () => {
   });
 });
 
+describe("shell settings and other shells", () => {
+  const CMD = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe");
+
+  it("cmd shell runs and reports exit code", async () => {
+    const shell = await detectShell("cmd");
+    expect(shell.family).toBe("cmd");
+    expect(shell.exe.toLowerCase()).toBe(CMD.toLowerCase());
+    const { g, asked } = gate();
+    const t = createShellTool({ root, shell, permissions: g });
+    expect(t.definition.description).toMatch(/cmd\.exe/);
+    expect(t.definition.description).toMatch(/cmd syntax/i);
+    const out = await t.run({ command: 'echo héllo "q" & cd & exit /b 3' }, ctx());
+    expect(asked).toEqual(['echo héllo "q" & cd & exit /b 3']);
+    const lines = out.split(/\r?\n/);
+    expect(lines[0]).toBe("Exit code: 3");
+    expect(out).toContain('héllo "q"');
+    expect(out.toLowerCase()).toContain(root.toLowerCase());
+    expect((await t.run({ command: "echo ok" }, ctx())).split(/\r?\n/)[0]).toBe("Exit code: 0");
+    // The command reaches cmd as typed: no extra parsing of !, &, ^ or quotes on the way.
+    expect(await t.run({ command: 'echo x!y! "a & b" ^& 100% 日本' }, ctx())).toContain('x!y! "a & b" & 100% 日本');
+    expect((await t.run({ command: "nosuchcommand-zc" }, ctx())).split(/\r?\n/)[0]).toBe("Exit code: 1");
+    expect(await t.run({ command: "echo a\necho b" }, ctx())).toMatch(/^Error: .*one line/);
+  }, 20000);
+
+  it("other shell runs <exe> -c <command>", async () => {
+    const { g } = gate();
+    // PowerShell takes -c as -Command, so it stands in for any `-c` shell here.
+    const t = createShellTool({ root, shell: { exe: PS, name: "myshell.exe", family: "other" }, permissions: g });
+    expect(t.definition.description).toContain("myshell.exe");
+    const out = await t.run({ command: "Write-Output 'other ok'; exit 4" }, ctx());
+    expect(out.split(/\r?\n/)[0]).toBe("Exit code: 4");
+    expect(out).toContain("other ok");
+  }, 20000);
+
+  it("cmd shell never auto-allows", async () => {
+    const shell = await detectShell("cmd");
+    const store = new PermissionStore(path.join(root, "data", "permissions.json"));
+    await store.load();
+    const asked: PromptRequest[] = [];
+    const g = new Gate(
+      root,
+      store,
+      async (req) => {
+        asked.push(req);
+        return { option: "deny" };
+      },
+      { layers: [{ source: "settings.json", trusted: true, rules: { shell: { "echo*": "allow", "*": "allow" } } }], shellFamily: shell.family },
+    );
+    const t = createShellTool({ root, shell, permissions: g });
+    const out = await t.run({ command: "echo hi" }, ctx());
+    expect(asked).toHaveLength(1);
+    expect(asked[0].options.map((o) => o.value)).toEqual(["once", "deny"]);
+    expect(out).not.toMatch(/^Exit code/);
+  });
+
+  it("shell.timeout default applied and clamped", async () => {
+    const { g } = gate();
+    const t = createShellTool({ root, shell: { exe: PS }, permissions: g, defaultTimeoutMs: 3000 });
+    expect(t.definition.description).toContain("Default timeout 3000 ms");
+    const started = Date.now();
+    const out = await t.run({ command: "Start-Sleep 30" }, ctx());
+    expect(out.split(/\r?\n/)[0]).toBe("Timed out after 3 s");
+    expect(Date.now() - started).toBeLessThan(15000);
+    const big = createShellTool({ root, shell: { exe: PS }, permissions: g, defaultTimeoutMs: 36_000_000 });
+    expect(big.definition.description).toContain("Default timeout 600000 ms");
+    const unset = createShellTool({ root, shell: { exe: PS }, permissions: g });
+    expect(unset.definition.description).toContain("Default timeout 120000 ms");
+  }, 30000);
+
+  it("shell.env reaches the command", async () => {
+    const { g } = gate();
+    const env = { CI: "zc-ci-value", ZC_EXTRA: "two words" };
+    const cmd = createShellTool({ root, shell: await detectShell("cmd"), permissions: g, env });
+    expect(await cmd.run({ command: "echo %CI% %ZC_EXTRA%" }, ctx())).toContain("zc-ci-value two words");
+    const ps = createShellTool({ root, shell: { exe: PS }, permissions: g, env });
+    const out = await ps.run({ command: "Write-Output \"$env:CI|$env:ZC_EXTRA|$($env:Path.Length -gt 0)\"" }, ctx());
+    expect(out).toContain("zc-ci-value|two words|True");
+  }, 30000);
+
+  it("tool_output max_bytes sets the elision size", async () => {
+    const { g } = gate();
+    const t = createShellTool({ root, shell: { exe: PS }, permissions: g, maxOutputChars: 2000 });
+    const out = await t.run({ command: "Write-Output ('HEAD' + ('x' * 10000) + 'TAIL')" }, ctx());
+    const body = out.slice(out.indexOf("\n") + 1);
+    expect(body.startsWith("HEAD")).toBe(true);
+    expect(body.trimEnd().endsWith("TAIL")).toBe(true);
+    expect(body).toMatch(/\n\[… \d+ characters omitted …\]\n/);
+    expect(body.length).toBeLessThan(2100);
+  }, 20000);
+});
+
 describe("detectShell", () => {
+  it("program names and paths map to a family", async () => {
+    const env = { PATH: path.join(root, "nope"), SystemRoot: process.env.SystemRoot };
+    expect((await detectShell("powershell", env)).family).toBe("powershell");
+    expect((await detectShell("powershell", env)).name).toBe("Windows PowerShell 5.1");
+    expect(await detectShell("CMD", env)).toMatchObject({ family: "cmd", name: "cmd.exe" });
+    const bash = "C:\\Program Files\\Git\\bin\\bash.exe";
+    expect(await detectShell(bash, env)).toEqual({ exe: bash, name: "bash.exe", family: "other" });
+    const pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+    expect(await detectShell(pwsh, env)).toEqual({ exe: pwsh, name: "PowerShell 7", family: "powershell" });
+    expect((await detectShell(undefined, env)).family).toBe("powershell");
+  });
+
   it("prefers pwsh.exe on the PATH", async () => {
     const dir = await fs.mkdtemp(path.join(root, "bin-"));
     await fs.writeFile(path.join(dir, "pwsh.exe"), "");
-    const s = await detectShell({ PATH: `${path.join(root, "nope")};${dir}` });
-    expect(s).toEqual({ exe: path.join(dir, "pwsh.exe"), name: "PowerShell 7" });
+    const s = await detectShell(undefined, { PATH: `${path.join(root, "nope")};${dir}` });
+    expect(s).toEqual({ exe: path.join(dir, "pwsh.exe"), name: "PowerShell 7", family: "powershell" });
+    expect(await detectShell("pwsh", { PATH: dir })).toEqual({ exe: path.join(dir, "pwsh.exe"), name: "PowerShell 7", family: "powershell" });
   });
 
   it("falls back to Windows PowerShell 5.1", async () => {
-    const s = await detectShell({ PATH: path.join(root, "nope"), SystemRoot: process.env.SystemRoot });
+    const s = await detectShell(undefined, { PATH: path.join(root, "nope"), SystemRoot: process.env.SystemRoot });
     expect(s.name).toBe("Windows PowerShell 5.1");
     expect(path.basename(s.exe).toLowerCase()).toBe("powershell.exe");
   });

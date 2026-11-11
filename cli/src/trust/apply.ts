@@ -62,7 +62,10 @@ export function effectiveSettings(loaded: LoadedSettings): ZSettings {
 export function untrustedNotices(loaded: LoadedSettings): string[] {
   return loaded.sources
     .filter((s) => s.scope === "project" && !s.trusted)
-    .flatMap((s) => [...new Set(s.settings.disabled_providers ?? [])].map((name) => `${s.path} wants to hide provider ${name}; trust this folder to apply it.`));
+    .flatMap((s) => [
+      ...[...new Set(s.settings.disabled_providers ?? [])].map((name) => `${s.path} wants to hide provider ${name}; trust this folder to apply it.`),
+      ...[...new Set(s.settings.mcp?.disabled ?? [])].map((name) => `${s.path} wants to hide MCP server ${name}; trust this folder to apply it.`),
+    ]);
 }
 
 export type TrustAnswer = "trust" | "safe" | "cancel";
