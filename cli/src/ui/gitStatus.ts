@@ -128,9 +128,13 @@ export function runGitResult(
     }
     const timer = setTimeout(() => {
       timedOut = true;
-      // The whole tree: a network git leaves ssh.exe or git-remote-https running otherwise.
-      if (child.pid !== undefined) void killTreeFn([child.pid]).catch(() => {});
-      child.kill();
+      // The whole tree first, and waited for: a network git leaves ssh.exe or git-remote-https
+      // running otherwise, and once git itself is gone `taskkill /T` can't find its children.
+      const pid = child.pid;
+      void (async () => {
+        if (pid !== undefined) await killTreeFn([pid]).catch(() => {});
+        child.kill();
+      })();
     }, opts.timeoutMs ?? TIMEOUT_MS);
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");
@@ -213,9 +217,15 @@ export async function findGitDir(folder: string): Promise<string | undefined> {
     const dotGit = path.join(dir, ".git");
     if (await isDir(dotGit)) return (await allowed(dotGit, dir)) ? dotGit : undefined;
     if (await isFile(dotGit)) {
-      const m = /^gitdir:\s*(.+?)\s*$/m.exec((await readSmall(dotGit)) ?? "");
-      if (!m) return undefined;
-      const target = path.resolve(dir, m[1]);
+      // As git reads it: the whole file minus trailing CR/LF, starting with exactly "gitdir: ".
+      const raw = await readWhole(dotGit);
+      if (typeof raw !== "string") return undefined;
+      const text = raw.replace(/[\r\n]+$/, "");
+      if (!text.startsWith("gitdir: ")) return undefined;
+      const value = gitFilePath(text.slice("gitdir: ".length));
+      if (value === undefined) return undefined;
+      const target = path.resolve(dir, value);
+      if (!(await isDir(target))) return undefined;
       return (await allowed(target, dir)) ? target : undefined;
     }
     const up = path.dirname(dir);
@@ -277,13 +287,34 @@ export async function mayRunFilters(folder: string, gitDir: string): Promise<boo
  */
 export async function gitConfigDirs(gitDir: string): Promise<string[] | undefined> {
   const dirs = [gitDir];
-  const commondir = await readSmall(path.join(gitDir, "commondir"));
+  const commondir = await readWhole(path.join(gitDir, "commondir"));
+  if (commondir === null) return undefined;
   if (commondir !== undefined) {
-    const target = commondir.split(/\r?\n/)[0].trim();
-    if (!target) return undefined;
-    dirs.push(path.resolve(gitDir, target));
+    // Exactly as git reads it (setup.c): the whole file minus trailing CR/LF. Anything that could
+    // make our reading differ from git's is risky: no git runs.
+    const value = gitFilePath(commondir);
+    if (value === undefined) return undefined;
+    const target = path.resolve(gitDir, value);
+    if (!(await isDir(target))) return undefined;
+    try {
+      dirs.push(await fs.realpath(target));
+    } catch {
+      return undefined;
+    }
   }
   return dirs;
+}
+
+/**
+ * A path git takes from a small file (`commondir`, or a `.git` file after `gitdir: `): the text
+ * minus trailing CR/LF, as git takes it; undefined when it is empty or has anything that could make
+ * a reading differ from git's: another control character (so a second line too), or leading or
+ * trailing whitespace.
+ */
+export function gitFilePath(raw: string): string | undefined {
+  const v = raw.replace(/[\r\n]+$/, "");
+  if (!v || /[\x00-\x1f\x7f]/.test(v) || v !== v.trim()) return undefined;
+  return v;
 }
 
 /**

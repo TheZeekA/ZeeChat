@@ -378,6 +378,25 @@ export async function shellGitRisk(gitDir: string): Promise<string | undefined> 
   return undefined;
 }
 
+/**
+ * The ssh environment for the check (defence in depth). GIT_SSH_COMMAND beats any core.sshCommand,
+ * so it is always set: to `ssh -o BatchMode=yes` (never asks for a passphrase or a host key), or
+ * left as the user's own GIT_SSH_COMMAND. A GIT_SSH alone loses to core.sshCommand, so it is turned
+ * into a GIT_SSH_COMMAND with BatchMode when it is OpenSSH's ssh; any other program (plink can't
+ * take BatchMode) refuses the check.
+ */
+export function batchSsh(env: NodeJS.ProcessEnv): Record<string, string> | { error: string } {
+  if (env.GIT_SSH_COMMAND) return {};
+  const own = env.GIT_SSH;
+  if (!own) return { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
+  const name = path.win32.basename(own).toLowerCase();
+  if ((name === "ssh" || name === "ssh.exe") && !/['\x00-\x1f]/.test(own)) {
+    // git runs GIT_SSH_COMMAND through its shell: single quotes, forward slashes.
+    return { GIT_SSH_COMMAND: `'${own.replace(/\\/g, "/")}' -o BatchMode=yes` };
+  }
+  return { error: `Your GIT_SSH (${path.win32.basename(own)}) can't be told not to prompt, so ZeeChat doesn't check the connection; use your own git tool.` };
+}
+
 /** A remote's name git may be given as an argument. */
 export const safeRemoteName = (name: string) => /^[\w.][\w.-]*$/.test(name);
 
@@ -394,10 +413,9 @@ export async function checkConnection(folder: string, remote: GitRemote, opts: G
   if (!("top" in repo)) return { kind: "unavailable", text: REFUSED_TEXT };
   if (!(await transportSafe(repo.gitDir))) return { kind: "unavailable", text: "This repository's config changes how git connects; check the connection with your own git tool." };
   const git = runnerFor(repo.top, pinnedEnv(opts.env ?? process.env, repo.top, repo.gitDir), opts);
-  // Defence in depth: unless the user set their own, ssh runs plainly (GIT_SSH_COMMAND beats any
-  // core.sshCommand) and in batch mode (never asks for a passphrase or a host key).
   const base = opts.env ?? process.env;
-  const ssh: Record<string, string> = base.GIT_SSH_COMMAND || base.GIT_SSH ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
+  const ssh = batchSsh(base);
+  if ("error" in ssh) return { kind: "unavailable", text: ssh.error };
   let r: GitResult;
   try {
     r = await git(["-c", "protocol.ext.allow=never", "-c", "credential.interactive=never", "ls-remote", "--heads", remote.name], {
