@@ -516,7 +516,7 @@ When the agent wants to do something that needs your OK, a box replaces the inpu
 |---|---|
 | Allow once | Run it. |
 | Always allow `npm test` in this project | Run it, and from now on run any command made of these commands without asking, in this project. Saved in `permissions.json`. See below for when it is offered. |
-| Always allow this exact command in this project | Only in a trusted folder, for a command no first-words rule can safely cover (see below). Run it, and from now on run this same command, word for word, without asking. Saved in `permissions.json`. |
+| Always allow this exact command in this project | Only in a trusted folder, for a command no first-words rule can safely cover (see below). Run it, and from now on run this same command, word for word, without asking, in the same kind of shell (PowerShell, `cmd` or other: the same text can mean something else in another shell). Saved in `permissions.json`. |
 | Deny / Deny and tell it why | As above. |
 
 The *Always allow* rule is the first word of each part of the command, plus the second word when it's a plain word: `npm test -- --watch` offers `npm test`; `Get-ChildItem -Recurse` offers `Get-ChildItem`; `git status; npm test` offers both.
@@ -536,7 +536,7 @@ A folder counts as **trusted** when you answered *Yes* on its trust screen (or t
 
 - **Edits and new files:** *Always allow edits in this project* covers every file inside the project folder. Files outside the folder still ask, every time.
 - **Commands ZeeChat can split safely** (`npm test`, `git status; npm run lint`): the first-words rule, as above.
-- **Every other command** (`python metaedit.py --fix`, `node -e …`, `Get-ChildItem | ForEach-Object { … }`, a `cmd` command): *Always allow this exact command in this project*. Later, only **the very same text** runs without asking. Spaces at the ends are ignored and several spaces in a row count as one; anything else, an argument, a letter's case, a quote, a line break, makes it a different command that asks again. So approving `python metaedit.py --fix` doesn't approve `python metaedit.py --fix --all` or `python -c "…"`.
+- **Every other command** (`python metaedit.py --fix`, `node -e …`, `Get-ChildItem | ForEach-Object { … }`, a `cmd` command): *Always allow this exact command in this project*. Later, only **the very same text** runs without asking. Spaces at the ends are ignored and several spaces in a row count as one; anything else, an argument, a letter's case, a quote, a line break, makes it a different command that asks again. So approving `python metaedit.py --fix` doesn't approve `python metaedit.py --fix --all` or `python -c "…"`. The approval also holds only in the kind of shell it was given in: one given while `shell.program` is `cmd` doesn't apply after you switch to PowerShell. It isn't offered for a command that hides a deny or ask rule's text (see [Shell patterns](#shell-patterns)).
 - **MCP tools:** as before.
 
 In a folder that isn't trusted (or with safe settings) none of these choices appear, and edits or exact commands saved earlier don't apply until it is trusted again.
@@ -1133,7 +1133,7 @@ A project's `deny` and `ask` rules always apply, even when the folder isn't trus
 ### Shell patterns
 
 - `*` matches any characters, including spaces. Nothing else is special. Matching is not case-sensitive, and runs of spaces count as one space.
-- **Deny and ask** rules are checked against the whole command and against each part of it (parts are split at `;`, `&&`, `||`, `|` and new lines). So `"Remove-Item*": "deny"` also catches `cd build; Remove-Item -Recurse x`.
+- **Deny and ask** rules are checked against the whole command and against each part of it (parts are split at `;`, `&&`, `||`, `|` and new lines). So `"Remove-Item*": "deny"` also catches `cd build; Remove-Item -Recurse x`. They match a command's **leading text** only: aliases (`rm`, `ri`) and wrapped forms (`& { Remove-Item x }`) aren't recognised, so add rules for the aliases you care about. A command that contains a deny or ask rule's text in a form ZeeChat can't split, or names the program with a path or `.exe`, asks (Allow once or Deny) instead of running.
 - **Allow** rules must cover **every part** of the command (a part may also be covered by a saved approval). `"npm test*": "allow"` allows `npm test` but not `npm test; Remove-Item x`.
 - For allow rules, a `*` right after a word only adds whole words: `"git status*"` matches `git status` and `git status -s`, but not `git statusfoo`.
 - Allow rules only work for PowerShell commands that ZeeChat can split safely (see the list under [Approvals](#approvals-permission-prompts)). A command with `$`, `( )`, `{ }`, redirection, backticks and so on always asks.
@@ -1227,7 +1227,7 @@ Here `docs.example.com` pages are not allowed straight through: the `"*": "ask"`
 
 - Allow rules from an untrusted project, and refused allow rules, are not listed (they don't apply).
 - Session approvals are not listed.
-- Saved approvals show as tool `shell` (first-words rules), `exact` (whole commands), `edits` (*all edits inside the project folder*), `mcp`, and `auto` (*auto-approve (saved)*).
+- Saved approvals show as tool `shell` (first-words rules), `exact (powershell)`, `exact (cmd)` or `exact (other)` (whole commands, for the shell they were approved in), `edits` (*all edits inside the project folder*), `mcp`, and `auto` (*auto-approve (saved)*).
 - With the selection on a **saved** rule, `d` removes it; on `auto-approve (saved)` it turns auto-approve off. A rule from a settings file can't be removed here; `d` tells you which file to edit.
 - With no rules at all: *No permission rules: every action asks as usual.*
 
@@ -1253,7 +1253,8 @@ While it is on, the header shows `auto` (in the warning colour) before the agent
 
 - anything a settings `deny` rule covers (refused, as always) and anything an `ask` rule covers (asked, as always), from any settings file or the agent's own rules;
 - **paths outside the project folder**: reading, editing or writing them always asks;
-- the **plan** agent stays read-only: it has no edit or write tools, and its shell runs only the read-only commands your allow rules or saved approvals cover, never because of auto-approve.
+- the **plan** agent stays read-only: it has no edit or write tools, and its shell runs only the read-only commands your allow rules or saved first-words *Always allow* rules cover. Exact-command approvals and auto-approve never count there.
+- **commands your shell rules can't check reliably.** Rules match the start of a command (and of each part). A program written another way, such as an alias (`rm`, `ri` for `Remove-Item`) or a wrapped form (`& { git push }`, `(git push)`, `iex 'git push'`), isn't recognised by them. So while you have any shell `deny` or `ask` rule, a command ZeeChat can't split safely (or any command when the shell isn't PowerShell) asks even with auto-approve on, unless you approved that exact text before. A command that contains a rule's text in such a form (`& { git push }` with a `"git push*"` rule), or names the program with its path or `.exe` (`git.exe push`), always asks, with only Allow once or Deny. Aliases are not caught: write rules for them too (`"rm *": "deny"`).
 
 It is only offered in a **trusted folder** (see [Always allow in a trusted folder](#always-allow-in-a-trusted-folder)). Elsewhere `/auto on` says *Auto-approve needs a trusted folder.* If you later choose *Use safe settings only* for the folder (for example after `/config reload`), auto-approve stops applying until the folder is trusted again.
 

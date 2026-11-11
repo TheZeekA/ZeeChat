@@ -7,15 +7,16 @@
 // otherwise round 1's behaviour applies. In a trusted folder every edit and shell prompt also offers
 // "Always allow" (edits inside the folder, or the exact command text when no first-words rule can
 // cover it safely), and auto-approve answers allow for every prompt no deny or ask rule decides,
-// except paths outside the folder. Plan's read-only shell check (`wouldAllowShell`) never counts
+// except paths outside the folder (and, while shell deny or ask rules exist, commands those rules
+// can't be checked against reliably). Exact approvals hold for one shell family. Plan's read-only shell check (`wouldAllowShell`) never counts
 // exact approvals or auto-approve.
 
 import fs from "node:fs";
 import path from "node:path";
 import { isInside } from "../tools/paths";
-import { alwaysRules, exactCommand, isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
-import { evaluate, isRefusedAllow, ruleEntries, type Effect, type RuleHit, type RuleLayer, type RuleTool } from "./rules";
-import type { PermissionStore } from "./store";
+import { alwaysRules, commandName, exactCommand, isAllowed, isBlanketRule, splitCommand, suggestRule, words } from "./match";
+import { evaluate, isRefusedAllow, ruleEntries, type Effect, type RuleEntry, type RuleHit, type RuleLayer, type RuleTool } from "./rules";
+import { EXACT_FAMILIES, type PermissionStore } from "./store";
 import { ruleDeniedText, type Decision, type PermissionGate, type PromptAnswer, type PromptOption, type PromptRequest } from "./types";
 
 const ALLOW: Decision = { kind: "allow" };
@@ -47,6 +48,8 @@ export interface ListedRule {
   source: string;
   /** Saved in permissions.json (removable from `/permissions`). */
   saved: boolean;
+  /** An exact-command approval: the shell family it holds for. */
+  family?: ShellFamily;
 }
 
 export interface GateOptions {
@@ -91,6 +94,8 @@ export class Gate implements PermissionGate {
    */
   private layers: RuleLayer[];
   private readonly powershell: boolean;
+  /** The shell the commands run in: exact approvals hold only for the family they were given in. */
+  private readonly family: ShellFamily;
 
   constructor(
     private readonly folder: string,
@@ -99,7 +104,8 @@ export class Gate implements PermissionGate {
     opts: GateOptions = {},
   ) {
     this.layers = opts.layers ?? [];
-    this.powershell = (opts.shellFamily ?? "powershell") === "powershell";
+    this.family = opts.shellFamily ?? "powershell";
+    this.powershell = this.family === "powershell";
     this.saveFolder = opts.projectFolder ?? folder;
     this.trusted = opts.trusted ?? false;
   }
@@ -139,11 +145,49 @@ export class Gate implements PermissionGate {
     return this.trusted && this.savedFolders.some((f) => this.store.edits(f));
   }
 
-  /** An exact-command approval covers `command` (the folder is trusted). */
+  /** An exact-command approval given in this shell family covers `command` (the folder is trusted). */
   private savedExact(command: string): boolean {
     if (!this.trusted) return false;
     const text = exactCommand(command);
-    return text !== "" && this.savedFolders.some((f) => this.store.exactRules(f).includes(text));
+    return text !== "" && this.savedFolders.some((f) => this.store.exactRules(f, this.family).includes(text));
+  }
+
+  /** The settings' and the agent's shell deny and ask rules. */
+  private shellLimits(): RuleEntry[] {
+    return this.allLayers.flatMap((l) => ruleEntries(l).filter((e) => e.tool === "shell" && e.effect !== "allow"));
+  }
+
+  /**
+   * Deny and ask rules match a command's leading text, so another spelling gets past them: a
+   * wrapped form (`& {git push}`, `(git push)`, `iex 'git push'`) or a program named with its path
+   * or `.exe` (`C:\git\bin\git.exe push`). True when the command looks like one: a part, with its
+   * program's path and extension removed, matches a deny or ask rule; or the command doesn't split
+   * cleanly (or the shell isn't PowerShell) and contains a deny or ask rule's literal text before
+   * its first `*`. Such a command is treated as an ask rule would be: it prompts, Allow once or Deny.
+   */
+  private masksRule(command: string, parts: string[] | null): boolean {
+    if (parts && this.powershell) {
+      return parts.some((p) => {
+        const w = words(p);
+        const e = this.check("shell", [commandName(w[0] ?? ""), ...w.slice(1)].join(" ")).effect;
+        return e === "deny" || e === "ask";
+      });
+    }
+    const text = command.replace(/\s+/g, " ").toLowerCase();
+    return this.shellLimits().some((e) => {
+      const lead = (e.bare ? "" : e.pattern.split("*")[0]).replace(/\s+/g, " ").trim().toLowerCase();
+      return lead !== "" && text.includes(lead);
+    });
+  }
+
+  /**
+   * Whether auto-approve may allow a command (its deny and ask rules already checked). Not when it
+   * doesn't split cleanly or the shell isn't PowerShell while any shell deny or ask rule exists, in
+   * the settings or the agent's: the rules can't be checked reliably there, so it asks as before.
+   */
+  private autoAllowsShell(parts: string[] | null): boolean {
+    if (!this.autoApprove) return false;
+    return (parts !== null && this.powershell) || this.shellLimits().length === 0;
   }
 
   private readonly saveFolder: string;
@@ -194,6 +238,7 @@ export class Gate implements PermissionGate {
     if (hit.effect === "deny" || hit.effect === "ask") return false;
     const parts = splitCommand(command);
     if (!parts || parts.length === 0) return false;
+    if (this.masksRule(command, parts)) return false;
     if (hit.effect === "allow") return true;
     const saved = this.savedShell();
     return parts.every((p) => isAllowed(p, saved) || this.check("shell", p).effect === "allow");
@@ -209,10 +254,14 @@ export class Gate implements PermissionGate {
       }
     }
     // Listed even while the folder isn't trusted (they apply again once it is), so they can be removed.
-    const saved = (tool: string, pattern: string) => out.push({ tool, pattern, effect: "allow", source: SAVED_SOURCE, saved: true });
+    const saved = (tool: string, pattern: string, family?: ShellFamily) =>
+      out.push({ tool, pattern, effect: "allow", source: SAVED_SOURCE, saved: true, ...(family ? { family } : {}) });
     if (this.savedFolders.some((f) => this.store.auto(f))) saved("auto", AUTO_PATTERN);
     if (this.savedFolders.some((f) => this.store.edits(f))) saved("edits", EDITS_PATTERN);
-    for (const r of new Set(this.savedFolders.flatMap((f) => this.store.exactRules(f)))) saved("exact", r);
+    // Every family's, named: an approval given in cmd shows as `exact (cmd)`.
+    for (const fam of EXACT_FAMILIES) {
+      for (const r of new Set(this.savedFolders.flatMap((f) => this.store.exactRules(f, fam)))) saved(`exact (${fam})`, r, fam);
+    }
     for (const r of this.savedShell()) saved("shell", r);
     for (const r of this.savedMcp()) saved("mcp", r);
     return out;
@@ -224,7 +273,8 @@ export class Gate implements PermissionGate {
     for (const f of this.savedFolders) {
       if (rule.tool === "auto") await this.store.setAuto(f, false);
       else if (rule.tool === "edits") await this.store.setEdits(f, false);
-      else await this.store.removeRule(f, rule.tool === "mcp" ? "mcp" : rule.tool === "exact" ? "exact" : "shell", rule.pattern);
+      else if (rule.family) await this.store.removeExact(f, rule.family, rule.pattern);
+      else await this.store.removeRule(f, rule.tool === "mcp" ? "mcp" : "shell", rule.pattern);
     }
   }
 
@@ -278,8 +328,9 @@ export class Gate implements PermissionGate {
     return this.serial(async () => {
       const hit = this.check("shell", command);
       if (hit.effect === "deny") return ruleDeny(hit);
-      const forced = hit.effect === "ask";
       const parts = splitCommand(command);
+      // An ask rule, or a command that looks like a rule's command spelled another way: once or deny.
+      const forced = hit.effect === "ask" || this.masksRule(command, parts);
       // Only PowerShell commands are auto-allowed: the splitter understands PowerShell alone. Each
       // part may be covered by a settings rule or a saved one.
       if (!forced && this.powershell) {
@@ -287,9 +338,9 @@ export class Gate implements PermissionGate {
         const saved = this.savedShell();
         if (parts && parts.length > 0 && parts.every((p) => isAllowed(p, saved) || this.check("shell", p).effect === "allow")) return ALLOW;
       }
-      // In a trusted folder: an exact-command approval (the text the shell runs, in any shell), then
+      // In a trusted folder: an exact-command approval (given in this shell family), then
       // auto-approve. Never past an ask rule.
-      if (!forced && (this.savedExact(command) || this.autoApprove)) return ALLOW;
+      if (!forced && (this.savedExact(command) || this.autoAllowsShell(parts))) return ALLOW;
       const rules = parts ? [...new Set(parts.map(suggestRule).filter(Boolean))] : [];
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
       // First-words rules: PowerShell only, and none that would allow a whole runtime (`node`,
@@ -308,7 +359,7 @@ export class Gate implements PermissionGate {
       if (a.option === "always") {
         try {
           if (offered) await this.store.addRules(this.saveFolder, offered);
-          else await this.store.addExact(this.saveFolder, exactCommand(command));
+          else await this.store.addExact(this.saveFolder, this.family, exactCommand(command));
         } catch {
           // The rule stays in memory for this session; the command itself was approved.
         }
