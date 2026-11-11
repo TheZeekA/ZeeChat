@@ -6,7 +6,8 @@ import { Muted } from "./lines";
 import { useTheme } from "./theme";
 
 /** The keys hint, naming the stop key in use (`keybinds.stop`). */
-export const keysHint = (stop = "Esc") => `/ commands · @ files · ${stop} stop`;
+export const keysHint = (stop = "Esc", agent?: { key: string; next: string }) =>
+  `${agent ? `${agent.key} ${agent.next} · ` : ""}/ commands · @ files · ${stop} stop`;
 export const KEYS_HINT = keysHint();
 
 /** `<p>% · <n.n>k tokens` when the window is known, else `<n.n>k tokens`; empty before the first reply. */
@@ -17,7 +18,24 @@ export function contextText(used: number | undefined, limit: number | undefined)
   return tokens;
 }
 
-export function Footer({ width, used, limit, hint, stopKey }: { width: number; used?: number; limit?: number; hint?: string; stopKey?: string }) {
+export function Footer({
+  width,
+  used,
+  limit,
+  hint,
+  stopKey,
+  nextAgent,
+  cycleKey = "Shift+Tab",
+}: {
+  width: number;
+  used?: number;
+  limit?: number;
+  hint?: string;
+  stopKey?: string;
+  /** The agent the cycle key switches to next (omitted: no hint for it). */
+  nextAgent?: string;
+  cycleKey?: string;
+}) {
   const right = contextText(used, limit);
   const theme = useTheme();
   return (
@@ -27,7 +45,7 @@ export function Footer({ width, used, limit, hint, stopKey }: { width: number; u
           {hint}
         </Text>
       ) : (
-        <Muted wrap="truncate">{keysHint(stopKey)}</Muted>
+        <Muted wrap="truncate">{keysHint(stopKey, nextAgent ? { key: cycleKey, next: nextAgent } : undefined)}</Muted>
       )}
       <Muted>{right}</Muted>
     </Box>

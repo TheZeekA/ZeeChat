@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { LiveState } from "../../../src/engine/runner";
 import type { Message, Part } from "../../../src/engine/types";
 import type { SendOptions, SessionUi } from "../agent/session";
+import { builtinAgents, primaryAgents, type AgentDef } from "../agents/registry";
 import { builtinCommands, findCommand, helpText, parseCommandLine, resolveModel, type CommandCtx, type CommandDef } from "../commands/registry";
 import { expandTemplate } from "../commands/template";
 import type { ModelRef } from "../config/state";
@@ -17,7 +18,7 @@ import type { DiffStyle } from "./Diff";
 import { forgetFiles, mentionText } from "./FilePicker";
 import { Footer } from "./Footer";
 import type { GitInfo } from "./gitStatus";
-import { Header } from "./Header";
+import { Header, agentRole } from "./Header";
 import { highlightVersion, onHighlighted } from "./highlight";
 import { Input } from "./Input";
 import type { TrustAnswer, TrustCheck } from "../trust/apply";
@@ -51,6 +52,10 @@ export interface SessionLike {
   runShell?(command: string): Promise<string>;
   stop(): void;
   setModel(m: ModelRef): void;
+  /** The active agent (a session without one is shown as build). */
+  readonly agent?: { name: string };
+  /** Switches the agent from the next message on; the error text for a name it can't use. */
+  setAgent?(name: string): string | undefined;
   dispose(): Promise<void>;
   /** Warnings from loading project instructions (shown when a fresh session starts). */
   readonly instructionWarnings?: string[];
@@ -75,8 +80,10 @@ export interface AppProps {
   folder: string;
   models: ModelChoice[];
   initialModel: ModelRef;
-  /** A new session in the folder (at start and on /new). */
-  createSession(model: ModelRef): SessionLike;
+  /** A new session in the folder (at start and on /new); `agent`: the one in use, kept across /new. */
+  createSession(model: ModelRef, agent?: string): SessionLike;
+  /** Every agent (default: build and plan); Shift+Tab cycles the primary ones. */
+  agents?: AgentDef[];
   prompts: PromptBridge;
   /** The model's context window, when known. */
   contextLimit(model: ModelRef): number | undefined;
@@ -143,6 +150,8 @@ export interface ReloadResult {
   /** One line on what was reloaded and what applies when. */
   summary?: string;
   commands?: CommandDef[];
+  /** The agents for the next session (`/new`), like the model list. */
+  agents?: AgentDef[];
   /** The model list for the next session (`/new`): provider changes apply there. */
   models?: ModelChoice[];
   tui?: { keybinds?: Keybinds; scrollSpeed?: number; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle };
@@ -159,9 +168,6 @@ export interface ConfigControl {
   /** Rereads the settings; `ask` shows the trust screen when the project's risky parts need it. */
   reload(ask: (check: TrustCheck) => Promise<TrustAnswer>): Promise<ReloadResult>;
 }
-
-/** Phase 1 has one agent. */
-const AGENT = "build";
 
 const CTRL_C_MS = 2000;
 /** Header, three rules and the footer, plus one spare row so Ink never treats the frame as overflowing. */
@@ -217,6 +223,11 @@ export function App(props: AppProps) {
   const [model, setModel] = useState(props.initialModel);
   const session = useRef<SessionLike | null>(null);
   if (!session.current) session.current = props.createSession(props.initialModel);
+  const [agents, setAgents] = useState(() => props.agents ?? builtinAgents());
+  /** A reload's agents, taken on at the next `/new` (the session holds the ones it started with). */
+  const nextAgents = useRef<AgentDef[] | undefined>(undefined);
+  /** The agent in use (the session's, which a resumed session restores). */
+  const [agentName, setAgentName] = useState(() => session.current?.agent?.name ?? "build");
   /** Bumped by /new: callbacks from an older session's turn are ignored. */
   const generation = useRef(0);
 
@@ -429,7 +440,13 @@ export function App(props: AppProps) {
         props.onModelChange?.(next);
       }
     }
-    session.current = props.createSession(next);
+    if (nextAgents.current) {
+      setAgents(nextAgents.current);
+      nextAgents.current = undefined;
+    }
+    // The agent in use carries over; a reload that removed it leaves the session on build, with its notice.
+    session.current = props.createSession(next, agentName);
+    setAgentName(session.current.agent?.name ?? agentName);
     // The file picker lists the folder afresh in a new session.
     if (props.files) forgetFiles(props.files.host);
     setEntries([
@@ -466,6 +483,8 @@ export function App(props: AppProps) {
     generation.current++;
     void old?.dispose().catch(() => {});
     session.current = next;
+    // The agent it was left in.
+    setAgentName(next.agent?.name ?? "build");
     // Its model when still set up; otherwise the one in use now, with a notice.
     const theirs = next.currentModel;
     let moved: string | undefined;
@@ -550,7 +569,8 @@ export function App(props: AppProps) {
       endTurn(stopped !== stops.current);
       return;
     }
-    const opts: SendOptions = { ...(model ? { model } : {}), ...(images.length ? { attachments: images } : {}) };
+    // The command's agent runs this turn only; the screen's agent stays as it is.
+    const opts: SendOptions = { ...(model ? { model } : {}), ...(c.agent ? { agent: c.agent } : {}), ...(images.length ? { attachments: images } : {}) };
     turn(text, gen, Object.keys(opts).length ? opts : undefined, stopped);
   };
 
@@ -602,7 +622,24 @@ export function App(props: AppProps) {
     }
   };
 
+  /** Switches the agent: from the next message on (a running reply keeps the one it started with). */
+  const switchAgent = (name: string) => {
+    const s = session.current!;
+    if (!s.setAgent) return addNotice("Agents can't be switched here.", "warn");
+    const err = s.setAgent(name);
+    if (err) return addNotice(err, "warn");
+    const now = s.agent?.name ?? name.trim().toLowerCase();
+    setAgentName(now);
+    if (busy) addNotice(`Switches to ${now} from the next message.`);
+  };
+
+  const primaries = primaryAgents(agents);
+  /** Shift+Tab: the next primary agent, build and plan first, wrapping round. */
+  const nextAgentName = primaries.length ? primaries[(primaries.findIndex((a) => a.name === agentName) + 1) % primaries.length].name : "build";
+
   const commandCtx: CommandCtx = {
+    switchAgent,
+    listAgents: () => addNotice(`Agents: ${primaries.map((a) => a.name).join(", ")}. In use: ${agentName}.`),
     notice: addNotice,
     openModelPicker: () => setPicker(true),
     newSession: () => freshSession(),
@@ -635,6 +672,7 @@ export function App(props: AppProps) {
       details: keyLabel(keybinds.details.spec),
       sessions: keyLabel(keybinds.sessions.spec),
       undo: keyLabel(keybinds.undo.spec),
+      agent_cycle: keyLabel(keybinds.agent_cycle.spec),
     },
   };
 
@@ -656,6 +694,7 @@ export function App(props: AppProps) {
     r.notices.forEach((n) => addNotice(n, "warn"));
     if (r.summary) addNotice(r.summary);
     if (r.commands) setReloadedCommands(r.commands);
+    if (r.agents) nextAgents.current = r.agents;
     if (r.models) nextModels.current = r.models;
     if (r.tui) setTui(r.tui);
     return r;
@@ -807,6 +846,7 @@ export function App(props: AppProps) {
     else if (k.kind === "wheeldown") scroll(wheel);
     else if (keybinds.details.matches(k) && !prompt) blockFocus.toggle();
     else if (keybinds.sessions.matches(k) && !prompt) openSessions();
+    else if (keybinds.agent_cycle.matches(k) && !prompt) switchAgent(nextAgentName);
   });
 
   const used = useMemo(() => {
@@ -818,18 +858,20 @@ export function App(props: AppProps) {
   }, [entries]);
 
   const rule =<Muted role="border">{g.rule.repeat(columns)}</Muted>;
+  // The rules around the message box show the agent in use.
+  const inputRule = <Muted role={agentRole(agentName)}>{g.rule.repeat(columns)}</Muted>;
   const scrolled = top !== null && firstRow(lines.length, viewH, top) < Math.max(0, lines.length - viewH);
 
   return (
     <Box flexDirection="column" width={columns}>
       <Box paddingX={1} width={columns}>
-        <Header width={width} folder={folder} model={modelLabel} agent={AGENT} {...(git ? { git } : {})} />
+        <Header width={width} folder={folder} model={modelLabel} agent={agentName} {...(git ? { git } : {})} />
       </Box>
       {rule}
       <Box paddingX={1}>
         <Transcript lines={lines} height={viewH} top={top} width={width} />
       </Box>
-      {rule}
+      {inputRule}
       <Box paddingX={1} flexDirection="column">
         {prompt && (
           <PermissionPrompt
@@ -950,9 +992,9 @@ export function App(props: AppProps) {
           />
         </Box>
       </Box>
-      {rule}
+      {inputRule}
       <Box paddingX={1}>
-        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
+        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} nextAgent={nextAgentName} cycleKey={keyLabel(keybinds.agent_cycle.spec)}limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
       </Box>
     </Box>
   );
