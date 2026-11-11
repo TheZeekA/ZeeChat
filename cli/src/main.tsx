@@ -529,10 +529,17 @@ async function main(argv: string[]): Promise<number> {
       const r = await resolveSettings(settingsOpts, trustStore, ask);
       if (!r) return { notices: ["Reload stopped; the settings are unchanged."] };
       const before = settings;
+      const wasTrusted = resolvedNow.outcome === "trusted";
       resolvedNow = r;
       loadedSettings = r.loaded;
       settings = effectiveSettings(loadedSettings);
       const out: string[] = [...r.notices, ...(r.outcome === "safe" ? [safeNotice(r.check.file)] : []), ...loadedSettings.warnings, ...untrustedNotices(loadedSettings)];
+      // Safe settings now, trusted before: what the trusted file started can't be taken back here.
+      if (wasTrusted && r.outcome === "safe") {
+        out.push(
+          `Careful: MCP servers and the shell program started from ${r.check.file} while it was trusted keep running until you restart ZeeChat. Restart to use the safe settings only.`,
+        );
+      }
       // Permission rules: now.
       const layers = ruleLayersOf(loadedSettings);
       gate.setLayers(layers);

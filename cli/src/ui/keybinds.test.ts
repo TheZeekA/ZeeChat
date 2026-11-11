@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createKeyDecoder, type Key } from "./keys";
-import { ACTIONS, DEFAULT_KEYBINDS, mouseEnabled, parseKey, resolveKeybinds, wheelLines } from "./keybinds";
+import { ACTIONS, DEFAULT_KEYBINDS, keyLabel, mouseEnabled, parseKey, resolveKeybinds, wheelLines } from "./keybinds";
 
 const key = (raw: string): Key => {
   const ks = createKeyDecoder().decode(raw);
@@ -78,6 +78,45 @@ describe("keybinds", () => {
     const swapped = resolveKeybinds({ submit: "ctrl+j", newline: "enter" }, (w) => warnings.push(w));
     expect([swapped.submit.spec, swapped.newline.spec]).toEqual(["ctrl+j", "enter"]);
     expect(warnings).toHaveLength(2);
+  });
+
+  it("a restored default never ends up sharing a key", () => {
+    const distinct = (kb: ReturnType<typeof resolveKeybinds>) => new Set(ACTIONS.map((a) => kb[a].spec)).size === ACTIONS.length;
+    const warnings: string[] = [];
+    // details takes newline's key, so details goes back to tab, which submit had taken.
+    const kb = resolveKeybinds({ submit: "tab", details: "ctrl+j" }, (w) => warnings.push(w));
+    expect(distinct(kb)).toBe(true);
+    expect([kb.submit.spec, kb.newline.spec, kb.details.spec]).toEqual(["enter", "ctrl+j", "tab"]);
+    expect(warnings).toEqual([
+      'keybinds.submit: "tab" is already used by details; keeping "enter".',
+      'keybinds.details: "ctrl+j" is already used by newline; keeping "tab".',
+    ]);
+    // A cycle of moves is fine as a whole...
+    const rot = resolveKeybinds({ submit: "tab", details: "escape", stop: "enter" }, (w) => warnings.push(w));
+    expect([rot.submit.spec, rot.details.spec, rot.stop.spec]).toEqual(["tab", "escape", "enter"]);
+    expect(warnings).toHaveLength(2);
+    // ...and a broken cycle unwinds without leaving two actions on one key.
+    const chain: string[] = [];
+    const broken = resolveKeybinds({ submit: "tab", details: "escape", stop: "ctrl+j" }, (w) => chain.push(w));
+    expect(distinct(broken)).toBe(true);
+    expect(chain).toHaveLength(3);
+    // Two user keys on one key: the earlier action keeps it.
+    const two = resolveKeybinds({ submit: "ctrl+s", newline: "ctrl+s" }, () => {});
+    expect([two.submit.spec, two.newline.spec]).toEqual(["ctrl+s", "ctrl+j"]);
+  });
+
+  it("cursor and scroll keys can't submit, add a line or show details", () => {
+    const warnings: string[] = [];
+    const kb = resolveKeybinds({ submit: "up", newline: "PageDown", details: "down", stop: "pageup" }, (w) => warnings.push(w));
+    expect([kb.submit.spec, kb.newline.spec, kb.details.spec, kb.stop.spec]).toEqual(["enter", "ctrl+j", "tab", "pageup"]);
+    expect(warnings).toEqual([
+      'keybinds.submit: "up" moves the cursor or scrolls; keeping "enter".',
+      'keybinds.newline: "pagedown" moves the cursor or scrolls; keeping "ctrl+j".',
+      'keybinds.details: "down" moves the cursor or scrolls; keeping "tab".',
+    ]);
+    expect(keyLabel("ctrl+j")).toBe("Ctrl+J");
+    expect(keyLabel("escape")).toBe("Esc");
+    expect(keyLabel("shift+tab")).toBe("Shift+Tab");
   });
 
   it("scroll_speed applied, clamped to 1-20", () => {

@@ -24,7 +24,8 @@ const SECRET_MAPS = new Set(["headers", "env"]);
 /** A copy with secret fields as `••••` and known secret values masked in every string and key. */
 function masked(v: unknown, secrets: Set<string>, key?: string, inSecretMap = false): unknown {
   if (typeof v === "string") return key === SECRET_KEY || inSecretMap ? MASK : maskSecrets(v, secrets);
-  if (Array.isArray(v)) return v.map((x) => masked(x, secrets));
+  // An array keeps where it is: inside `env`/`headers` (or as an `api_key`), every item is a secret.
+  if (Array.isArray(v)) return v.map((x) => masked(x, secrets, key, inSecretMap || key === SECRET_KEY));
   if (isPlainObject(v)) {
     const secretMap = key !== undefined && SECRET_MAPS.has(key);
     return Object.fromEntries(Object.entries(v).map(([k, x]) => [maskSecrets(k, secrets), secretMap ? (isPlainObject(x) || Array.isArray(x) ? masked(x, secrets, k, true) : MASK) : masked(x, secrets, k, inSecretMap)]));
