@@ -353,7 +353,7 @@ zeechat                           # the settings file's model, else the one you 
 zeechat --model "My Ollama/qwen3:8b"   # or pick one: <provider>/<model>
 ```
 
-**Full guide:** [docs/zeechat-terminal-guide.md](docs/zeechat-terminal-guide.md) covers every command, key and settings option.
+**Full guide:** [docs/zeechat-terminal-guide.md](docs/zeechat-terminal-guide.md) covers every command, key and settings option. The installers also put it on your computer as a web page you can read offline (searchable, with a contents sidebar, light and dark): type `/guide` inside `zeechat`, run `zeechat --guide`, or open **ZeeChat Terminal Guide** from the Start menu. The installer's last page has a box to open it straight away.
 
 The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window after installing so it picks that up. The terminal uses the providers, keys and models you set up in the desktop app, so add a provider there first. It works in that folder: it can read and search files, edit them and run PowerShell commands, and shows each step as it goes.
 

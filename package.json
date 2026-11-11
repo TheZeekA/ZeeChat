@@ -16,7 +16,8 @@
     "cli": "node cli/scripts/dev.mjs",
     "build:cli": "node cli/scripts/build.mjs",
     "test:cli": "vitest run --config cli/vitest.config.ts",
-    "build:schema": "node cli/scripts/schema.mjs"
+    "build:schema": "node cli/scripts/schema.mjs",
+    "build:guide": "node cli/scripts/guide.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

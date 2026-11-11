@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ZSettings } from "../settings/schema";
-import { BUILTIN_NAMES, builtinCommands, findCommand, loadCommands, parseCommandLine, resolveModel } from "./registry";
+import { BUILTIN_NAMES, builtinCommands, findCommand, helpText, loadCommands, parseCommandLine, resolveModel, type CommandCtx } from "./registry";
 
 let tmp: string;
 let folder: string;
@@ -197,5 +197,22 @@ describe("agent commands", () => {
     expect(calls).toEqual(["switch:plan", "switch:build", "list", "switch:reviewer"]);
     expect(findCommand(cmds, "plan")!.description).toBe("switch to the plan agent (read-only)");
     expect(findCommand(cmds, "plan")!.idle).toBeUndefined();
+  });
+});
+
+describe("/guide", () => {
+  it("is a built-in that opens the guide and shows where it is", async () => {
+    expect(BUILTIN_NAMES.has("guide")).toBe(true);
+    const guide = findCommand(builtinCommands(), "guide")!;
+    expect(guide.description).toBe("open the user guide in your browser");
+    const notices: string[] = [];
+    const ctx = { notice: (t: string) => notices.push(t), openGuide: async () => "Opened the user guide: C:\g.html" } as unknown as CommandCtx;
+    await guide.run!("", ctx);
+    expect(notices).toEqual(["Opened the user guide: C:\g.html"]);
+  });
+
+  it("/help ends with a pointer to the full guide", () => {
+    const lines = helpText(builtinCommands()).split("\n");
+    expect(lines[lines.length - 1]).toBe("Full guide: /guide (opens in your browser)");
   });
 });

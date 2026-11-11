@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { bundle, cliDir, repoDir } from "./bundle.mjs";
+import { buildGuide } from "./guide.mjs";
 
 const dist = path.join(cliDir, "dist");
 const bundleFile = path.join(dist, "zeechat.cjs");
@@ -62,5 +63,8 @@ execFileSync(
 const schemaName = "zeechat-terminal-settings.schema.json";
 fs.copyFileSync(path.join(cliDir, "schema", schemaName), path.join(dist, schemaName));
 
+// The user guide as one HTML page (`/guide`, `zeechat --guide`, the installers' shortcut).
+const guide = buildGuide();
+
 const mb = (fs.statSync(exe).size / 1024 / 1024).toFixed(1);
-console.log(`built ${path.relative(repoDir, exe)} (${mb} MB, unsigned) and ${schemaName}`);
+console.log(`built ${path.relative(repoDir, exe)} (${mb} MB, unsigned), ${schemaName} and ${path.basename(guide)}`);

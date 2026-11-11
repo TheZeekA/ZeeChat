@@ -184,6 +184,77 @@ Function ZeeWelcomeShow
   Pop $0
 FunctionEnd
 
+; The terminal User Guide
+; ----------------------
+; <install dir>\cli\zeechat-guide.html (bundle resource, built by cli/scripts/guide.mjs) gets a
+; Start-menu shortcut "ZeeChat Terminal Guide" next to the app's (POSTINSTALL / PREUNINSTALL below)
+; and a finish-page checkbox "Open the ZeeChat terminal User Guide", ticked by default.
+;
+; MUI2's finish page has two checkboxes and Tauri's template uses both (MUI_FINISHPAGE_RUN for
+; "Run ZeeChat", MUI_FINISHPAGE_SHOWREADME for the desktop shortcut), and a MUI_PAGE_CUSTOMFUNCTION_*
+; defined here is taken by the welcome page, not the finish page. So MUI2's MUI_PAGE_FUNCTION_CUSTOM
+; (Contrib\Modern UI 2\Pages.nsh: call and undefine MUI_PAGE_CUSTOMFUNCTION_<TYPE>) is replaced by a
+; copy that does the same and, only while MUI2 expands the installer's finish page (the only time
+; MUI_FINISHPAGE_TITLE is defined), adds the third checkbox in SHOW (below the other two) and acts
+; on it in LEAVE. If a later MUI2 renames that define, the checkbox just isn't there; the shortcut
+; still is. The finish page never shows in silent (/S) or passive (/P, updates) installs, and the
+; checkbox is left out for /UPDATE, so those never open anything. The guide opens through
+; explorer.exe as the signed-in user (Tauri's RunAsUser, as for "Run ZeeChat"), not elevated.
+!define ZEE_GUIDE_FILE "cli\zeechat-guide.html"
+!define ZEE_GUIDE_LINK "ZeeChat Terminal Guide.lnk"
+Var ZeeGuideCheckbox
+
+!macro ZEE_FINISHPAGE_GUIDE_SHOW
+  !ifdef MUI_FINISHPAGE_SHOWREADME_TOP
+    !define /math ZEE_GUIDE_TOP ${MUI_FINISHPAGE_SHOWREADME_TOP} + 20
+  !else ifdef MUI_FINISHPAGE_RUN_TOP
+    !define /math ZEE_GUIDE_TOP ${MUI_FINISHPAGE_RUN_TOP} + 20
+  !else
+    !define /math ZEE_GUIDE_TOP ${MUI_FINISHPAGE_TEXT_BOTTOM_BUTTONS} + 5
+  !endif
+  StrCpy $ZeeGuideCheckbox ""
+  ${If} $UpdateMode <> 1
+  ${AndIf} ${FileExists} "$INSTDIR\${ZEE_GUIDE_FILE}"
+    ${NSD_CreateCheckbox} 120u ${ZEE_GUIDE_TOP}u 195u 10u "Open the ZeeChat terminal User Guide"
+    Pop $ZeeGuideCheckbox
+    SetCtlColors $ZeeGuideCheckbox "${MUI_TEXTCOLOR}" "${MUI_BGCOLOR}"
+    ${NSD_Check} $ZeeGuideCheckbox
+    ${If} ${IsHighContrastModeActive}
+      System::Call 'UXTHEME::SetWindowTheme(p$ZeeGuideCheckbox,w" ",w" ")'
+    ${EndIf}
+  ${EndIf}
+  !undef ZEE_GUIDE_TOP
+!macroend
+
+!macro ZEE_FINISHPAGE_GUIDE_LEAVE
+  ${If} $ZeeGuideCheckbox != ""
+    Push $0
+    ${NSD_GetState} $ZeeGuideCheckbox $0
+    ${If} $0 = ${BST_CHECKED}
+      ; Expanded inside the finish page, after Tauri's !addplugindir for nsis_tauri_utils.
+      nsis_tauri_utils::RunAsUser "$WINDIR\explorer.exe" '"$INSTDIR\${ZEE_GUIDE_FILE}"'
+    ${EndIf}
+    Pop $0
+  ${EndIf}
+!macroend
+
+!macroundef MUI_PAGE_FUNCTION_CUSTOM
+!macro MUI_PAGE_FUNCTION_CUSTOM TYPE
+  !ifdef MUI_PAGE_CUSTOMFUNCTION_${TYPE}
+    Call "${MUI_PAGE_CUSTOMFUNCTION_${TYPE}}"
+    !undef MUI_PAGE_CUSTOMFUNCTION_${TYPE}
+  !endif
+  !ifdef MUI_FINISHPAGE_TITLE
+    !if "${MUI_PAGE_UNINSTALLER_FUNCPREFIX}" == ""
+      !if "${TYPE}" == "SHOW"
+        !insertmacro ZEE_FINISHPAGE_GUIDE_SHOW
+      !else if "${TYPE}" == "LEAVE"
+        !insertmacro ZEE_FINISHPAGE_GUIDE_LEAVE
+      !endif
+    !endif
+  !endif
+!macroend
+
 !define MUI_CUSTOMFUNCTION_GUIINIT ZeeGuiInit
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.ZeeGuiInit
 ; Picked up by the next MUI_PAGE_* Tauri declares, which is MUI_PAGE_WELCOME.
@@ -268,6 +339,35 @@ FunctionEnd
     DetailPrint "Could not add $INSTDIR\cli to the PATH (zeechat-host: $0)."
   ${EndIf}
   Pop $0
+  !insertmacro ZEE_GUIDE_SHORTCUT_CREATE
+!macroend
+
+; The guide's Start-menu shortcut, in the folder Tauri puts the app's shortcut in (the user's choice
+; on the Start-menu page; MUI_STARTMENU_WRITE_BEGIN skips it all for "Do not create shortcuts").
+; Like Tauri's: not with /NS; on an update only when the app's own shortcut is there (an update
+; brings it to an install that predates the guide, without undoing "Do not create shortcuts").
+!macro ZEE_GUIDE_SHORTCUT_CREATE
+  !if "${STARTMENUFOLDER}" != ""
+    !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
+      !define ZEE_GUIDE_DIR "$SMPROGRAMS\$AppStartMenuFolder"
+  !else
+      !define ZEE_GUIDE_DIR "$SMPROGRAMS"
+  !endif
+      ${If} $NoShortcutMode <> 1
+      ${AndIf} ${FileExists} "$INSTDIR\${ZEE_GUIDE_FILE}"
+        ${If} $UpdateMode = 1
+          ${If} ${FileExists} "${ZEE_GUIDE_DIR}\${PRODUCTNAME}.lnk"
+            CreateShortcut "${ZEE_GUIDE_DIR}\${ZEE_GUIDE_LINK}" "$INSTDIR\${ZEE_GUIDE_FILE}"
+          ${EndIf}
+        ${Else}
+          CreateDirectory "${ZEE_GUIDE_DIR}"
+          CreateShortcut "${ZEE_GUIDE_DIR}\${ZEE_GUIDE_LINK}" "$INSTDIR\${ZEE_GUIDE_FILE}"
+        ${EndIf}
+      ${EndIf}
+      !undef ZEE_GUIDE_DIR
+  !if "${STARTMENUFOLDER}" != ""
+    !insertmacro MUI_STARTMENU_WRITE_END
+  !endif
 !macroend
 
 ; Runs before the files are deleted (the exe must still exist). An update
@@ -288,6 +388,12 @@ FunctionEnd
       DetailPrint "Could not remove $INSTDIR\cli from the PATH (zeechat-host: $0)."
     ${EndIf}
     Pop $0
+    ; The guide's shortcut goes before Tauri removes the app's and then the (empty) folder.
+    !if "${STARTMENUFOLDER}" != ""
+      !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
+      Delete "$SMPROGRAMS\$AppStartMenuFolder\${ZEE_GUIDE_LINK}"
+    !endif
+    Delete "$SMPROGRAMS\${ZEE_GUIDE_LINK}"
   ${EndIf}
 !macroend
 
