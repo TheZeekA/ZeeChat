@@ -74,7 +74,7 @@ describe("TrustScreen", () => {
     stdin.write("\r");
     await tick();
     expect(onChoice).not.toHaveBeenCalled();
-    expect(lastFrame()).toContain("Your typing went to this prompt. Choose with ↑/↓ (or a number), then Enter.");
+    expect(lastFrame()).toContain("Your typing went to this prompt. Choose with ↑/↓, then Enter.");
     // Moving the selection ends the typed state; then Enter answers with what is highlighted.
     stdin.write("\x1b[B");
     await tick();
@@ -95,10 +95,10 @@ describe("TrustScreen", () => {
     await tick(150);
     stdin.write("x");
     await tick();
-    expect(lastFrame()).toContain("Choose with ^/v (or a number), then Enter.");
+    expect(lastFrame()).toContain("Choose with ^/v, then Enter.");
   });
 
-  it("pasted or chunked text also goes back to safe; a digit then Enter still works", async () => {
+  it("pasted or chunked text also goes back to safe; only an arrow then makes Enter answer", async () => {
     const onChoice = vi.fn();
     const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
     await tick(150);
@@ -113,11 +113,58 @@ describe("TrustScreen", () => {
     await tick();
     expect(lastFrame()).toContain("> 2. Use safe settings only");
     expect(onChoice).not.toHaveBeenCalled();
+    // A digit while typed is more typing (ruling R18): it does not pick "1. Trust".
+    stdin.write("1");
+    await tick(150);
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("> 2. Use safe settings only");
+    stdin.write("\x1b[A");
+    await tick(150);
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).toHaveBeenCalledWith("trust");
+  });
+
+  it('slow type-ahead ending in a digit ("step 1") then Enter answers nothing; an arrow then Enter answers', async () => {
+    const onChoice = vi.fn();
+    const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(150);
+    for (const ch of "step 1") {
+      stdin.write(ch);
+      await tick(150);
+    }
+    expect(lastFrame()).toContain("> 2. Use safe settings only");
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("Your typing went to this prompt.");
+    stdin.write("\x1b[B");
+    await tick(150);
+    expect(lastFrame()).not.toContain("Your typing went to this prompt.");
+    expect(lastFrame()).toContain("> 3. Show the file");
+    // Once an arrow has ended the typed state, digits move again and a lone Enter answers.
     stdin.write("1");
     await tick(150);
     stdin.write("\r");
     await tick();
     expect(onChoice).toHaveBeenCalledWith("trust");
+  });
+
+  it("Tab after typing is more typing: Enter still answers nothing", async () => {
+    const onChoice = vi.fn();
+    const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(150);
+    stdin.write("x");
+    await tick(150);
+    stdin.write("\t");
+    await tick(150);
+    expect(lastFrame()).toContain("> 2. Use safe settings only");
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("Your typing went to this prompt.");
   });
 
   it("Enter within 400 ms ignored", async () => {

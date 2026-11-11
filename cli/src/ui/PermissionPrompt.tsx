@@ -2,8 +2,8 @@
 // diff / command / path / arguments, and the options the Gate offers (plus "Deny and tell it why"
 // when denying is offered). Up/Down or the option's number move the selection; a lone Enter
 // answers. Typing anything else puts the selection back on the default and makes Enter answer
-// nothing (with a hint) until the selection is moved on purpose (ruling R17; see PROMPT_GUARD_MS
-// for which keys count).
+// nothing (with a hint) until Up/Down moves the selection; meanwhile digits and Tab count as
+// typing (rulings R17, R18; see PROMPT_GUARD_MS for which keys count).
 //
 // The detail is wrapped first and then fitted to the rows the prompt has (`maxRows`). When it does
 // not fit, PgUp/PgDn scroll it, and until its last line has been on screen only the deny options
@@ -66,9 +66,10 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
 
   // Rows for the detail: what is left once the title and every option have theirs. When it is cut,
   // one of them shows where the view is.
-  // Typed at (R17): Enter does nothing until the selection is moved; the hint takes its rows.
+  // Typed at (R17, R18): Enter does nothing until Up/Down moves the selection. The hint's rows are
+  // kept back whether it shows or not, so typing never changes whether the detail is cut.
   const [typed, setTyped] = useState(false);
-  const hint = typed ? wrapLines([[seg(typedHint(g), { role: "warning" })]], inner) : [];
+  const hint = wrapLines([[seg(typedHint(g), { role: "warning" })]], inner);
   const budget = Math.max(2, maxRows - FIXED_ROWS - all.length - hint.length);
   const cut = detail.length > budget;
   const view = cut ? budget - 1 : detail.length;
@@ -145,7 +146,9 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
       }
       return;
     }
-    if (isTyping(k, alone)) {
+    // Once typed, a digit or Tab is more typing ("step 2" must not pick an option); only Up/Down
+    // end it (ruling R18).
+    if (isTyping(k, alone, typed)) {
       setSel(fallback);
       setTyped(true);
       return;
@@ -178,7 +181,7 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
       lines.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${clean(c.label)}`, on ? { bold: true } : {})]);
     });
     if (!unlocked) lines.push([seg("Allowing is offered once you have read to the end.", { dim: true })]);
-    lines.push(...hint);
+    if (typed) lines.push(...hint);
   } else {
     lines.push([seg("Tell it why (Enter to deny):", { bold: true })]);
     lines.push(...wrapLines([[seg(reason), seg(" ", { inverse: true })]], inner));
