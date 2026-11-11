@@ -43,14 +43,22 @@ describe("keybinds", () => {
 
   it("the default keys of actions not built yet are free (stop on Ctrl+Z, details on Shift+Tab)", () => {
     const warnings: string[] = [];
-    const kb = resolveKeybinds({ stop: "ctrl+z", details: "shift+tab", newline: "ctrl+r" }, (w) => warnings.push(w));
-    expect([kb.stop.spec, kb.details.spec, kb.newline.spec]).toEqual(["ctrl+z", "shift+tab", "ctrl+r"]);
+    const kb = resolveKeybinds({ stop: "ctrl+z", details: "shift+tab", newline: "ctrl+y" }, (w) => warnings.push(w));
+    expect([kb.stop.spec, kb.details.spec, kb.newline.spec]).toEqual(["ctrl+z", "shift+tab", "ctrl+y"]);
     expect(warnings).toEqual([]);
     // A key the user gave such an action is still taken.
     const w2: string[] = [];
     const kb2 = resolveKeybinds({ stop: "ctrl+y", undo: "ctrl+y" }, (w) => w2.push(w));
     expect([kb2.stop.spec, kb2.undo.spec]).toEqual(["ctrl+y", "ctrl+z"]);
     expect(w2).toEqual(['keybinds.undo: "ctrl+y" is already used by stop; keeping "ctrl+z".']);
+  });
+
+  it("Ctrl+R belongs to sessions now: another action can't take it by default", () => {
+    const warnings: string[] = [];
+    const kb = resolveKeybinds({ newline: "ctrl+r" }, (w) => warnings.push(w));
+    expect(kb.newline.spec).toBe("ctrl+j");
+    expect(kb.sessions.spec).toBe("ctrl+r");
+    expect(warnings).toEqual(['keybinds.newline: "ctrl+r" is already used by sessions; keeping "ctrl+j".']);
   });
 
   it("defaults with no settings", () => {

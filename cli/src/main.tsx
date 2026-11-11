@@ -16,13 +16,14 @@ import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE, type Args } from "./args";
 import { loadCommands } from "./commands/registry";
 import { loadConfig, type LoadedConfig } from "./config/load";
-import { agentConvParams, pickModel } from "./config/model";
+import { agentConvParams, modelName, pickModel, smallModelOf } from "./config/model";
 import { settingsOrigins } from "./config/settingsProviders";
 import { CliState, type ModelRef } from "./config/state";
 import { HostClient, hostExePath, type HostError } from "./host/client";
 import { loadInstructionsSync } from "./instructions/load";
 import { Gate } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
+import { deleteSession, findSession, listSessions, loadSession, pruneSessions, type StoredSession } from "./sessions/store";
 import { PermissionStore } from "./permissions/store";
 import { globalSettingsPath, projectRoot } from "./settings/discover";
 import { configInit, configPathLines, writeStarter } from "./settings/init";
@@ -38,6 +39,7 @@ import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
 import { App, type ConfigControl, type ModelChoice, type ThemeControl } from "./ui/App";
 import { renderConfig } from "./ui/ConfigView";
+import { entriesFromMessages } from "./ui/history";
 import { mouseEnabled, resolveKeybinds } from "./ui/keybinds";
 import { gitStatus } from "./ui/gitStatus";
 import { PromptBridge } from "./ui/promptBridge";
@@ -400,9 +402,53 @@ async function main(argv: string[]): Promise<number> {
     const some = models.slice(0, 5).map((m) => `  ${m.provider}/${m.ref.modelId}`);
     return quit(2, masked(`zeechat: no model "${args.model}". Use --model <provider>/<model>, for example:\n${some.join("\n")}`));
   }
-  void state.setLastModel(initial).catch(() => {});
 
-  const notices = [...loadedSettings.warnings, ...trustNotices, ...untrustedNotices(loadedSettings), ...config.warnings, ...modelNotices].map(masked);
+  // ---- -c / --session: the session to carry on, and the old sessions to clear out ----
+  let resume: StoredSession | undefined;
+  let resumedTitle = "";
+  let initialModel = initial;
+  const sessionNotices: string[] = [];
+  if (args.continue || args.session !== undefined) {
+    let listed: Awaited<ReturnType<typeof listSessions>>;
+    try {
+      listed = await listSessions(dataDir, folder);
+    } catch (e) {
+      return quit(1, masked(`zeechat: couldn't read the saved sessions: ${errText(e)}`));
+    }
+    sessionNotices.push(...listed.warnings);
+    const found = args.session !== undefined ? findSession(listed.sessions, args.session) : listed.sessions[0];
+    if (found === "ambiguous") return quit(1, masked(`zeechat: "${args.session}" matches more than one session in this folder; give more of the id.`));
+    if (!found) {
+      if (args.session !== undefined) return quit(1, masked(`zeechat: no session "${args.session}" in this folder`));
+      sessionNotices.push("No earlier session in this folder to continue; starting a new one.");
+    } else {
+      resumedTitle = found.title;
+      try {
+        // The file name is the id (a copied file may say another inside).
+        resume = { ...(await loadSession(found.file)), id: found.id };
+      } catch (e) {
+        return quit(1, masked(`zeechat: couldn't read that session: ${errText(e)}`));
+      }
+      // --model wins; otherwise the session's own model, or the usual pick when it's gone.
+      if (args.model === undefined) {
+        const own = models.find((m) => m.ref.providerId === resume!.providerId && m.ref.modelId === resume!.modelId);
+        if (own) initialModel = own.ref;
+        else sessionNotices.push(`The model ${resume.modelId} from that session isn't available; using ${modelName(config, initial)}.`);
+      }
+    }
+  }
+  void state.setLastModel(initialModel).catch(() => {});
+  try {
+    const keepDays = settings.sessions?.keep_days ?? 90;
+    const removed = await pruneSessions(dataDir, folder, keepDays, new Set(resume ? [resume.id] : []));
+    if (removed > 0) sessionNotices.push(`Removed ${removed} sessions older than ${keepDays} days.`);
+  } catch {
+    // A folder that can't be cleaned this time is cleaned at the next start.
+  }
+  const initialEntries = resume ? entriesFromMessages(resume.messages) : undefined;
+  if (resume) sessionNotices.push(`Resumed "${resumedTitle}" (${resume.messages.length} messages).`);
+
+  const notices = [...loadedSettings.warnings, ...trustNotices, ...untrustedNotices(loadedSettings), ...config.warnings, ...modelNotices, ...sessionNotices].map(masked);
   const store = new PermissionStore(path.join(dataDir, "cli", "permissions.json"));
   try {
     await store.load();
@@ -475,13 +521,35 @@ async function main(argv: string[]): Promise<number> {
   const keyWarnings: string[] = [];
   const keybinds = resolveKeybinds(settings.keybinds, (w) => keyWarnings.push(w));
   notices.push(...keyWarnings.map(masked));
-  const createSession = (model: ModelRef) => {
+  /** The stored session the first `createSession` carries on (`-c` / `--session`); /new starts empty. */
+  let startResume = resume;
+  const createSession = (model: ModelRef, resumeFrom?: StoredSession) => {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
     firstInstructions = undefined;
-    const s = new AgentSession({ folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions });
+    const resumed = resumeFrom ?? startResume;
+    startResume = undefined;
+    const small = smallModelOf(config, settings);
+    const s = new AgentSession({
+      folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions,
+      ...(small ? { smallModel: small } : {}),
+      ...(resumed ? { resume: resumed } : {}),
+    });
     sessions.add(s);
     return s;
+  };
+  // `/sessions`: the folder's saved sessions. Opening one builds its session (the stored model; the
+  // screen swaps in the current one when that model is gone) and carries its approvals nowhere:
+  // AgentSession clears the gate's session approvals itself.
+  const sessionsControl = {
+    list: async () => (await listSessions(dataDir, folder)).sessions,
+    open: async (id: string) => {
+      const listed = (await listSessions(dataDir, folder)).sessions.find((s) => s.id === id);
+      if (!listed) throw new Error("That session is gone.");
+      const stored = { ...(await loadSession(listed.file)), id: listed.id };
+      return createSession({ providerId: stored.providerId, modelId: stored.modelId }, stored);
+    },
+    remove: (id: string) => deleteSession(dataDir, folder, id),
   };
   const contextLimit = (m: ModelRef) => {
     const p = config.providers.find((x) => x.cfg.id === m.providerId)?.cfg;
@@ -625,8 +693,10 @@ async function main(argv: string[]): Promise<number> {
       <App
         folder={folder}
         models={models}
-        initialModel={initial}
+        initialModel={initialModel}
         createSession={createSession}
+        sessions={sessionsControl}
+        {...(initialEntries ? { initialEntries } : {})}
         prompts={prompts}
         contextLimit={contextLimit}
         onModelChange={(m) => void state.setLastModel(m).catch(() => {})}

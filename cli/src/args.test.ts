@@ -17,6 +17,21 @@ describe("parseArgs", () => {
     expect(parseArgs(["--model", ""])).toMatchObject({ kind: "error" });
   });
 
+  it("takes --continue / -c and --session <id>", () => {
+    expect(parseArgs(["-c"])).toEqual({ kind: "run", continue: true });
+    expect(parseArgs(["--continue"])).toEqual({ kind: "run", continue: true });
+    expect(parseArgs(["--session", "abc123"])).toEqual({ kind: "run", session: "abc123" });
+    expect(parseArgs(["--session=abc123", "--model", "a/b"])).toEqual({ kind: "run", session: "abc123", model: "a/b" });
+    expect(parseArgs(["--session"])).toMatchObject({ kind: "error" });
+    expect(USAGE).toContain("--continue");
+    expect(USAGE).toContain("--session");
+  });
+
+  it("rejects --continue together with --session", () => {
+    expect(parseArgs(["-c", "--session", "abc123"])).toMatchObject({ kind: "error" });
+    expect(parseArgs(["--session", "abc123", "--continue"])).toMatchObject({ kind: "error" });
+  });
+
   it("prints the version for --version and -v", () => {
     expect(parseArgs(["--version"])).toEqual({ kind: "version" });
     expect(parseArgs(["-v"])).toEqual({ kind: "version" });

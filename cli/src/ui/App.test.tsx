@@ -782,4 +782,136 @@ describe("App: theme, config, keybinds and tui settings", () => {
     expect(lastFrame()).toContain("Ctrl+S send · Enter or a trailing \\ adds a line · Ctrl+X stops the reply");
     expect(lastFrame()).toContain("Ctrl+O shows thinking and diffs");
   });
+
+  describe("sessions", () => {
+    const stored: Message[] = [
+      { id: "u1", conversationId: "s", role: "user", createdAt: 1, parts: [{ type: "text", text: "earlier question" }] },
+      { id: "a1", conversationId: "s", role: "assistant", createdAt: 2, parts: [{ type: "text", text: "earlier answer" }] },
+    ];
+    const meta = (id: string, title: string, modelId = "m1") => ({
+      id,
+      file: `C:\\d\\${id}.json`,
+      title,
+      updatedAt: Date.now() - 7_200_000,
+      providerId: "p1",
+      modelId,
+      messageCount: 2,
+      preview: { user: "", assistant: "" },
+    });
+    const opened = (modelId: string) => ({ ...fakeSession(), id: "old1", messages: stored, currentModel: { providerId: "p1", modelId } as ModelRef });
+    const base = (modelId = "m2", extra: Partial<ComponentProps<typeof App>> = {}) => {
+      const fresh = fakeSession();
+      const resumed = opened(modelId);
+      const open = vi.fn(async () => resumed);
+      const remove = vi.fn(async () => {});
+      const r = render(
+        <App
+          folder="C:\\p"
+          models={MODELS}
+          initialModel={MODEL}
+          createSession={() => fresh}
+          prompts={new PromptBridge()}
+          contextLimit={() => undefined}
+          onExit={() => {}}
+          sessions={{ list: async () => [meta("old1", "Earlier work", modelId)], open, remove }}
+          {...extra}
+        />,
+      );
+      return { ...r, fresh, resumed, open, remove };
+    };
+
+    it("Ctrl+R opens the sessions picker; picking one shows its transcript and a 'Resumed' notice", async () => {
+      const { stdin, lastFrame, open, fresh } = base();
+      await tick(10);
+      stdin.write("\x12");
+      await tick(60);
+      expect(lastFrame()).toContain("Earlier work");
+      stdin.write("\r");
+      await tick(80);
+      expect(open).toHaveBeenCalledWith("old1");
+      const frame = lastFrame() ?? "";
+      expect(frame).toContain("earlier question");
+      expect(frame).toContain("earlier answer");
+      expect(frame).toContain("Resumed");
+      expect(fresh.dispose).toHaveBeenCalled();
+    });
+
+    it("/sessions opens the same picker", async () => {
+      const { stdin, lastFrame } = base();
+      await tick(10);
+      await type(stdin, "/sessions");
+      await tick(40);
+      expect(lastFrame()).toContain("Earlier work");
+    });
+
+    it("resuming a session whose model is gone keeps the current model with a notice", async () => {
+      const { stdin, lastFrame, resumed } = base("gone-model");
+      await tick(10);
+      stdin.write("\x12");
+      await tick(60);
+      stdin.write("\r");
+      await tick(80);
+      expect(lastFrame()).toContain("The model gone-model from that session isn't available; using Local/m1.");
+      expect(resumed.setModel).toHaveBeenCalledWith(MODEL);
+    });
+
+    it("deleting the open session is refused; another one is removed", async () => {
+      const fresh = { ...fakeSession(), id: "old1" };
+      const remove = vi.fn(async () => {});
+      const { stdin, lastFrame } = render(
+        <App
+          folder="C:\\p"
+          models={MODELS}
+          initialModel={MODEL}
+          createSession={() => fresh}
+          prompts={new PromptBridge()}
+          contextLimit={() => undefined}
+          onExit={() => {}}
+          sessions={{ list: async () => [meta("old1", "Earlier work")], open: async () => opened("m1"), remove }}
+        />,
+      );
+      await tick(10);
+      stdin.write("\x12");
+      await tick(60);
+      stdin.write("d");
+      await tick(30);
+      expect(lastFrame()).toContain("That session is open; start a /new one first.");
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it("picking a session while a reply is running shows the busy notice and stays", async () => {
+      let finish = () => {};
+      const slow = {
+        ...fakeSession(),
+        send: () => new Promise<void>((res) => (finish = res)),
+      };
+      const { stdin, lastFrame, open } = base("m1", { createSession: () => slow });
+      await tick(10);
+      await type(stdin, "go");
+      stdin.write("\x12");
+      await tick(60);
+      stdin.write("\r");
+      await tick(80);
+      expect(open).not.toHaveBeenCalled();
+      expect(lastFrame()).toContain("A reply is still running");
+      finish();
+    });
+
+    it("starts with the given entries", async () => {
+      const { lastFrame } = render(
+        <App
+          folder="C:\\p"
+          models={MODELS}
+          initialModel={MODEL}
+          createSession={() => fakeSession()}
+          prompts={new PromptBridge()}
+          contextLimit={() => undefined}
+          onExit={() => {}}
+          initialEntries={[{ kind: "user", id: "x1", text: "from before" }]}
+        />,
+      );
+      await tick(20);
+      expect(lastFrame()).toContain("from before");
+    });
+  });
 });
