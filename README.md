@@ -367,7 +367,7 @@ The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window
 The terminal reads an optional settings file (JSON with comments) so you can set the model, permission rules, your own slash commands, the theme and more without command-line flags:
 
 - **Yours, for every folder:** `%APPDATA%\com.zeechat.app\cli\zeechat-terminal-settings.json`. `zeechat config init` writes a commented starter file there.
-- **The project's:** `zeechat-terminal-settings.json` (or `.zeechat\settings.json`) in the folder you start `zeechat` in, or the nearest parent folder that has one, up to the git root. `zeechat config init --project` writes one. The project's settings are applied on top of yours.
+- **The project's:** `zeechat-terminal-settings.json` or `.zeechat\settings.json` (that one wins if a folder has both) in the folder you start `zeechat` in, or the nearest parent folder that has one, up to the git root. `zeechat config init --project` writes one. The project's settings are applied on top of yours.
 - `zeechat config path` prints which files are in effect; `/config` shows the merged result (keys masked as `••••`), `e`/`p` open your file or the project's in your editor and `r` reloads them. The files point at `zeechat-terminal-settings.schema.json` next to `zeechat.exe`, so VS Code completes and checks them.
 
 ```jsonc
