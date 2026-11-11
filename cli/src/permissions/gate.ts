@@ -19,11 +19,15 @@ const ALLOW: Decision = { kind: "allow" };
 /** The shell the commands run in. Only PowerShell commands can be allowed without asking. */
 export type ShellFamily = "powershell" | "cmd" | "other";
 
-/** The family of a detected or configured shell, by its name or program. */
-export function shellFamilyOf(name: string): ShellFamily {
-  const n = name.toLowerCase();
-  if (/powershell|pwsh/.test(n)) return "powershell";
-  if (path.win32.basename(n).replace(/\.exe$/, "") === "cmd") return "cmd";
+/**
+ * The family of a shell program, by its file name exactly: `pwsh`, `powershell` or `cmd` (with or
+ * without `.exe`). Anything else (`notpwsh.exe`, `powershell-wrapper.exe`) is "other", so it gets
+ * no PowerShell allow rules.
+ */
+export function shellFamilyOf(program: string): ShellFamily {
+  const base = path.win32.basename(program.trim()).toLowerCase().replace(/\.exe$/, "");
+  if (base === "pwsh" || base === "powershell") return "powershell";
+  if (base === "cmd") return "cmd";
   return "other";
 }
 
