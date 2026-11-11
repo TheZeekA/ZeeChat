@@ -30,4 +30,11 @@ describe("ModelPicker", () => {
     await tick(10);
     expect(onPick).toHaveBeenCalledWith({ providerId: "p", modelId: "m3" });
   });
+
+  it("with one row the selected model stays visible", async () => {
+    const { lastFrame } = render(<ModelPicker models={MODELS} current={MODELS[1].ref} width={60} maxRows={1} onPick={() => {}} onCancel={() => {}} />);
+    await tick(10);
+    const lines = (lastFrame() ?? "").split("\n").map((l) => l.trimEnd());
+    expect(lines.slice(2)).toEqual(["> m2  (current)"]);
+  });
 });

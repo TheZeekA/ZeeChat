@@ -73,7 +73,8 @@ export function ModelPicker({ models, current, width, maxRows = 10, onPick, onCa
   const selRow = rows.findIndex((r) => "item" in r && r.item === at);
   const first = Math.max(0, Math.min(selRow - Math.floor(maxRows / 2), rows.length - maxRows));
   const visible = rows.slice(first, first + maxRows);
-  if (visible.length && "item" in visible[0]) visible[0] = rows[headOf[visible[0].item]];
+  // (Never over the selected row itself, which can be the first when there is room for one row.)
+  if (visible.length && "item" in visible[0] && visible[0].item !== at) visible[0] = rows[headOf[visible[0].item]];
   const lines: Line[] = [
     [seg("Choose a model", { bold: true }), seg("  type to filter · Enter pick · Esc cancel", { dim: true })],
     [seg(`${GLYPH.prompt} `, { bold: true }), seg(filter), seg(" ", { inverse: true })],

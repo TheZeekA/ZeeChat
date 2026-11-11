@@ -76,6 +76,18 @@ describe("pickModel", () => {
     expect(pickModel(cfg, state, "p2/m3")).toEqual({ providerId: "p2", modelId: "m3" });
   });
 
+  it("a settings provider is matched by its settings key as well as its display name", () => {
+    const base = config();
+    const cfg: LoadedConfig = {
+      ...base,
+      providers: [...base.providers, { cfg: prov("settings:lc", "My llama", ["local"]), origin: "settings" }],
+      settingsModel: { name: "lc/local", source: "G:/x.json" },
+    };
+    expect(pickModel(cfg, emptyState())).toEqual({ providerId: "settings:lc", modelId: "local" });
+    expect(pickModel({ ...cfg, settingsModel: { name: "my llama/local", source: "G:/x.json" } }, emptyState())).toEqual({ providerId: "settings:lc", modelId: "local" });
+    expect(pickModel(cfg, emptyState(), "LC/local")).toEqual({ providerId: "settings:lc", modelId: "local" });
+  });
+
   it("a settings model that isn't available falls through with one notice", async () => {
     const state = emptyState();
     await state.setLastModel({ providerId: "p2", modelId: "m3" });
