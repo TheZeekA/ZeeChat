@@ -39,7 +39,8 @@ const KINDS: Record<Kind, { kind: ProviderKind; flavor?: ProviderFlavor; baseUrl
   llamacpp: { kind: "openai", flavor: "llamacpp", baseUrl: "http://localhost:8080/v1" },
 };
 
-const PLACEHOLDER = /\{(env|file):[^{}]*\}/;
+/** The whole value is `{env:}`/`{file:}` placeholders (whitespace between allowed): nothing written in the file. */
+const PLACEHOLDERS_ONLY = /^\s*(\{(env|file):[^{}]*\}\s*)+$/;
 
 const at = (obj: unknown, path: readonly string[]): unknown => {
   let v = obj;
@@ -72,7 +73,7 @@ export function settingsProviders(s: ZSettings, origins: SettingsOrigins): { pro
     const file = (key: string) => origins.sourceOf(["providers", name, key]);
     if (p.api_key !== undefined && p.api_key !== "") {
       const raw = origins.rawOf(["providers", name, "api_key"]);
-      if (typeof raw !== "string" || !PLACEHOLDER.test(raw)) {
+      if (typeof raw !== "string" || !PLACEHOLDERS_ONLY.test(raw)) {
         warnings.push(`${file("api_key")}: providers.${name}.api_key must come from {env:NAME} or {file:path}, not be written in the file.`);
         continue;
       }

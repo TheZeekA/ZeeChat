@@ -58,6 +58,13 @@ export function effectiveSettings(loaded: LoadedSettings): ZSettings {
   return mergeSettings([DEFAULTS, ...layers]);
 }
 
+/** What an untrusted project file asked for and didn't get, worth saying once at start. */
+export function untrustedNotices(loaded: LoadedSettings): string[] {
+  return loaded.sources
+    .filter((s) => s.scope === "project" && !s.trusted)
+    .flatMap((s) => [...new Set(s.settings.disabled_providers ?? [])].map((name) => `${s.path} wants to hide provider ${name}; trust this folder to apply it.`));
+}
+
 export type TrustAnswer = "trust" | "safe" | "cancel";
 
 export interface ResolvedSettings {

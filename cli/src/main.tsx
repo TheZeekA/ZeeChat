@@ -26,7 +26,7 @@ import { loadSettings } from "./settings/load";
 import { maskSecrets } from "./settings/mask";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
-import { checkTrust, effectiveSettings, resolveSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
+import { checkTrust, effectiveSettings, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./trust/apply";
 import { openInEditor } from "./trust/open";
 import { TrustStore } from "./trust/store";
 import { App, type ModelChoice } from "./ui/App";
@@ -290,7 +290,7 @@ async function main(argv: string[]): Promise<number> {
   }
   void state.setLastModel(initial).catch(() => {});
 
-  const notices = [...loadedSettings.warnings, ...trustNotices, ...config.warnings, ...modelNotices].map(masked);
+  const notices = [...loadedSettings.warnings, ...trustNotices, ...untrustedNotices(loadedSettings), ...config.warnings, ...modelNotices].map(masked);
   const store = new PermissionStore(path.join(dataDir, "cli", "permissions.json"));
   try {
     await store.load();
@@ -307,7 +307,7 @@ async function main(argv: string[]): Promise<number> {
   const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shellFamilyOf(shell.name) });
 
   const createSession = (model: ModelRef) => {
-    const s = new AgentSession({ folder, config, host, gate, shell, model, dataDir });
+    const s = new AgentSession({ folder, config, host, gate, shell, model, dataDir, secrets: loadedSettings.secretValues });
     sessions.add(s);
     return s;
   };

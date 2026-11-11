@@ -237,6 +237,10 @@ export async function riskyParts(project: ZSettings, folder: string, opts: Risky
     const url = p.base_url === undefined ? `the default ${p.kind} address` : str(p.base_url, "providers", name, "base_url");
     add("provider", `providers.${name}#${fp(p, "providers", name)}`, `provider ${q(name)}: ${url}`);
   }
+  // Hiding a desktop provider changes which models a cloned repo leaves you with (controller ruling).
+  for (const name of new Set(project.disabled_providers ?? [])) {
+    add("provider", `disabled_providers.${name}`, `hides provider ${q(name)}`);
+  }
 
   (project.plugins ?? []).forEach((p, i) => {
     const where = typeof p === "string" ? p : p.path;
@@ -263,7 +267,7 @@ function withoutAllow(perms: Permissions): Permissions {
 
 /**
  * The project's settings with exactly the risky parts removed: allow rules (also inside agents),
- * MCP servers, the shell program and env, providers, the `agent` of commands, plugins, and
+ * MCP servers, the shell program and env, providers and `disabled_providers`, the `agent` of commands, plugins, and
  * language-server/formatter entries that name a command. Everything else is kept. (Command files
  * in `.zeechat/commands` are not settings: their loader drops `agent` when the folder is not trusted.)
  */
@@ -281,6 +285,7 @@ export function safeSettings(project: ZSettings): ZSettings {
     delete s.shell.env;
   }
   delete s.providers;
+  delete s.disabled_providers;
   if (s.commands) {
     for (const c of Object.values(s.commands)) delete c.agent;
   }

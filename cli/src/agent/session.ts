@@ -21,6 +21,7 @@ import { agentConvParams, smallContextWarning } from "../config/model";
 import { writeFileAtomic, type ModelRef } from "../config/state";
 import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
+import { maskSecrets } from "../settings/mask";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import { createFileTools } from "../tools/files";
 import { createShellTool, type ShellName } from "../tools/shell";
@@ -50,6 +51,11 @@ export interface AgentSessionOptions {
   now?: () => number;
   /** Longest wait in dispose() for the turn and the session file (default 5000 ms). */
   disposeTimeoutMs?: number;
+  /**
+   * Values masked in error text and notices before they reach the screen or the session file (the
+   * settings files' `secretValues`). Every provider's API key and header values are added here.
+   */
+  secrets?: Iterable<string>;
 }
 
 /** Agent-turn options for the runner (see the design: long turns, ended by the user with Esc). */
@@ -112,9 +118,16 @@ export class AgentSession {
   private stops = 0;
   /** The gate the tools use: every ask also ends as a denial when the turn is stopped. */
   private readonly gate: PermissionGate;
+  /** Masked in errors and notices (never in what is sent to the provider). */
+  private readonly secrets: Set<string>;
 
   constructor(opts: AgentSessionOptions) {
     this.opts = opts;
+    this.secrets = new Set(opts.secrets ?? []);
+    for (const p of opts.config.providers) {
+      if (p.apiKey) this.secrets.add(p.apiKey);
+      for (const v of Object.values(p.cfg.headers ?? {})) if (v) this.secrets.add(v);
+    }
     this.now = opts.now ?? Date.now;
     this.createdAt = this.now();
     this.model = { ...opts.model };
@@ -147,9 +160,43 @@ export class AgentSession {
   /** Runs one user turn. Resolves when the turn has ended (answered, stopped or failed). */
   async send(text: string, ui: SessionUi): Promise<void> {
     const stops = this.stops;
-    const turn = this.running.then(() => (stops === this.stops ? this.turn(text, ui) : undefined));
+    const turn = this.running.then(() => (stops === this.stops ? this.turn(text, this.maskedUi(ui)) : undefined));
     this.running = turn.catch(() => {});
-    await turn;
+    try {
+      await turn;
+    } catch (e) {
+      throw new Error(this.mask(e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  private mask(text: string): string {
+    return maskSecrets(text, this.secrets);
+  }
+
+  /**
+   * A copy of the message (and its meta) with the error and notices masked; parts are shared and
+   * untouched. Always a copy: the runner fills in the error on its own object after handing it out.
+   */
+  private masked(m: Message): Message {
+    const meta = m.meta;
+    if (!meta) return { ...m };
+    return {
+      ...m,
+      meta: {
+        ...meta,
+        ...(meta.error !== undefined ? { error: this.mask(meta.error) } : {}),
+        ...(meta.notices ? { notices: meta.notices.map((n) => this.mask(n)) } : {}),
+      },
+    };
+  }
+
+  private maskedUi(ui: SessionUi): SessionUi {
+    return {
+      onAssistant: (m) => ui.onAssistant(this.masked(m)),
+      onToolMessage: (m) => ui.onToolMessage(this.masked(m)),
+      ...(ui.onLive ? { onLive: ui.onLive } : {}),
+      onNotice: (t) => ui.onNotice(this.mask(t)),
+    };
   }
 
   /**
@@ -248,17 +295,19 @@ export class AgentSession {
       tools: this.tools(),
       systemPrompt: this.systemPrompt,
       ...AGENT_RUN_OPTIONS,
+      // What is kept and saved has its error text masked; the runner's own copy (and so what goes
+      // to the provider) is never changed.
       onAssistant: (m) => {
-        this.upsert(m);
+        this.upsert(this.masked(m));
         ui.onAssistant(m);
       },
       onToolMessage: (m) => {
-        this.upsert(m);
+        this.upsert(this.masked(m));
         ui.onToolMessage(m);
       },
       onLive: ui.onLive,
       persist: async (m) => {
-        this.upsert(m);
+        this.upsert(this.masked(m));
         await this.trySave(ui);
       },
       // Earlier turns that no longer fit are summarised by the same model, with its own window.
