@@ -197,6 +197,27 @@ describe("evaluate", () => {
     expect(evaluate("read", "C:/Data/Private/a.txt", layers, true)).toMatchObject({ effect: "deny" });
   });
 
+  it("a pattern starting with ./ (or .\\) is from the project folder: literal and glob", () => {
+    const layers = [layer({ read: { "./secrets": "deny", "./.env": "deny", ".\\keys\\": "deny", "./*.pem": "deny", "./conf/**": "ask" } })];
+    expect(evaluate("read", "secrets", layers, true)).toMatchObject({ effect: "deny", rule: "./secrets" });
+    expect(evaluate("read", "secrets/x", layers, true)).toMatchObject({ effect: "deny", rule: "./secrets" });
+    expect(evaluate("read", "Secrets/deep/x.txt", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("read", ".env", layers, true)).toMatchObject({ effect: "deny", rule: "./.env" });
+    expect(evaluate("read", "keys/id_rsa", layers, true)).toMatchObject({ effect: "deny", rule: ".\\keys\\" });
+    expect(evaluate("read", "server.pem", layers, true)).toMatchObject({ effect: "deny", rule: "./*.pem" });
+    expect(evaluate("read", "conf/a/b.json", layers, true)).toMatchObject({ effect: "ask", rule: "./conf/**" });
+    // Anchored at the project folder: the same names deeper down are not these rules.
+    expect(evaluate("read", "a/secrets/x", layers, true)).toEqual({});
+    expect(evaluate("read", "pkg/.env", layers, true)).toEqual({});
+    expect(evaluate("read", "certs/server.pem", layers, true)).toEqual({});
+    expect(evaluate("read", "secretsx/y", layers, true)).toEqual({});
+    // Allow rules read ./ the same way.
+    const allow = [layer({ edit: { "./src/**": "allow", "./README.md": "allow" } })];
+    expect(evaluate("edit", "src/a.ts", allow, true)).toMatchObject({ effect: "allow" });
+    expect(evaluate("edit", "README.md", allow, true)).toMatchObject({ effect: "allow" });
+    expect(evaluate("edit", "lib/src/a.ts", allow, true)).toEqual({});
+  });
+
   it("edit glob src/** allows src/a/b.ts not lib/x.ts", () => {
     const layers = [layer({ edit: { "src/**": "allow" } })];
     expect(evaluate("edit", "src/a/b.ts", layers, true)).toMatchObject({ effect: "allow", rule: "src/**" });

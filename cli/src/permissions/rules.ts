@@ -170,12 +170,23 @@ const GLOB_CHARS = /[*?[\]{}()!+@]/;
  * A path pattern with no glob characters that names a folder covers everything in it: `"secrets"`
  * covers `secrets/x` and (no `/`, so at any depth) `a/secrets/x`; `"src/gen"` covers `src/gen/x`.
  */
-function literalCovers(subject: string, pattern: string): boolean {
+function literalCovers(subject: string, pattern: string, anchored: boolean): boolean {
   const s = subject.toLowerCase();
   const p = pattern.toLowerCase().replace(/\/+$/, "");
   if (!p) return false;
-  if (!p.includes("/")) return s.split("/").includes(p);
+  if (!p.includes("/") && !anchored) return s.split("/").includes(p);
   return s === p || s.startsWith(p + "/");
+}
+
+/**
+ * A path pattern as written, `\` read as `/`; a leading `./` (or `.\`) means "from the project
+ * folder": it is dropped, and the pattern is anchored there (`"./secrets"` is the top `secrets`
+ * folder, `"./*.env"` the top folder's `.env` files) instead of matching at any depth.
+ */
+function pathPattern(pattern: string): { pattern: string; anchored: boolean } {
+  const p = slashes(pattern.trim());
+  const stripped = p.replace(/^(?:\.\/+)+/, "");
+  return { pattern: stripped, anchored: stripped !== p };
 }
 
 /** Whether rule `e` covers `subject` (for a path tool: a folder-relative or absolute `/` path). */
@@ -184,11 +195,11 @@ function covers(tool: RuleTool, e: RuleEntry, subject: string): boolean {
     const abs = isAbsolute(subject);
     // A bare allow never reaches outside the folder: that takes a rule naming the path.
     if (e.bare) return !(abs && e.effect === "allow");
-    const pattern = slashes(e.pattern);
+    const { pattern, anchored } = pathPattern(e.pattern);
     if (isAbsolute(pattern) !== abs) return false;
-    if (!GLOB_CHARS.test(pattern)) return literalCovers(subject, pattern);
-    // A pattern without a `/` (`"*.lock"`) matches the file name at any depth.
-    return picomatch.isMatch(subject, pattern, { ...GLOB, basename: !pattern.includes("/") });
+    if (!GLOB_CHARS.test(pattern)) return literalCovers(subject, pattern, anchored);
+    // A pattern without a `/` (`"*.lock"`) matches the file name at any depth (unless `./` anchors it).
+    return picomatch.isMatch(subject, pattern, { ...GLOB, basename: !anchored && !pattern.includes("/") });
   }
   if (e.bare) return true;
   if (tool === "mcp") return picomatch.isMatch(subject, e.pattern, GLOB);
