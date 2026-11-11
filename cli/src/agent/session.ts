@@ -26,7 +26,8 @@ import { resolveMentions, type ResolvedMentions } from "../mentions/resolve";
 import { maskSecrets } from "../settings/mask";
 import { exportSession } from "../sessions/export";
 import { SESSION_SCHEMA_VERSION, type StoredSession } from "../sessions/store";
-import { Snapshots } from "../snapshots/recorder";
+import { Snapshots, type TurnRecord } from "../snapshots/recorder";
+import { applyChanges, shown, type FileChange, type UndoAsk, type UndoResult } from "../snapshots/undo";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import type { ZSettings } from "../settings/schema";
 import { outputCaps, type OutputCaps } from "../tools/common";
@@ -121,6 +122,15 @@ function inGitRepo(folder: string): boolean {
   }
 }
 
+/** One undo `/redo` can take back; `files`: the absolute paths the undo restored. */
+interface RedoEntry {
+  turn: TurnRecord;
+  files: string[];
+  messages: Message[];
+  summary?: ContextSummary;
+  compacted?: ContextSummary;
+}
+
 function localDate(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -169,6 +179,12 @@ export class AgentSession {
   private snapUi: SessionUi | undefined;
   private snapNotice: string | undefined;
   private pruned = false;
+  /**
+   * What `/redo` can put back, newest last: the undone turn, the files the undo restored, the
+   * messages it removed and the summaries it dropped. In memory only (a resumed session starts
+   * with none); a new send clears it.
+   */
+  private redoStack: RedoEntry[] = [];
 
   constructor(opts: AgentSessionOptions) {
     this.opts = opts;
@@ -249,6 +265,8 @@ export class AgentSession {
    * `opts.model` is used for this turn only (a custom command's `model`).
    */
   async send(text: string, ui: SessionUi, opts: SendOptions = {}): Promise<void> {
+    // A new turn makes the undone ones a different history: they can no longer be redone.
+    this.redoStack = [];
     const stops = this.stops;
     const turn = this.running.then(() => (stops === this.stops ? this.turn(text, this.maskedUi(ui), opts) : undefined));
     this.running = turn.catch(() => {});
@@ -319,6 +337,116 @@ export class AgentSession {
       messages: this.messages,
       mask: (t) => this.mask(t),
     });
+  }
+
+  /**
+   * `/undo`: puts back the files of the most recent turn that changed any, and removes that turn
+   * and every later one (they changed no files) from the conversation. A file changed by hand
+   * since is asked about with `ask` (kind "undo") before anything is written; Cancel changes
+   * nothing. Repeated calls walk further back.
+   */
+  async undo(ask: UndoAsk): Promise<UndoResult> {
+    const snaps = this.snapshots;
+    if (!snaps) return { kind: "off" };
+    await this.running;
+    const turns = snaps.turns();
+    // The newest turn with file changes that is still in the conversation (undone ones are not).
+    let turn: TurnRecord | undefined;
+    let cut = -1;
+    for (const t of turns) {
+      if (!t.files.length) continue;
+      const i = this.messages.findIndex((m) => m.id === t.turnId && m.role === "user");
+      if (i > cut) {
+        cut = i;
+        turn = t;
+      }
+    }
+    if (!turn) return { kind: "nothing" };
+    const target = turn;
+    const removed = this.messages.slice(cut);
+    const ids = new Set(removed.map((m) => m.id));
+    const commands = turns.filter((t) => ids.has(t.turnId)).flatMap((t) => t.commands);
+    const changes: FileChange[] = target.files.map((f) => ({
+      path: f.path,
+      want: () => this.blob(target.turnId, f.original === "absent" ? undefined : f.original),
+      // "" : the file was gone when the turn ended.
+      expect: f.afterHash || undefined,
+    }));
+    const r = await applyChanges({ folder: this.opts.folder, changes, ask, mode: "undo", commands });
+    if (r.cancelled) return { kind: "cancelled" };
+
+    this.messages = this.messages.slice(0, cut);
+    const entry: RedoEntry = { turn: target, files: r.restored, messages: removed };
+    // A summary of messages that are gone no longer describes the conversation (ruling P3).
+    if (this.summary && ids.has(this.summary.throughId)) {
+      entry.summary = this.summary;
+      this.summary = undefined;
+    }
+    if (this.compacted && ids.has(this.compacted.throughId)) {
+      entry.compacted = this.compacted;
+      this.compacted = undefined;
+    }
+    this.redoStack.push(entry);
+    await this.saveQuietly();
+    const first = removed[0].parts[0];
+    return {
+      kind: "done",
+      ...this.shownResult(r),
+      commands,
+      ...(first?.type === "text" ? { userText: first.text } : {}),
+    };
+  }
+
+  /**
+   * `/redo`: puts the agent's versions of the files the last undo restored back, and the messages
+   * it removed. A file changed since the undo is asked about first, as in undo.
+   */
+  async redo(ask: UndoAsk): Promise<UndoResult> {
+    if (!this.snapshots) return { kind: "off" };
+    await this.running;
+    const entry = this.redoStack[this.redoStack.length - 1];
+    if (!entry) return { kind: "nothing" };
+    const changes: FileChange[] = entry.turn.files
+      .filter((f) => entry.files.includes(f.path))
+      .map((f) => ({
+        path: f.path,
+        want: () => this.blob(entry.turn.turnId, f.afterHash ? f.after : undefined),
+        expect: f.original === "absent" ? undefined : f.originalHash,
+      }));
+    const r = await applyChanges({ folder: this.opts.folder, changes, ask, mode: "redo", commands: [] });
+    if (r.cancelled) return { kind: "cancelled" };
+    this.redoStack.pop();
+    this.messages = [...this.messages, ...entry.messages];
+    if (entry.summary) this.summary = entry.summary;
+    if (entry.compacted) this.compacted = entry.compacted;
+    await this.saveQuietly();
+    return { kind: "done", ...this.shownResult(r), commands: [] };
+  }
+
+  /** A snapshot blob's bytes; undefined for no blob (the file should not exist). */
+  private async blob(turnId: string, name: string | undefined): Promise<Uint8Array | undefined> {
+    if (!name) return undefined;
+    const p = this.snapshots?.blobPath(turnId, name);
+    if (!p) throw new Error(`unexpected snapshot name ${name}`);
+    return fs.promises.readFile(p);
+  }
+
+  private shownResult(r: { restored: string[]; skipped: string[]; failed: { path: string; reason: string }[] }) {
+    const name = (p: string) => this.mask(shown(this.opts.folder, p));
+    return {
+      restored: r.restored.map(name),
+      skipped: r.skipped.map(name),
+      ...(r.failed.length ? { failed: r.failed.map((f) => ({ path: name(f.path), reason: this.mask(f.reason) })) } : {}),
+    };
+  }
+
+  /** Saves after undo/redo; a failure is told by the next turn's save (the files are already back). */
+  private async saveQuietly(): Promise<void> {
+    try {
+      await this.save();
+    } catch {
+      // See above.
+    }
   }
 
   private flushSnapNotice(): void {
