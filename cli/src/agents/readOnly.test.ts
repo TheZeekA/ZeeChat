@@ -30,6 +30,8 @@ describe("isReadOnlyCommand", () => {
       "Get-Content a.log -Wait",
       'Get-Content a.log "-Wait"',
       "Get-Content a.log -wai",
+      "git diff HEAD\u0085--output=x",
+      "Get-Content a.log\u0085-Wait",
       "",
       "   ",
     ]) {

@@ -247,3 +247,10 @@ describe("git options that write a file", () => {
     expect(isAllowed("git diff HEAD", ["git diff"])).toBe(true);
   });
 });
+
+describe("U+0085 (NEL), a word break to PowerShell but not to JS \s", () => {
+  it("makes a command unsplittable, so no saved approval allows it", () => {
+    expect(splitCommand("git diff HEAD\u0085--output=x")).toBeNull();
+    expect(isAllowed("git diff HEAD\u0085--output=x", ["git diff"])).toBe(false);
+  });
+});

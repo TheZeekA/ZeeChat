@@ -30,8 +30,11 @@ const INTERPRETERS = new Set([
 
 /** Quotes and dashes PowerShell also accepts ("smart" quotes, en/em dashes). Rejected outright. */
 const LOOKALIKES = /[\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2013\u2014\u2015]/;
-/** Control characters other than tab, LF and CR. */
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+/**
+ * Control characters other than tab, LF and CR, and U+0085 (NEL): PowerShell breaks words on it
+ * but JS `\s` doesn't, so `git diff HEAD<NEL>--output=x` would look like one word to the checks.
+ */
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085]/;
 
 /**
  * Splits a command into its parts on `;`, `&&`, `||`, `|` and newlines outside quotes.
