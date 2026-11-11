@@ -25,7 +25,7 @@ import type { TrustAnswer, TrustCheck } from "../trust/apply";
 import { ConfigView, type ConfigAction } from "./ConfigView";
 import { defaultKeybinds, keyLabel, wheelLines, type Keybinds } from "./keybinds";
 import { useKeys } from "./keys";
-import { Muted, seg, wrapLine, type Line } from "./lines";
+import { Muted, wrapLine, type Line } from "./lines";
 import type { SessionMeta } from "../sessions/store";
 import { UNDO_COMMANDS_NOTE, type UndoAsk, type UndoResult } from "../snapshots/undo";
 import { entriesFromMessages } from "./history";
@@ -34,9 +34,10 @@ import { SessionPicker } from "./SessionPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
-import { useGlyphs, type Glyphs } from "./theme";
+import { useGlyphs } from "./theme";
 import { ThemePicker } from "./ThemePicker";
 import { TrustScreen } from "./TrustScreen";
+import { StatusLine } from "./StatusLine";
 import { Transcript, firstRow, transcriptLines, type Entry, type ThinkingMode } from "./Transcript";
 import { useBlockFocus } from "./useBlockFocus";
 import { useShellTimes } from "./useShellTimes";
@@ -119,6 +120,8 @@ export interface AppProps {
   diffStyle?: DiffStyle;
   /** `tui.text_width`: reading width for answers (0: the whole width; default 100). */
   textWidth?: number;
+  /** `tui.status_words`: animated working line (default), plain static text (false), or your own words. */
+  statusWords?: boolean | string[];
   /** Settings `keybinds` (default: Enter, Ctrl+J, Esc, Tab, …). */
   keybinds?: Keybinds;
   /** `tui.scroll_speed`: lines per mouse-wheel step (1–20, default 3). */
@@ -160,7 +163,7 @@ export interface ReloadResult {
   agents?: AgentDef[];
   /** The model list for the next session (`/new`): provider changes apply there. */
   models?: ModelChoice[];
-  tui?: { keybinds?: Keybinds; scrollSpeed?: number; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle; textWidth?: number };
+  tui?: { keybinds?: Keybinds; scrollSpeed?: number; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle; textWidth?: number; statusWords?: boolean | string[] };
 }
 
 /** What `/config` can do. */
@@ -192,12 +195,6 @@ const same = (a: ModelRef, b: ModelRef) => a.providerId === b.providerId && a.mo
 
 /** A copy the screen can keep: the runner keeps changing the message it reports. */
 const snapshot = (m: Message): Message => ({ ...m, parts: m.parts.map((p) => ({ ...p })), ...(m.meta ? { meta: { ...m.meta } } : {}) });
-
-function liveText(live: LiveState | undefined, g: Glyphs): string {
-  const p = live?.progress;
-  if (p && p.total > 0) return `Reading the prompt ${Math.floor((p.processed / p.total) * 100)}%`;
-  return `Working${g.ellipsis}`;
-}
 
 function useScreenSize(): { columns: number; rows: number } {
   const { stdout } = useStdout();
@@ -809,7 +806,12 @@ export function App(props: AppProps) {
   // ---- layout and scrolling ----
   const overlay = picker || sessionList !== undefined || permsView !== undefined || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
-  const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows);
+  // The working line has its own row under the transcript (own ticker); not while a prompt or overlay is open.
+  const showStatus = busy && !prompt && !overlay;
+  const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows - (showStatus ? 1 : 0));
+  const turnStart = useRef(0);
+  if (busy && !turnStart.current) turnStart.current = Date.now();
+  if (!busy) turnStart.current = 0;
   const choice = models.find((m) => same(m.ref, model));
   const modelLabel = choice?.label ?? model.modelId;
   // A new session's empty transcript shows the welcome view until the first message.
@@ -836,14 +838,14 @@ export function App(props: AppProps) {
   const highlighted = useSyncExternalStore(onHighlighted, highlightVersion);
   const diffStyle = tui.diffStyle ?? props.diffStyle;
   const textWidth = tui.textWidth ?? props.textWidth;
+  const statusWords = tui.statusWords ?? props.statusWords ?? true;
   const { lines, focusRow } = useMemo(() => {
     const view = { thinking, flipped, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick, ...(diffStyle ? { diffStyle } : {}), ...(textWidth !== undefined ? { textWidth } : {}) };
     const t = transcriptLines(entries, width, view, g);
-    const status: Line[] = busy && !prompt ? [[seg(`${liveText(live, g)}  Esc to stop`, { dim: true })]] : [];
-    return { lines: [...welcome, ...t.lines, ...status], focusRow: t.focusRow < 0 ? -1 : welcome.length + t.focusRow };
+    return { lines: [...welcome, ...t.lines], focusRow: t.focusRow < 0 ? -1 : welcome.length + t.focusRow };
     // `highlighted` is read by transcriptLines through highlightVersion().
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, busy, prompt, live, g, diffStyle, textWidth, highlighted]);
+  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, g, diffStyle, textWidth, highlighted]);
   const total = useRef(0);
   total.current = lines.length;
 
@@ -919,6 +921,11 @@ export function App(props: AppProps) {
       <Box paddingX={1}>
         <Transcript lines={lines} height={viewH} top={top} width={width} />
       </Box>
+      {showStatus && (
+        <Box paddingX={1}>
+          <StatusLine live={live} stopKey={keyLabel(keybinds.stop.spec)} words={statusWords} startedAt={turnStart.current} width={width} />
+        </Box>
+      )}
       {inputRule}
       <Box paddingX={1} flexDirection="column">
         {prompt && (

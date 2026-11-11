@@ -160,6 +160,7 @@ export const SettingsShape = {
       diff_style: z.enum(["unified", "split"]).optional(),
       timestamps: z.boolean().optional(),
       text_width: z.number().int().min(0).optional().meta({ description: "Columns answers wrap at on wide screens (default 100; 0 uses the whole width)." }),
+      status_words: z.union([z.boolean(), z.array(z.string())]).optional().meta({ description: "The working line: true (default) animates a spinner, a changing friendly word and the elapsed time; false shows plain static text; a list of strings uses your own words (up to 40 characters each)." }),
       ascii: z.boolean().optional().meta({ description: "Draw only ASCII symbols (for console fonts without ◆ ● ✓ 📎 …). Default: on in legacy consoles." }),
     })
     .optional(),

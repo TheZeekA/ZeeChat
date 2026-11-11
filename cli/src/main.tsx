@@ -727,6 +727,7 @@ async function main(argv: string[]): Promise<number> {
           showThinking: settings.tui?.show_thinking ?? "collapsed",
           diffStyle: settings.tui?.diff_style ?? "unified",
           textWidth: settings.tui?.text_width ?? 100,
+          statusWords: settings.tui?.status_words ?? true,
         },
       };
     },
@@ -759,6 +760,7 @@ async function main(argv: string[]): Promise<number> {
         showThinking={startTui.show_thinking ?? "collapsed"}
         diffStyle={startTui.diff_style ?? "unified"}
         textWidth={startTui.text_width ?? 100}
+        statusWords={startTui.status_words ?? true}
         keybinds={keybinds}
         {...(startTui.scroll_speed !== undefined ? { scrollSpeed: startTui.scroll_speed } : {})}
         timestamps={startTui.timestamps ?? false}
