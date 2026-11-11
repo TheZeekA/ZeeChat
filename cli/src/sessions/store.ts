@@ -1,0 +1,146 @@
+// The terminal's saved sessions, read back: list for the picker, load for resume, delete and prune.
+// Files are `<data dir>\cli\sessions\<folder hash>\<id>.json` (written by AgentSession.save);
+// round 1 and phase 1 wrote them without `schemaVersion`, and those still load as version 1.
+
+import fs from "node:fs";
+import path from "node:path";
+import { fallbackTitle } from "../../../src/engine/title";
+import type { ContextSummary, Message } from "../../../src/engine/types";
+import { sessionDir } from "../agent/session";
+
+export const SESSION_SCHEMA_VERSION = 2;
+
+/** Bigger files are skipped, so one runaway file can't stall the picker or exhaust memory. */
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const PREVIEW_CHARS = 120;
+
+export interface StoredSession {
+  schemaVersion: number;
+  id: string;
+  folder: string;
+  createdAt: number;
+  updatedAt: number;
+  providerId: string;
+  modelId: string;
+  agent?: string;
+  title?: string;
+  summary?: ContextSummary;
+  compacted?: ContextSummary;
+  tokens?: { input: number; output: number };
+  messages: Message[];
+}
+
+export interface SessionMeta {
+  id: string;
+  file: string;
+  title: string;
+  updatedAt: number;
+  providerId: string;
+  modelId: string;
+  agent?: string;
+  messageCount: number;
+  preview: { user: string; assistant: string };
+}
+
+/** Folder of one session's undo snapshots: `<data dir>\cli\snapshots\<folder hash>\<session id>`. */
+export function snapshotDir(dataDir: string, folder: string, sessionId: string): string {
+  return path.join(dataDir, "cli", "snapshots", path.basename(sessionDir(dataDir, folder)), sessionId);
+}
+
+function textOf(m: Message | undefined): string {
+  if (!m) return "";
+  return m.parts
+    .map((p) => (p.type === "text" ? p.text : ""))
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function lastOf(messages: Message[], role: Message["role"]): Message | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === role) return messages[i];
+  return undefined;
+}
+
+/** Reads and parses one session file; errors name the file only (never the folder path). */
+async function readFile(file: string): Promise<StoredSession> {
+  const name = path.basename(file);
+  const stat = await fs.promises.stat(file);
+  if (stat.size > MAX_FILE_BYTES) throw new Error(`${name} is larger than 50 MB`);
+  let data: unknown;
+  try {
+    data = JSON.parse(await fs.promises.readFile(file, "utf8"));
+  } catch {
+    throw new Error(`${name} isn't a readable session file (the JSON is damaged)`);
+  }
+  if (!data || typeof data !== "object" || typeof (data as StoredSession).id !== "string" || !Array.isArray((data as StoredSession).messages)) {
+    throw new Error(`${name} isn't a session file`);
+  }
+  const s = data as StoredSession;
+  return { ...s, schemaVersion: typeof s.schemaVersion === "number" ? s.schemaVersion : 1 };
+}
+
+export async function loadSession(file: string): Promise<StoredSession> {
+  return readFile(file);
+}
+
+/** The sessions saved for `folder`, newest first. A file that can't be read is skipped with a warning. */
+export async function listSessions(dataDir: string, folder: string): Promise<{ sessions: SessionMeta[]; warnings: string[] }> {
+  const dir = sessionDir(dataDir, folder);
+  let names: string[];
+  try {
+    names = (await fs.promises.readdir(dir)).filter((n) => n.endsWith(".json"));
+  } catch {
+    return { sessions: [], warnings: [] };
+  }
+  const sessions: SessionMeta[] = [];
+  const warnings: string[] = [];
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      const s = await readFile(file);
+      const firstUser = s.messages.find((m) => m.role === "user");
+      let title = s.title?.trim() || fallbackTitle(textOf(firstUser));
+      if (s.schemaVersion > SESSION_SCHEMA_VERSION) title += " (newer version)";
+      sessions.push({
+        id: s.id,
+        file,
+        title,
+        updatedAt: s.updatedAt,
+        providerId: s.providerId,
+        modelId: s.modelId,
+        ...(s.agent ? { agent: s.agent } : {}),
+        messageCount: s.messages.length,
+        preview: {
+          user: textOf(lastOf(s.messages, "user")).slice(0, PREVIEW_CHARS),
+          assistant: textOf(lastOf(s.messages, "assistant")).slice(0, PREVIEW_CHARS),
+        },
+      });
+    } catch (e) {
+      warnings.push(`Skipped ${name}: ${e instanceof Error ? e.message.replace(name, "").trim() || "unreadable" : "unreadable"}`);
+    }
+  }
+  sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+  return { sessions, warnings };
+}
+
+/** Removes the session file and its undo snapshots. Missing pieces are fine. */
+export async function deleteSession(dataDir: string, folder: string, id: string): Promise<void> {
+  await fs.promises.rm(path.join(sessionDir(dataDir, folder), `${id}.json`), { force: true });
+  await fs.promises.rm(snapshotDir(dataDir, folder, id), { recursive: true, force: true });
+}
+
+/**
+ * Deletes the folder's sessions last updated more than `keepDays` days before `now`, except the ids
+ * in `keep` (the one being resumed). Returns how many went. Unreadable files are left alone.
+ */
+export async function pruneSessions(dataDir: string, folder: string, keepDays: number, keep: Set<string>, now: number = Date.now()): Promise<number> {
+  const { sessions } = await listSessions(dataDir, folder);
+  const cutoff = now - keepDays * 86_400_000;
+  let n = 0;
+  for (const s of sessions) {
+    if (s.updatedAt >= cutoff || keep.has(s.id)) continue;
+    await deleteSession(dataDir, folder, s.id);
+    n++;
+  }
+  return n;
+}

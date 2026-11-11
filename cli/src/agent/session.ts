@@ -23,6 +23,7 @@ import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
 import { resolveMentions, type ResolvedMentions } from "../mentions/resolve";
 import { maskSecrets } from "../settings/mask";
+import { SESSION_SCHEMA_VERSION } from "../sessions/store";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import type { ZSettings } from "../settings/schema";
 import { outputCaps, type OutputCaps } from "../tools/common";
@@ -132,6 +133,10 @@ export class AgentSession {
   private readonly createdAt: number;
   private model: ModelRef;
   private summary: ContextSummary | undefined;
+  /** Filled by later features (title after the first reply, the active agent, /compact); saved when set. */
+  private title: string | undefined;
+  private agent: string | undefined;
+  private compacted: ContextSummary | undefined;
   private abort: AbortController | undefined;
   private running: Promise<unknown> = Promise.resolve();
   private writing: Promise<unknown> = Promise.resolve();
@@ -501,13 +506,27 @@ export class AgentSession {
   /** Writes the whole session (atomically); writes are queued so the newest state lands last. */
   private save(): Promise<void> {
     const run = this.writing.then(() => {
+      // Tokens are summed from the assistant replies' reported usage.
+      let input = 0;
+      let output = 0;
+      for (const m of this.messages) {
+        if (m.role !== "assistant") continue;
+        input += m.meta?.tokensIn ?? 0;
+        output += m.meta?.tokensOut ?? 0;
+      }
       const data = {
+        schemaVersion: SESSION_SCHEMA_VERSION,
         id: this.id,
         folder: this.opts.folder,
         createdAt: this.createdAt,
         updatedAt: this.now(),
         providerId: this.model.providerId,
         modelId: this.model.modelId,
+        ...(this.agent ? { agent: this.agent } : {}),
+        ...(this.title ? { title: this.title } : {}),
+        ...(this.summary ? { summary: this.summary } : {}),
+        ...(this.compacted ? { compacted: this.compacted } : {}),
+        tokens: { input, output },
         messages: this.messages,
       };
       return writeFileAtomic(this.file, JSON.stringify(data) + "\n");
