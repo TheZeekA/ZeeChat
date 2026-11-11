@@ -12,6 +12,8 @@ export const GLYPH = {
   ellipsis: "…",
   item: "•",
   prompt: ">",
+  /** An `@file` attachment line in the transcript. */
+  attachment: "📎",
 } as const;
 
 export const COLOR = {

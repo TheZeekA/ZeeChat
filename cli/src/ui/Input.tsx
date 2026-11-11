@@ -7,11 +7,18 @@
 // it lists anything, Up/Down/Tab/Esc go to it, and a real Enter keypress runs its highlighted
 // command (submitted as `/name`) when the typed name starts it or it was picked with Up/Down;
 // any other Enter, including one that may be part of a paste, is handled here as above.
+//
+// With `files`, an `@` at a word start (start of the text or after whitespace, so not in an
+// email) opens the file picker for the word under the cursor: Up/Down/Tab/Esc go to it while it
+// lists anything, Tab inserts the highlighted file, and a real Enter keypress inserts it unless it
+// is already exactly what was typed. Esc closes only the picker.
 
 import { Box } from "ink";
-import { useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { CommandDef } from "../commands/registry";
+import type { HostClient } from "../host/client";
 import { CommandPalette, filterCommands, paletteRows, type PaletteControl } from "./CommandPalette";
+import { FilePicker, mentionText, type PickerControl } from "./FilePicker";
 import { useKeys, type Key } from "./keys";
 import { StyledLine, charWidth, seg, type Line } from "./lines";
 import { ACCENT, GLYPH } from "./theme";
@@ -30,12 +37,27 @@ export interface InputProps {
   placeholder?: string;
   /** The commands the palette offers (no palette without them). */
   commands?: CommandDef[];
-  /** Told when the palette opens and closes (it then has Esc and Tab). */
+  /** Told when the palette or the file picker opens and closes (it then has Esc and Tab). */
   onPalette?(open: boolean): void;
+  /** The `@` file picker's source (no picker without it); `hidden`: what read rules hide. */
+  files?: { root: string; host: Pick<HostClient, "invoke">; hidden?(abs: string): boolean };
 }
 
 /** What follows the `/` when the text is just `/` and a (partial) command name. */
 const paletteQuery = (text: string) => /^\/(\S*)$/.exec(text)?.[1];
+
+/**
+ * The `@` word under the cursor: it starts at the start of the text or after whitespace, and runs
+ * to the next whitespace. `query` is what follows the `@` up to the cursor (an opening quote dropped).
+ */
+export function mentionAt(text: string, cursor: number): { start: number; end: number; query: string } | undefined {
+  let start = cursor;
+  while (start > 0 && !/\s/.test(text[start - 1])) start--;
+  if (text[start] !== "@") return undefined;
+  let end = cursor;
+  while (end < text.length && !/\s/.test(text[end])) end++;
+  return { start, end, query: text.slice(start + 1, cursor).replace(/^"/, "") };
+}
 
 interface Editor {
   text: string;
@@ -131,7 +153,7 @@ function rows(ed: Editor, width: number, showCursor: boolean): { rows: Line[]; c
   return { rows: out, cursorRow };
 }
 
-export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette }: InputProps) {
+export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, files }: InputProps) {
   const ed = useRef<Editor>({ text: "", cursor: 0 });
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const pending = useRef<NodeJS.Timeout | undefined>(undefined);
@@ -148,14 +170,37 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
   const query = commands ? paletteQuery(ed.current.text) : undefined;
   const matches = query !== undefined && !dismissed.current ? filterCommands(query, commands!) : [];
   const paletteOpen = active && matches.length > 0;
+
+  /** Esc closed the picker for the `@` word starting here; it opens again for another word. */
+  const pickerDismissed = useRef<number | undefined>(undefined);
+  const picker = useRef<PickerControl | null>(null);
+  const [fileMatches, setFileMatches] = useState(0);
+  const onFileMatches = useCallback((n: number) => setFileMatches(n), []);
+  const mention = files && !paletteOpen ? mentionAt(ed.current.text, ed.current.cursor) : undefined;
+  if (!mention) pickerDismissed.current = undefined;
+  const pickerShown = active && !!mention && pickerDismissed.current !== mention.start;
+  const pickerOpen = pickerShown && fileMatches > 0;
+
   const paletteRef = useRef(paletteOpen);
-  paletteRef.current = paletteOpen;
+  paletteRef.current = paletteOpen || pickerOpen;
+  const pickerRef = useRef(pickerOpen);
+  pickerRef.current = pickerOpen;
   /** An Enter now may still be part of a paste (it waits, as in round 1). */
   const holdEnter = () => !!pending.current || Date.now() - lastChunk.current < PASTE_MS;
 
   useEffect(() => {
-    onPalette?.(paletteOpen);
-  }, [paletteOpen, onPalette]);
+    onPalette?.(paletteOpen || pickerOpen);
+  }, [paletteOpen, pickerOpen, onPalette]);
+
+  /** Replaces the `@` word under the cursor with the picked path and a space. */
+  const pickFile = (rel: string) => {
+    const { text, cursor } = ed.current;
+    const m = mentionAt(text, cursor);
+    if (!m) return;
+    const ins = mentionText(rel) + (/^\s/.test(text.slice(m.end)) ? "" : " ");
+    ed.current = { text: text.slice(0, m.start) + ins + text.slice(m.end), cursor: m.start + ins.length + (/^\s/.test(text.slice(m.end)) ? 1 : 0) };
+    bump();
+  };
 
   const pickCommand = (c: CommandDef) => {
     const text = `/${c.name}`;
@@ -187,7 +232,8 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
     if (paletteRef.current) {
       // The palette's keys (it has its own handler).
       if (k.kind === "up" || k.kind === "down" || k.kind === "tab" || k.kind === "escape") return;
-      if (k.kind === "enter" && info.alone && !holdEnter() && palette.current?.enter()) return;
+      const popup = pickerRef.current ? picker.current : palette.current;
+      if (k.kind === "enter" && info.alone && !holdEnter() && popup?.enter()) return;
     }
     if (k.kind === "text") {
       settle(true);
@@ -218,7 +264,7 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
     : rows(ed.current, width, active);
   const first = Math.max(0, Math.min(view.cursorRow - maxRows + 1, view.rows.length - maxRows));
   const shown = view.rows.slice(first, first + maxRows);
-  const total = shown.length + (paletteOpen ? paletteRows(matches.length) : 0);
+  const total = shown.length + (paletteOpen ? paletteRows(matches.length) : 0) + (pickerOpen ? fileMatches : 0);
 
   useEffect(() => {
     onRows?.(total);
@@ -243,6 +289,23 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
           }}
           onCancel={() => {
             dismissed.current = true;
+            bump();
+          }}
+        />
+      )}
+      {pickerShown && files && (
+        <FilePicker
+          query={mention!.query}
+          root={files.root}
+          host={files.host}
+          {...(files.hidden ? { hidden: files.hidden } : {})}
+          width={width}
+          active={pickerOpen}
+          control={picker}
+          onMatches={onFileMatches}
+          onPick={pickFile}
+          onCancel={() => {
+            pickerDismissed.current = mention!.start;
             bump();
           }}
         />

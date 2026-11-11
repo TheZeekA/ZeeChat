@@ -15,12 +15,13 @@ import { runTurn, type LiveState, type RunnerDeps } from "../../../src/engine/ru
 import { summarizeMessages } from "../../../src/engine/summarize";
 import { enabledTools } from "../../../src/engine/tools/registry";
 import type { Tool } from "../../../src/engine/tools/types";
-import type { ContextSummary, Conversation, Message, ProviderAdapter, ProviderKind } from "../../../src/engine/types";
+import type { ContextSummary, Conversation, Message, Part, ProviderAdapter, ProviderKind } from "../../../src/engine/types";
 import type { LoadedConfig } from "../config/load";
 import { agentConvParams, smallContextWarning } from "../config/model";
 import { writeFileAtomic, type ModelRef } from "../config/state";
 import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
+import { resolveMentions, type ResolvedMentions } from "../mentions/resolve";
 import { maskSecrets } from "../settings/mask";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import type { ZSettings } from "../settings/schema";
@@ -39,6 +40,8 @@ export interface SessionUi {
 export interface SendOptions {
   /** The model for this one turn (a custom command's `model`); the session's model is unchanged. */
   model?: ModelRef;
+  /** Added to the user message after its text (`@file` mentions resolved with `attach`). */
+  attachments?: Part[];
 }
 
 export interface AgentSessionOptions {
@@ -205,6 +208,23 @@ export class AgentSession {
   }
 
   /**
+   * Resolves `@file` mentions for a turn on `model` (default: the session's): its `vision` decides
+   * whether images attach, `tool_output` caps the text, and the session's gate asks for paths
+   * outside the folder and applies the read rules (Esc denies an open prompt, as in a turn).
+   */
+  async attach(paths: string[], model: ModelRef = this.model): Promise<ResolvedMentions> {
+    const info = this.opts.config.providers.find((p) => p.cfg.id === model.providerId)?.cfg.models.find((m) => m.id === model.modelId);
+    const r = await resolveMentions(paths, {
+      root: this.opts.folder,
+      host: this.opts.host,
+      gate: this.gate,
+      vision: info?.vision === true,
+      toolOutput: { max_lines: this.caps.maxLines, max_bytes: this.caps.maxBytes },
+    });
+    return { ...r, notices: r.notices.map((n) => this.mask(n)) };
+  }
+
+  /**
    * Runs `command` with the session's shell tool, asking the gate first exactly like the agent's
    * own calls, and returns the tool's result: the output, or the denial text (a custom command's
    * `` !`command` ``). stop() ends it, and its prompt, like a turn.
@@ -287,13 +307,13 @@ export class AgentSession {
     const abort = new AbortController();
     this.abort = abort;
     try {
-      await this.runOne(text, ui, abort, opts.model ?? this.model);
+      await this.runOne(text, ui, abort, opts.model ?? this.model, opts.attachments ?? []);
     } finally {
       if (this.abort === abort) this.abort = undefined;
     }
   }
 
-  private async runOne(text: string, ui: SessionUi, abort: AbortController, model: ModelRef): Promise<void> {
+  private async runOne(text: string, ui: SessionUi, abort: AbortController, model: ModelRef, attachments: Part[]): Promise<void> {
     const { config } = this.opts;
     const entry = config.providers.find((p) => p.cfg.id === model.providerId);
     const info = entry?.cfg.models.find((m) => m.id === model.modelId);
@@ -332,7 +352,7 @@ export class AgentSession {
       conversationId: this.id,
       role: "user",
       createdAt: this.now(),
-      parts: [{ type: "text", text }],
+      parts: [{ type: "text", text }, ...attachments],
       ...(this.messages.length ? { parentId: this.messages[this.messages.length - 1].id } : {}),
     };
     this.messages.push(user);
