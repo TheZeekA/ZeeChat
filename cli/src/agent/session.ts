@@ -36,6 +36,11 @@ export interface SessionUi {
   onNotice(text: string): void;
 }
 
+export interface SendOptions {
+  /** The model for this one turn (a custom command's `model`); the session's model is unchanged. */
+  model?: ModelRef;
+}
+
 export interface AgentSessionOptions {
   folder: string;
   config: LoadedConfig;
@@ -184,15 +189,38 @@ export class AgentSession {
     this.model = { ...m };
   }
 
-  /** Runs one user turn. Resolves when the turn has ended (answered, stopped or failed). */
-  async send(text: string, ui: SessionUi): Promise<void> {
+  /**
+   * Runs one user turn. Resolves when the turn has ended (answered, stopped or failed).
+   * `opts.model` is used for this turn only (a custom command's `model`).
+   */
+  async send(text: string, ui: SessionUi, opts: SendOptions = {}): Promise<void> {
     const stops = this.stops;
-    const turn = this.running.then(() => (stops === this.stops ? this.turn(text, this.maskedUi(ui)) : undefined));
+    const turn = this.running.then(() => (stops === this.stops ? this.turn(text, this.maskedUi(ui), opts) : undefined));
     this.running = turn.catch(() => {});
     try {
       await turn;
     } catch (e) {
       throw new Error(this.mask(e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  /**
+   * Runs `command` with the session's shell tool, asking the gate first exactly like the agent's
+   * own calls, and returns the tool's result: the output, or the denial text (a custom command's
+   * `` !`command` ``). stop() ends it, and its prompt, like a turn.
+   */
+  async runShell(command: string): Promise<string> {
+    const shell = this.baseTools.find((t) => t.definition.name === "shell");
+    if (!shell) return "Error: the shell tool isn't available";
+    await this.running;
+    const abort = new AbortController();
+    this.abort = abort;
+    try {
+      return await shell.run({ command }, { settings: this.opts.config.settings, signal: abort.signal });
+    } catch (e) {
+      return `Error: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      if (this.abort === abort) this.abort = undefined;
     }
   }
 
@@ -254,20 +282,19 @@ export class AgentSession {
     }
   }
 
-  private async turn(text: string, ui: SessionUi): Promise<void> {
+  private async turn(text: string, ui: SessionUi, opts: SendOptions): Promise<void> {
     // Set before anything else, so a stop during the steps below is not lost.
     const abort = new AbortController();
     this.abort = abort;
     try {
-      await this.runOne(text, ui, abort);
+      await this.runOne(text, ui, abort, opts.model ?? this.model);
     } finally {
       if (this.abort === abort) this.abort = undefined;
     }
   }
 
-  private async runOne(text: string, ui: SessionUi, abort: AbortController): Promise<void> {
+  private async runOne(text: string, ui: SessionUi, abort: AbortController, model: ModelRef): Promise<void> {
     const { config } = this.opts;
-    const model = this.model;
     const entry = config.providers.find((p) => p.cfg.id === model.providerId);
     const info = entry?.cfg.models.find((m) => m.id === model.modelId);
     if (!entry || !info) {

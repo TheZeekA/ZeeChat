@@ -2,8 +2,16 @@
 // sends. Enter that comes in the same chunk as text (or right after a multi-character chunk) waits
 // PASTE_MS: if more text follows, it was a line break inside a paste that the terminal split.
 
+//
+// With `commands`, text that is just `/` and a name opens the command palette below the box: while
+// it lists anything, Up/Down/Tab/Esc go to it, and a real Enter keypress runs its highlighted
+// command (submitted as `/name`) when the typed name starts it or it was picked with Up/Down;
+// any other Enter, including one that may be part of a paste, is handled here as above.
+
 import { Box } from "ink";
 import { useEffect, useReducer, useRef } from "react";
+import type { CommandDef } from "../commands/registry";
+import { CommandPalette, filterCommands, paletteRows, type PaletteControl } from "./CommandPalette";
 import { useKeys, type Key } from "./keys";
 import { StyledLine, charWidth, seg, type Line } from "./lines";
 import { ACCENT, GLYPH } from "./theme";
@@ -20,7 +28,14 @@ export interface InputProps {
   /** Told how many rows the box takes, for the layout. */
   onRows?(rows: number): void;
   placeholder?: string;
+  /** The commands the palette offers (no palette without them). */
+  commands?: CommandDef[];
+  /** Told when the palette opens and closes (it then has Esc and Tab). */
+  onPalette?(open: boolean): void;
 }
+
+/** What follows the `/` when the text is just `/` and a (partial) command name. */
+const paletteQuery = (text: string) => /^\/(\S*)$/.exec(text)?.[1];
 
 interface Editor {
   text: string;
@@ -116,15 +131,37 @@ function rows(ed: Editor, width: number, showCursor: boolean): { rows: Line[]; c
   return { rows: out, cursorRow };
 }
 
-export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder }: InputProps) {
+export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette }: InputProps) {
   const ed = useRef<Editor>({ text: "", cursor: 0 });
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const pending = useRef<NodeJS.Timeout | undefined>(undefined);
   const lastChunk = useRef(0);
   const submitRef = useRef(onSubmit);
   submitRef.current = onSubmit;
+  /** Esc closed the palette; it stays closed until the text stops starting with `/`. */
+  const dismissed = useRef(false);
+  const palette = useRef<PaletteControl | null>(null);
 
   useEffect(() => () => clearTimeout(pending.current), []);
+
+  if (!ed.current.text.startsWith("/")) dismissed.current = false;
+  const query = commands ? paletteQuery(ed.current.text) : undefined;
+  const matches = query !== undefined && !dismissed.current ? filterCommands(query, commands!) : [];
+  const paletteOpen = active && matches.length > 0;
+  const paletteRef = useRef(paletteOpen);
+  paletteRef.current = paletteOpen;
+  /** An Enter now may still be part of a paste (it waits, as in round 1). */
+  const holdEnter = () => !!pending.current || Date.now() - lastChunk.current < PASTE_MS;
+
+  useEffect(() => {
+    onPalette?.(paletteOpen);
+  }, [paletteOpen, onPalette]);
+
+  const pickCommand = (c: CommandDef) => {
+    const text = `/${c.name}`;
+    ed.current = submitRef.current(text) !== false ? { text: "", cursor: 0 } : { text, cursor: text.length };
+    bump();
+  };
 
   const submit = () => {
     const { text, cursor } = ed.current;
@@ -145,8 +182,13 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
     else submit();
   };
 
-  useKeys((k) => {
+  useKeys((k, info) => {
     const now = Date.now();
+    if (paletteRef.current) {
+      // The palette's keys (it has its own handler).
+      if (k.kind === "up" || k.kind === "down" || k.kind === "tab" || k.kind === "escape") return;
+      if (k.kind === "enter" && info.alone && !holdEnter() && palette.current?.enter()) return;
+    }
     if (k.kind === "text") {
       settle(true);
       ed.current = edit(ed.current, k);
@@ -176,16 +218,35 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
     : rows(ed.current, width, active);
   const first = Math.max(0, Math.min(view.cursorRow - maxRows + 1, view.rows.length - maxRows));
   const shown = view.rows.slice(first, first + maxRows);
+  const total = shown.length + (paletteOpen ? paletteRows(matches.length) : 0);
 
   useEffect(() => {
-    onRows?.(shown.length);
-  }, [shown.length, onRows]);
+    onRows?.(total);
+  }, [total, onRows]);
 
   return (
     <Box flexDirection="column" width={width}>
       {shown.map((r, i) => (
         <StyledLine key={i} line={r} />
       ))}
+      {paletteOpen && (
+        <CommandPalette
+          query={query ?? ""}
+          commands={commands!}
+          width={width}
+          control={palette}
+          onPick={pickCommand}
+          onComplete={(c) => {
+            const text = `/${c.name} `;
+            ed.current = { text, cursor: text.length };
+            bump();
+          }}
+          onCancel={() => {
+            dismissed.current = true;
+            bump();
+          }}
+        />
+      )}
     </Box>
   );
 }
