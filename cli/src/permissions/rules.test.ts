@@ -135,6 +135,58 @@ describe("evaluate", () => {
     expect(evaluate("fetch_url", "https://evil.example.com/x", layers, true)).toEqual({});
   });
 
+  it("code options with attached values always ask", () => {
+    const layers = [layer({ shell: { "python tools/gen.py*": "allow", "node scripts/b.js*": "allow" } })];
+    for (const cmd of [
+      "python tools/gen.py -u -c'print(1)'",
+      'python tools/gen.py -u -c"print(1)"',
+      "node scripts/b.js --no-warnings -r./x.js",
+      "node scripts/b.js --require=./x.js",
+      "node scripts/b.js --import=./x.mjs",
+      "node scripts/b.js -Ic",
+    ]) {
+      expect(evaluate("shell", cmd, layers, true), cmd).toEqual({});
+    }
+  });
+
+  it("quoted program paths and an option as second word are refused for runtimes", () => {
+    const w = validateRules(
+      layer({ shell: { '"C:\\Program Files\\nodejs\\node.exe" *.js': "allow", "py -3 *": "allow", "python -u *": "allow", "npm test*": "allow", '"C:\\x y\\tool.exe" run*': "allow" } }, "s.json"),
+    );
+    expect(w).toEqual([
+      's.json: ""C:\\Program Files\\nodejs\\node.exe" *.js" would allow any node command; name the full command instead.',
+      's.json: "py -3 *" would allow any py command; name the full command instead.',
+      's.json: "python -u *" would allow any python command; name the full command instead.',
+    ]);
+    const layers = [layer({ shell: { "python -u *": "allow" } })];
+    expect(evaluate("shell", "python -u -c'print(1)'", layers, true)).toEqual({});
+  });
+
+  it("fetch_url patterns are normalised like the URL", () => {
+    const exact = [layer({ fetch_url: { "https://evil.com": "deny" } })];
+    expect(evaluate("fetch_url", "https://evil.com", exact, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("fetch_url", "https://EVIL.com:443/", exact, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("fetch_url", "https://u:p@evil.com/x", exact, true)).toEqual({});
+    const star = [layer({ fetch_url: { "HTTPS://Evil.COM:443*": "deny" } })];
+    expect(evaluate("fetch_url", "https://u:p@evil.com/x", star, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("fetch_url", "https://evil.com", star, true)).toMatchObject({ effect: "deny" });
+    // No path in the pattern's prefix: it still matches longer host names, never less.
+    expect(evaluate("fetch_url", "https://evil.com.example.io/", star, true)).toMatchObject({ effect: "deny" });
+    // Allow URL patterns keep `*` as any characters.
+    expect(evaluate("fetch_url", "https://docs.example/abc", [layer({ fetch_url: { "https://docs.example/a*": "allow" } })], true)).toMatchObject({ effect: "allow" });
+  });
+
+  it("a literal path naming a folder covers everything in it", () => {
+    const layers = [layer({ read: { secrets: "deny", "src/gen": "ask", "C:/data/private": "deny" } })];
+    expect(evaluate("read", "secrets", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("read", "secrets/x", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("read", "a/secrets/x", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("read", "a/secretsx/y", layers, true)).toEqual({});
+    expect(evaluate("read", "src/gen/x.ts", layers, true)).toMatchObject({ effect: "ask" });
+    expect(evaluate("read", "lib/src/gen/x.ts", layers, true)).toEqual({});
+    expect(evaluate("read", "C:/Data/Private/a.txt", layers, true)).toMatchObject({ effect: "deny" });
+  });
+
   it("edit glob src/** allows src/a/b.ts not lib/x.ts", () => {
     const layers = [layer({ edit: { "src/**": "allow" } })];
     expect(evaluate("edit", "src/a/b.ts", layers, true)).toMatchObject({ effect: "allow", rule: "src/**" });

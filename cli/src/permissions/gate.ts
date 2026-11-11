@@ -237,6 +237,14 @@ export class Gate implements PermissionGate {
     return effect === "deny" || effect === "ask";
   }
 
+  /**
+   * True when any read deny or ask rule exists, so a search or listing may have left files out.
+   * It depends only on the rules, never on what a search found (that would reveal hidden files).
+   */
+  hasReadLimits(): boolean {
+    return this.layers.some((l) => ruleEntries(l).some((e) => e.tool === "read" && e.effect !== "allow"));
+  }
+
   /** Allows without queueing unless a rule denies (refused) or asks (prompts, once or deny). */
   private byRule(tool: RuleTool, subject: string, req: Omit<PromptRequest, "options">): Promise<Decision> {
     const hit = this.check(tool, subject);

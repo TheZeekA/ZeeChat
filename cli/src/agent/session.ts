@@ -305,6 +305,7 @@ export class AgentSession {
       ...(gate.askTool ? { askTool: (tool: string, subject: string) => race(() => gate.askTool!(tool, subject)) } : {}),
       ...(gate.askRead ? { askRead: (tool: string, file: string) => race(() => gate.askRead!(tool, file)) } : {}),
       ...(gate.readHidden ? { readHidden: (file: string) => gate.readHidden!(file) } : {}),
+      ...(gate.hasReadLimits ? { hasReadLimits: () => gate.hasReadLimits!() } : {}),
       cancelPending: () => gate.cancelPending?.(),
     };
   }

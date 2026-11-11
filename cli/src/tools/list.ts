@@ -23,7 +23,7 @@ export function createListTool(deps: FileToolDeps): Tool {
       const g = await guardPath(deps.root, deps.permissions, "list", strArg(args, "path") || ".");
       if (!g.ok) return g.result;
       try {
-        const { kept: entries, note } = withoutHidden(deps.permissions, await fs.readdir(g.abs, { withFileTypes: true }), (e) => path.join(g.abs, e.name));
+        const { kept: entries, note } = withoutHidden(deps.permissions, await fs.readdir(g.abs, { withFileTypes: true }), (e) => path.join(g.abs, e.name), "listed");
         const tail = note ? `\n\n${note}` : "";
         const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
         const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort(byName);
