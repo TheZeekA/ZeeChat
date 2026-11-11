@@ -108,3 +108,56 @@ describe("Input", () => {
     expect(lastFrame()).not.toContain("zzz");
   });
 });
+
+describe("Up/Down and the transcript's focus", () => {
+  const host = { invoke: async <T,>(): Promise<T> => ({ files: ["src/app.ts", "src/map.ts"], truncated: false }) as T };
+
+  it("go to the transcript only while the box is empty, judged key by key within a chunk", async () => {
+    const onEmptyArrow = vi.fn();
+    const { stdin } = render(<Input active width={60} onSubmit={() => {}} onEmptyArrow={onEmptyArrow} />);
+    await tick(10);
+    stdin.write("\x1b[A");
+    await tick(10);
+    stdin.write("\x1b[B");
+    await tick(10);
+    expect(onEmptyArrow.mock.calls).toEqual([[-1], [1]]);
+    stdin.write("x");
+    await tick(10);
+    stdin.write("\x1b[A");
+    await tick(10);
+    expect(onEmptyArrow).toHaveBeenCalledTimes(2);
+    // Backspace and Up in one chunk: the box is empty by the time Up is read.
+    stdin.write("\x1b[F");
+    await tick(10);
+    stdin.write("\x7f\x1b[A");
+    await tick(10);
+    expect(onEmptyArrow).toHaveBeenCalledTimes(3);
+    // Enter and Up in one chunk: sent, then Up goes to the transcript.
+    const onSubmit = vi.fn();
+    const r2 = render(<Input active width={60} onSubmit={onSubmit} onEmptyArrow={onEmptyArrow} />);
+    await tick(10);
+    r2.stdin.write("hi");
+    await tick(60);
+    r2.stdin.write("\r\x1b[A");
+    await tick(60);
+    expect(onSubmit).toHaveBeenCalledWith("hi");
+    expect(onEmptyArrow).toHaveBeenCalledTimes(4);
+  });
+
+  it("go to the file picker while it is open", async () => {
+    const onEmptyArrow = vi.fn();
+    const onSubmit = vi.fn();
+    const { stdin } = render(<Input active width={60} onSubmit={onSubmit} onEmptyArrow={onEmptyArrow} files={{ root: "C:\\updown", host }} />);
+    await tick(10);
+    stdin.write("@");
+    await tick(40);
+    stdin.write("\x1b[B");
+    await tick(20);
+    stdin.write("\r");
+    await tick(60);
+    stdin.write("\r");
+    await tick(60);
+    expect(onEmptyArrow).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledWith(expect.stringMatching(/^@src\/map\.ts\s*$/));
+  });
+});

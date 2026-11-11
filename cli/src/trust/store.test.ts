@@ -30,6 +30,8 @@ describe("TrustStore", () => {
     await b.load();
     expect(b.status("c:\\PROJ\\", [allow])).toBe("trusted");
     expect(b.status("C:\\Other", [allow])).toBe("untrusted");
+    expect(b.has("c:\\PROJ\\")).toBe(true);
+    expect(b.has("C:\\Other")).toBe(false);
 
     const raw = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, { hash: string; parts: RiskyPart[] }>;
     const entry = raw[path.resolve("C:\\Proj").toLowerCase()];

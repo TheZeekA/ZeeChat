@@ -378,6 +378,97 @@ describe("screen polish", () => {
     expect(lastFrame()).toMatch(/partial\s*\n\s*⊘ Stopped/);
   });
 
+  it("a failed turn or a full context is not marked as stopped", async () => {
+    const failing = (): SessionLike => ({
+      send: async () => Promise.reject(new Error("network down")),
+      stop() {},
+      setModel() {},
+      async dispose() {},
+    });
+    const a = render(<App folder="C:\\p" models={MODELS} initialModel={MODEL} createSession={failing} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} />);
+    await tick(10);
+    await type(a.stdin, "go");
+    expect(a.lastFrame()).toContain("network down");
+    expect(a.lastFrame()).not.toContain("Stopped");
+    a.unmount();
+    const b = render(
+      <App
+        folder="C:\\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => ({
+          async send(_t: string, ui: SessionUi) {
+            ui.onAssistant({ ...reply("partial"), meta: { error: "The conversation is too long for this model's context window." } });
+          },
+          stop() {},
+          setModel() {},
+          async dispose() {},
+        })}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+      />,
+    );
+    await tick(10);
+    await type(b.stdin, "go");
+    expect(b.lastFrame()).toContain("context window");
+    expect(b.lastFrame()).not.toContain("Stopped");
+  });
+
+  it("Up/Down go to the command palette while it is open, not to the transcript", async () => {
+    const { stdin, lastFrame } = polishApp([editCall("c1", "a.ts", "alpha-old", "alpha-new"), editCall("c2", "b.ts", "beta-old", "beta-new")]);
+    await tick(10);
+    await type(stdin, "go");
+    stdin.write("/");
+    await tick(40);
+    expect(lastFrame()).toContain("/help");
+    stdin.write("\x1b[A");
+    await tick(20);
+    stdin.write("\x1b[A");
+    await tick(20);
+    stdin.write("\x1b");
+    await tick(20);
+    stdin.write("\x7f");
+    await tick(20);
+    // No block was focused by those Ups: Tab opens the latest one, not the first.
+    stdin.write("\t");
+    await tick(20);
+    expect(lastFrame()).toContain("+beta-new");
+    expect(lastFrame()).not.toContain("alpha-new");
+  });
+
+  it("counts a running shell command's seconds, then shows the time it took", async () => {
+    let finish: (() => void) | undefined;
+    const shell = (status: "running" | "done"): Message => ({
+      ...reply(""),
+      parts: [{ type: "tool_call", id: "s1", name: "shell", args: { command: "npm test" }, status, ...(status === "done" ? { result: "Exit code: 0\nok" } : {}) }],
+    });
+    const session = (): SessionLike => ({
+      send: (_t: string, ui: SessionUi) =>
+        new Promise<void>((res) => {
+          ui.onAssistant(shell("running"));
+          finish = () => {
+            ui.onAssistant(shell("done"));
+            res();
+          };
+        }),
+      stop() {},
+      setModel() {},
+      async dispose() {},
+    });
+    const { stdin, lastFrame } = render(
+      <App folder="C:\\p" models={MODELS} initialModel={MODEL} createSession={session} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} />,
+    );
+    await tick(10);
+    await type(stdin, "go");
+    expect(lastFrame()).toMatch(/shell {2}npm test +0s/);
+    await tick(1150);
+    expect(lastFrame()).toMatch(/shell {2}npm test +1s/);
+    finish!();
+    await tick(40);
+    expect(lastFrame()).toMatch(/npm test +exit 0 · 1s/);
+  });
+
   it("Tab toggles only the focused block", async () => {
     const { stdin, lastFrame } = polishApp([
       { type: "reasoning", text: "secret plan" },
