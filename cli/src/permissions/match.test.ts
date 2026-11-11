@@ -191,3 +191,23 @@ describe("interpreter code options", () => {
     expect(hasCodeFlag("ls -c")).toBe(false);
   });
 });
+
+describe("code options with attached values", () => {
+  it("are found whatever follows the letters", () => {
+    for (const cmd of [
+      "python -u -c'print(1)'",
+      'python -u -c"print(1)"',
+      "node --no-warnings -r./x.js a.js",
+      "node --require=./x.js a.js",
+      "node --evalx",
+      "node --import=./x.mjs a.js",
+      "node --loader=./l.mjs a.js",
+      "python '-c' x",
+      "python -Wd -c x",
+    ]) {
+      expect(hasCodeFlag(cmd), cmd).toBe(true);
+    }
+    expect(hasCodeFlag("python -u -3 x.py")).toBe(false);
+    expect(hasCodeFlag("node --no-warnings a.js")).toBe(false);
+  });
+});

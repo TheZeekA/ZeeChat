@@ -40,7 +40,7 @@ export function createGlobTool(deps: FileToolDeps): Tool {
           pattern,
           limit: LIMIT,
         });
-        const { kept, note } = withoutHidden(deps.permissions, r.files, (f) => path.join(g.abs, f));
+        const { kept, note } = withoutHidden(deps.permissions, r.files, (f) => path.join(g.abs, f), "listed");
         const tail = note ? `\n\n${note}` : "";
         if (kept.length === 0) return `No files found.${tail}`;
         const out = kept.map((f) => joinShown(g.shown, g.abs, g.inside, f)).join("\n");

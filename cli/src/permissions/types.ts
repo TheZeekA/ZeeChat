@@ -19,6 +19,8 @@ export interface PermissionGate {
    * results (never prompting per file).
    */
   readHidden?(path: string): boolean;
+  /** True when any read deny/ask rule exists (searches then say hidden files aren't searched). */
+  hasReadLimits?(): boolean;
   /** Denies the open prompt and any queued asks (the turn was stopped). */
   cancelPending?(): void;
   /** Forgets this session's approvals (a fresh session started); saved shell rules stay. */
