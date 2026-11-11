@@ -27,12 +27,12 @@ import { PermissionStore } from "./permissions/store";
 import { globalSettingsPath } from "./settings/discover";
 import { configInit, configPathLines, writeStarter } from "./settings/init";
 import { loadSettings } from "./settings/load";
-import { maskSecrets } from "./settings/mask";
+import { SecretBook } from "./settings/secretBook";
 import { SETTINGS_FILE } from "./settings/schema";
 import { writeThemeSetting } from "./settings/writeTheme";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
-import { checkTrust, effectiveSettings, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
+import { checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
 import { openInEditor } from "./trust/open";
 import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
@@ -171,10 +171,19 @@ function askTrust(check: TrustCheck, look: Look, onMount: (screen: Instance | un
   });
 }
 
+/**
+ * Every secret this process has seen (each settings load, every provider's key and header values):
+ * anything printed, an error or a crash's stack included, is masked with all of them.
+ */
+const seenSecrets = new SecretBook();
+
 /** For printed output: no control characters, known secrets masked. */
-function printable(text: string, secrets: Set<string>): string {
-  return maskSecrets(clean(text), secrets);
+function printable(text: string): string {
+  return seenSecrets.mask(clean(text));
 }
+
+/** An error for stderr, masked (its message or stack can echo a token). */
+const errLine = (e: unknown) => `zeechat: ${printable(errText(e))}\n`;
 
 /** `--check-settings`: the settings files' warnings and the folder's trust status, then exit. */
 async function checkSettings(folder: string): Promise<number> {
@@ -183,17 +192,18 @@ async function checkSettings(folder: string): Promise<number> {
     host = HostClient.start(hostExePath());
     setHost(host);
   } catch (e) {
-    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    process.stderr.write(errLine(e));
     return 1;
   }
   try {
     const dataDir = await host.invoke<string>("app_data_dir");
     // Never trusts anything: the project file is read as for an untrusted folder (R4).
     const loaded = await loadSettings({ folder, dataDir });
-    const out = (s: string) => process.stdout.write(printable(s, loaded.secretValues) + "\n");
+    seenSecrets.add(loaded.secretValues);
+    const out = (s: string) => process.stdout.write(printable(s) + "\n");
     for (const s of loaded.sources) out(`settings (${s.scope}): ${s.path}`);
     if (loaded.sources.length === 0) out("settings: no settings files");
-    for (const w of loaded.warnings) process.stderr.write(printable(w, loaded.secretValues) + "\n");
+    for (const w of loaded.warnings) process.stderr.write(printable(w) + "\n");
     const store = new TrustStore(path.join(dataDir, "cli", "trust.json"));
     await store.load();
     const check = await checkTrust(loaded, folder, store);
@@ -202,7 +212,7 @@ async function checkSettings(folder: string): Promise<number> {
     out(`theme: ${String(effectiveSettings(loaded).theme)}`);
     return 0;
   } catch (e) {
-    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    process.stderr.write(errLine(e));
     return 1;
   } finally {
     await Promise.race([host.stop().catch(() => {}), delay(3000)]);
@@ -216,7 +226,7 @@ async function configCommand(args: Extract<Args, { kind: "config-init" | "config
     host = HostClient.start(hostExePath());
     setHost(host);
   } catch (e) {
-    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    process.stderr.write(errLine(e));
     return 1;
   }
   try {
@@ -235,7 +245,7 @@ async function configCommand(args: Extract<Args, { kind: "config-init" | "config
     out(`Every setting in it is a comment until you remove the //; inside zeechat, /config shows what is in effect.`);
     return 0;
   } catch (e) {
-    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    process.stderr.write(errLine(e));
     return 1;
   } finally {
     await Promise.race([host.stop().catch(() => {}), delay(3000)]);
@@ -282,7 +292,7 @@ async function main(argv: string[]): Promise<number> {
     setHost(host);
     dataDir = await host.invoke<string>("app_data_dir");
   } catch (e) {
-    process.stderr.write(`zeechat: ${errText(e)}\n${REINSTALL}\n`);
+    process.stderr.write(`${errLine(e)}${REINSTALL}\n`);
     return 1;
   }
   // ---- exit paths: registered before the screen first changes (the trust screen), so every way
@@ -302,7 +312,8 @@ async function main(argv: string[]): Promise<number> {
         // already gone
       }
       leaveScreen();
-      if (message) process.stderr.write(message + "\n");
+      // Every way out is masked: a crash's stack or the backend's message can echo a token.
+      if (message) process.stderr.write(seenSecrets.mask(message) + "\n");
       const cleanup = (async () => {
         await Promise.all([...sessions].map((s) => s.dispose().catch(() => {})));
         if (mcpConfig) await stopMcp(mcpConfig, mcpSettings).catch(() => {});
@@ -322,7 +333,7 @@ async function main(argv: string[]): Promise<number> {
   process.on("SIGHUP", () => exitWith(129));
   const crash = (e: unknown) => {
     leaveScreen();
-    exitWith(1, `zeechat: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+    exitWith(1, seenSecrets.mask(`zeechat: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`));
   };
   process.on("uncaughtException", crash);
   process.on("unhandledRejection", crash);
@@ -361,7 +372,9 @@ async function main(argv: string[]): Promise<number> {
   let settings = effectiveSettings(loadedSettings);
   setMouse(mouseEnabled(settings.tui?.mouse, process.env));
   const origins = settingsOrigins(loadedSettings);
-  const masked = (text: string) => maskSecrets(text, loadedSettings.secretValues);
+  // The union of every load's secrets and every provider's key and header values (see SecretBook).
+  seenSecrets.add(loadedSettings.secretValues);
+  const masked = (text: string) => seenSecrets.mask(text);
 
   // ---- settings, providers and the model ----
   let config: LoadedConfig & { warnings: string[] };
@@ -372,6 +385,8 @@ async function main(argv: string[]): Promise<number> {
   }
   mcpConfig = config;
   mcpSettings = settings.mcp;
+  // The desktop providers' keys and header values too: they never pass through the settings files.
+  seenSecrets.addProviders(config.providers);
   const models = modelChoices(config);
   if (models.length === 0) {
     return quit(1, masked([...loadedSettings.warnings, ...config.warnings, "No models found. Open the ZeeChat app and add a provider first."].join("\n")));
@@ -391,7 +406,7 @@ async function main(argv: string[]): Promise<number> {
   try {
     await store.load();
   } catch (e) {
-    notices.push(`Couldn't read the saved shell permissions (${errText(e)}); none apply this session.`);
+    notices.push(masked(`Couldn't read the saved shell permissions (${errText(e)}); none apply this session.`));
   }
   // The shell program is fixed for the run (the gate's PowerShell-only allow rules depend on it).
   // By absolute path only (R19); a shell that can't be found stops zeechat rather than guess.
@@ -461,7 +476,7 @@ async function main(argv: string[]): Promise<number> {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
     firstInstructions = undefined;
-    const s = new AgentSession({ folder, config, host, gate, shell, settings, model, dataDir, secrets: loadedSettings.secretValues, instructions });
+    const s = new AgentSession({ folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions });
     sessions.add(s);
     return s;
   };
@@ -476,7 +491,8 @@ async function main(argv: string[]): Promise<number> {
   // `git status` (the header's dirty mark) runs only in a folder the user chose to trust: a copied
   // repository's own git config could otherwise run code (ruling R14). Elsewhere the branch is
   // read from .git/HEAD without starting git.
-  const gitTrusted = resolved.outcome !== "safe" && (resolved.outcome === "trusted" || trustStore.has(resolved.check.folder) || trustStore.has(folder));
+  // Worked out again on `/config reload` (a reload can trust the folder or switch to safe settings).
+  let gitTrusted = gitTrustedFor(resolved, trustStore, folder);
   const mcpStart = hasMcpServers(config, settings.mcp) ? startMcp(config, settings.mcp) : undefined;
   const laterNotices = mcpStart?.then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)));
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
@@ -523,7 +539,7 @@ async function main(argv: string[]): Promise<number> {
   };
   let resolvedNow = resolved;
   const configControl: ConfigControl = {
-    lines: () => renderConfig(settings, loadedSettings.sources, loadedSettings.secretValues),
+    lines: () => renderConfig(settings, loadedSettings.sources, seenSecrets.values),
     openFile: (file) => openInEditor(file),
     open: async (which) => {
       if (which === "global") {
@@ -541,6 +557,8 @@ async function main(argv: string[]): Promise<number> {
       const wasTrusted = resolvedNow.outcome === "trusted";
       resolvedNow = r;
       loadedSettings = r.loaded;
+      seenSecrets.add(loadedSettings.secretValues);
+      gitTrusted = gitTrustedFor(r, trustStore, folder);
       settings = effectiveSettings(loadedSettings);
       const out: string[] = [...r.notices, ...(r.outcome === "safe" ? [safeNotice(r.check.file)] : []), ...loadedSettings.warnings, ...untrustedNotices(loadedSettings)];
       // Safe settings now, trusted before: what the trusted file started can't be taken back here.
@@ -557,6 +575,7 @@ async function main(argv: string[]): Promise<number> {
       let models: ModelChoice[] | undefined;
       try {
         const next = await loadConfig(settings, settingsOrigins(loadedSettings));
+        seenSecrets.addProviders(next.providers);
         out.push(...next.warnings);
         if (modelChoices(next).length) {
           config = { ...next, settings: config.settings };
@@ -642,7 +661,7 @@ main(process.argv.slice(2)).then(
   (code) => process.exit(code),
   (e: unknown) => {
     leaveScreen();
-    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    process.stderr.write(errLine(e));
     process.exit(1);
   },
 );
