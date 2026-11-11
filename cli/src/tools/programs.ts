@@ -1,0 +1,74 @@
+// Finding the programs zeechat starts (controller ruling R19): every child process is started by
+// an absolute path. A bare name given to `spawn` is looked up by Windows/libuv in the current
+// folder before the PATH, so a repository could plant `git.exe`, `taskkill.exe` or `pwsh.exe` and
+// have it run. So names are resolved here, against absolute PATH folders only, and Windows' own
+// tools come from `%SystemRoot%\System32`.
+
+import fs from "node:fs";
+import path from "node:path";
+
+const isFile = (p: string) => {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/** `%SystemRoot%` (absolute), else `C:\Windows`. */
+export function systemRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const r = env.SystemRoot || env.SYSTEMROOT || env.windir;
+  return r && path.win32.isAbsolute(r) ? r : "C:\\Windows";
+}
+
+/** A Windows tool by full path: `%SystemRoot%\System32\<file>`. */
+export const system32 = (file: string, env: NodeJS.ProcessEnv = process.env) => path.join(systemRoot(env), "System32", file);
+
+/** The absolute folders on the PATH (a relative entry such as `.` would search the project folder). */
+export function pathDirs(env: NodeJS.ProcessEnv): string[] {
+  return (env.PATH ?? env.Path ?? "")
+    .split(path.delimiter)
+    .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
+    .filter((d) => d && path.isAbsolute(d));
+}
+
+/**
+ * `cmd` as an absolute file: as given when it is an absolute path, else in an absolute PATH folder;
+ * tried as written when it has an extension, else with each PATHEXT extension (VS Code's `bin`
+ * holds a shell script `code` beside `code.cmd`: the script can't be started). A relative path with
+ * a folder (`.\x`, `bin\x`) is never resolved (it would be read against the current folder).
+ */
+export function findProgram(cmd: string, env: NodeJS.ProcessEnv, exts?: string[]): string | undefined {
+  const pathExts = exts ?? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  const tryExts = /\.[a-z0-9]+$/i.test(path.win32.basename(cmd)) ? ["", ...pathExts] : pathExts;
+  let dirs: string[];
+  if (/[\\/]/.test(cmd)) {
+    if (!path.isAbsolute(cmd)) return undefined;
+    dirs = [""];
+  } else dirs = pathDirs(env);
+  for (const dir of dirs) {
+    for (const ext of tryExts) {
+      const p = dir ? path.join(dir, cmd + ext) : cmd + ext;
+      if (isFile(p)) return p;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * A program `spawn` can start directly (no shell): `name` with an extension is looked up as is;
+ * without one, as `.exe` then `.com` (a file with no extension or a `.cmd` shim can't be spawned).
+ */
+export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const hasExt = /\.[a-z0-9]+$/i.test(path.win32.basename(name));
+  if (hasExt) {
+    if (/[\\/]/.test(name)) return path.isAbsolute(name) && isFile(name) ? name : undefined;
+    for (const dir of pathDirs(env)) if (isFile(path.join(dir, name))) return path.join(dir, name);
+    return undefined;
+  }
+  for (const ext of [".exe", ".com"]) {
+    const found = findExecutable(name + ext, env);
+    if (found) return found;
+  }
+  return undefined;
+}

@@ -15,6 +15,10 @@ import type { Decision, PermissionGate, PromptAnswer } from "../permissions/type
 import type { LoadedConfig } from "../config/load";
 import { startMcp, stopMcp } from "./mcp";
 import { AgentSession, sessionDir, type SessionUi } from "./session";
+import { windowsPowerShellPath } from "../tools/shell";
+
+/** The shell by absolute path (a bare name is refused: R19). */
+const PS = windowsPowerShellPath();
 
 let tmp: string;
 let folder: string;
@@ -59,7 +63,7 @@ function config(tools?: boolean, settings: Record<string, unknown> = {}): Loaded
   return {
     settings: normalizeSettings({
       tools: { calculator: { enabled: false } },
-      mcpServers: [{ id: "srv", name: "Server", command: "srv.exe", args: [], env: {}, envKeys: ["TOKEN"], enabled: true }],
+      mcpServers: [{ id: "srv", name: "Server", command: "C:\\fake\\srv.exe", args: [], env: {}, envKeys: ["TOKEN"], enabled: true }],
       ...settings,
     }),
     providers: [{ cfg: cfg(tools), apiKey: "sk-test" }],
@@ -115,7 +119,7 @@ function session(
     config: opts.config ?? config(opts.tools),
     host: client,
     gate: opts.gate ?? fakeGate().gate,
-    shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+    shell: { exe: PS, name: "PowerShell 7" },
     model: { providerId: "p", modelId: "m" },
     dataDir,
     runTurn: opts.runTurn ?? fakeRunTurn().run,
@@ -290,7 +294,7 @@ describe("AgentSession", () => {
       config: config(),
       host: client,
       gate: fakeGate().gate,
-      shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+      shell: { exe: PS, name: "PowerShell 7" },
       model: { providerId: "p", modelId: "m" },
       dataDir,
       adapterFor: () => adapter,
@@ -323,7 +327,7 @@ describe("AgentSession", () => {
       config: withSecrets,
       host: client,
       gate: fakeGate().gate,
-      shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+      shell: { exe: PS, name: "PowerShell 7" },
       model: { providerId: "p", modelId: "m" },
       dataDir,
       adapterFor: () => adapter,
@@ -371,7 +375,7 @@ describe("AgentSession", () => {
           config: config(),
           host: client,
           gate,
-          shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+          shell: { exe: PS, name: "PowerShell 7" },
           model: { providerId: "p", modelId: "m" },
           dataDir,
           adapterFor: () => adapter,
@@ -422,7 +426,7 @@ describe("AgentSession", () => {
       config: config(),
       host: client,
       gate: hanging,
-      shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+      shell: { exe: PS, name: "PowerShell 7" },
       model: { providerId: "p", modelId: "m" },
       dataDir,
       adapterFor: () => adapter,
