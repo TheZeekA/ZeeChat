@@ -117,7 +117,8 @@ describe("the palette in the app", () => {
     stdin.write("/");
     await tick(30);
     expect(lastFrame()).toContain("/model");
-    expect(lastFrame()).toContain("/review");
+    // (Eight rows: the built-ins fill them; custom commands follow below.)
+    expect(lastFrame()).toContain("/exit");
     stdin.write("he");
     await tick(30);
     expect(lastFrame()).toContain("/help");
@@ -136,10 +137,10 @@ describe("the palette in the app", () => {
     await tick(20);
     stdin.write("/");
     await tick(30);
-    expect(lastFrame()).toContain("/review");
+    expect(lastFrame()).toContain("/permissions");
     stdin.write("\x1b");
     await tick(30);
-    expect(lastFrame()).not.toContain("/review");
+    expect(lastFrame()).not.toContain("/permissions");
     // Esc closed the palette; it didn't stop a turn.
     expect(sessions[0].stop).not.toHaveBeenCalled();
   });

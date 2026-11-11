@@ -12,9 +12,13 @@ import { useEffect, useRef } from "react";
 export type Key =
   | { kind: "text"; text: string; paste?: boolean }
   | { kind: "enter"; trailing?: boolean }
+  /** Ctrl+J (a line feed), or Alt+Enter (`alt`). */
+  | { kind: "newline"; alt?: boolean }
+  /** Any other Ctrl+letter (lower case), for keybinds. */
+  | { kind: "ctrl"; letter: string }
   | {
       kind:
-        | "newline"
+        | "backtab"
         | "backspace"
         | "delete"
         | "left"
@@ -33,12 +37,12 @@ export type Key =
         | "clearline";
     };
 
-type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" }>["kind"];
+type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" } | { kind: "newline" } | { kind: "ctrl" }>["kind"];
 
 const SEQUENCES: Record<string, Simple> = {
   "\x1b": "escape",
   "\x1b\x1b": "escape",
-  "\x1b\r": "newline",
+  "\x1b[Z": "backtab",
   "\x1b\x7f": "backspace",
   "\x1b[3~": "delete",
   "\x1b[5~": "pageup",
@@ -76,6 +80,7 @@ export function createKeyDecoder() {
   let oscStart = 0;
 
   function sequence(ev: string): Key[] {
+    if (ev === "\x1b\r") return [{ kind: "newline", alt: true }];
     const simple = SEQUENCES[ev];
     if (simple) return [{ kind: simple }];
     const arrow = /^\x1b(?:\[|O|\[1;\d+)([ABCDHF])$/.exec(ev);
@@ -120,6 +125,7 @@ export function createKeyDecoder() {
       else if (ch === "\x15") out.push({ kind: "clearline" });
       else if (ch === "\x01") out.push({ kind: "home" });
       else if (ch === "\x05") out.push({ kind: "end" });
+      else if (code >= 1 && code <= 26) out.push({ kind: "ctrl", letter: String.fromCharCode(code + 96) });
     }
     flush();
     return out;
