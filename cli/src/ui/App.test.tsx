@@ -5,6 +5,8 @@ import type { Message } from "../../../src/engine/types";
 import type { SessionUi } from "../agent/session";
 import type { ModelRef } from "../config/state";
 import type { ListedRule } from "../permissions/gate";
+import type { PromptAnswer, PromptRequest } from "../permissions/types";
+import type { UndoResult } from "../snapshots/undo";
 import { App, type ModelChoice, type SessionLike } from "./App";
 import { builtinCommands } from "../commands/registry";
 import type { TrustAnswer, TrustCheck } from "../trust/apply";
@@ -144,8 +146,13 @@ describe("App", () => {
     await tick(10);
     await type(stdin, "/help");
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("/model");
-    expect(frame).toContain("/new");
+    expect(frame).toContain("/undo");
+    expect(frame).toContain("Ctrl+Z in an empty box undoes");
+    // The list is taller than the test screen: its top is a page up.
+    stdin.write("\x1b[5~");
+    await tick(40);
+    expect(lastFrame()).toContain("/model");
+    expect(lastFrame()).toContain("/new");
   });
 
   it("/permissions lists the rules, d removes a saved one, Esc closes", async () => {
@@ -913,5 +920,116 @@ describe("App: theme, config, keybinds and tui settings", () => {
       await tick(20);
       expect(lastFrame()).toContain("from before");
     });
+  });
+});
+
+describe("App: /undo and /redo", () => {
+  const userMsg = (id: string, text: string): Message => ({ id, conversationId: "s", role: "user", createdAt: 1, parts: [{ type: "text", text }] });
+
+  function undoSession(result: (ask: (r: PromptRequest) => Promise<PromptAnswer>) => Promise<UndoResult>, redo?: () => Promise<UndoResult>) {
+    const s = {
+      ...fakeSession("agent reply"),
+      messages: [userMsg("u1", "first turn"), reply("first reply")] as Message[],
+      undo: vi.fn(async (ask: (r: PromptRequest) => Promise<PromptAnswer>) => {
+        const r = await result(ask);
+        if (r.kind === "done") s.messages = [userMsg("u1", "kept message")];
+        return r;
+      }),
+      redo: vi.fn(redo ?? (async (): Promise<UndoResult> => ({ kind: "nothing" }))),
+    };
+    return s;
+  }
+
+  const app = (s: SessionLike) => {
+    const prompts = new PromptBridge();
+    const r = render(<App folder="C:\p" models={MODELS} initialModel={MODEL} createSession={() => s} prompts={prompts} contextLimit={() => undefined} onExit={() => {}} />);
+    return { ...r, prompts };
+  };
+
+  it("/undo shows what was undone, rebuilds the transcript and puts the turn's text in the input box", async () => {
+    const s = undoSession(async () => ({ kind: "done", restored: ["a.txt", "b.txt"], skipped: ["c.txt"], commands: ["npm install"], userText: "fix the bug", failed: [{ path: "d.txt", reason: "it is a folder now" }] }));
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "hello");
+    expect(lastFrame()).toContain("agent reply");
+    await type(stdin, "/undo");
+    const frame = lastFrame() ?? "";
+    expect(s.undo).toHaveBeenCalledTimes(1);
+    expect(frame).toContain("Undid: a.txt, b.txt.");
+    expect(frame).toContain("Skipped (changed by hand): c.txt.");
+    expect(frame).toContain("Couldn't restore d.txt: it is a folder now.");
+    expect(frame).toContain("This turn also ran commands; their effects are not undone: npm install");
+    expect(frame).not.toContain("agent reply");
+    expect(frame).toContain("kept message");
+    expect(frame).toContain("> fix the bug");
+    // The text is in the box: Enter sends it.
+    stdin.write("\r");
+    await tick(80);
+    expect(s.sent).toEqual(["hello", "fix the bug"]);
+  });
+
+  it("Ctrl+Z on an empty input box undoes; with text in the box it does nothing", async () => {
+    const s = undoSession(async () => ({ kind: "nothing" }));
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    stdin.write("abc");
+    await tick(40);
+    stdin.write("\x1a");
+    await tick(40);
+    expect(s.undo).not.toHaveBeenCalled();
+    stdin.write("\x7f\x7f\x7f");
+    await tick(40);
+    stdin.write("\x1a");
+    await tick(60);
+    expect(s.undo).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("Nothing to undo.");
+  });
+
+  it("asks about a hand-edited file through the prompt", async () => {
+    let asked: PromptAnswer | undefined;
+    const s = undoSession(async (ask) => {
+      asked = await ask({ kind: "undo", title: "a.txt was changed by hand", detail: "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-hand\n+orig\n", options: [{ value: "restore", label: "Restore anyway" }, { value: "skip", label: "Skip this file" }, { value: "cancel", label: "Cancel" }] });
+      return { kind: "cancelled" };
+    });
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "/undo");
+    await tick(450);
+    expect(lastFrame()).toContain("a.txt was changed by hand");
+    expect(lastFrame()).toContain("Restore anyway");
+    stdin.write("3");
+    await tick(30);
+    stdin.write("\r");
+    await tick(80);
+    expect(asked).toEqual({ option: "cancel" });
+    expect(lastFrame()).toContain("Undo cancelled; nothing was changed.");
+  });
+
+  it("/redo and the other outcomes", async () => {
+    const s = undoSession(async () => ({ kind: "off" }), async () => ({ kind: "done", restored: ["a.txt"], skipped: [], commands: [] }));
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "/undo");
+    expect(lastFrame()).toContain('Undo is off ("snapshots": false in the settings).');
+    await type(stdin, "/redo");
+    expect(s.redo).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("Redid: a.txt.");
+    expect(lastFrame()).toContain("first reply");
+  });
+
+  it("/undo and Ctrl+Z while a reply runs show the busy notice", async () => {
+    let finish = () => {};
+    const s = { ...undoSession(async () => ({ kind: "nothing" })), send: () => new Promise<void>((res) => (finish = res)) };
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "go");
+    stdin.write("\x1a");
+    await tick(40);
+    expect(lastFrame()).toContain("A reply is still running");
+    await type(stdin, "/undo");
+    expect(s.undo).not.toHaveBeenCalled();
+    // The command stays in the box to run once the reply is done.
+    expect(lastFrame()).toContain("> /undo");
+    finish();
   });
 });

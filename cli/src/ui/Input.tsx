@@ -50,8 +50,15 @@ export interface InputProps {
   onEmptyArrow?(dir: -1 | 1): void;
   /** The `@` file picker's source (no picker without it); `hidden`: what read rules hide. */
   files?: { root: string; host: Pick<HostClient, "invoke">; hidden?(abs: string): boolean };
-  /** Settings `keybinds.submit` / `keybinds.newline` (default Enter / Ctrl+J). */
-  keybinds?: Pick<Keybinds, "submit" | "newline">;
+  /** Settings `keybinds.submit` / `keybinds.newline` (default Enter / Ctrl+J), and `undo` for `onEmptyUndo`. */
+  keybinds?: Pick<Keybinds, "submit" | "newline"> & Partial<Pick<Keybinds, "undo">>;
+  /** The undo key (Ctrl+Z) pressed while the box is empty; with text in the box it does nothing here. */
+  onEmptyUndo?(): void;
+  /**
+   * Text put into the box (an undone turn's message), once per `seq`. An empty box takes it as is;
+   * text already typed is kept, with this on a new line after it.
+   */
+  fill?: { text: string; seq: number };
 }
 
 /** What follows the `/` when the text is just `/` and a (partial) command name. */
@@ -166,7 +173,7 @@ function rows(ed: Editor, width: number, showCursor: boolean, g: Glyphs): { rows
 
 const DEFAULT_KEYS = { submit: parseKey("enter")!, newline: parseKey("ctrl+j")! };
 
-export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, onEmptyArrow, files, keybinds }: InputProps) {
+export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, onEmptyArrow, files, keybinds, onEmptyUndo, fill }: InputProps) {
   const g = useGlyphs();
   const ed = useRef<Editor>({ text: "", cursor: 0 });
   const [, bump] = useReducer((x: number) => x + 1, 0);
@@ -174,10 +181,23 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
   const lastChunk = useRef(0);
   const submitRef = useRef(onSubmit);
   submitRef.current = onSubmit;
-  const keysRef = useRef(keybinds ?? DEFAULT_KEYS);
+  const keysRef = useRef<NonNullable<InputProps["keybinds"]>>(keybinds ?? DEFAULT_KEYS);
   keysRef.current = keybinds ?? DEFAULT_KEYS;
   const emptyArrow = useRef(onEmptyArrow);
   emptyArrow.current = onEmptyArrow;
+  const emptyUndo = useRef(onEmptyUndo);
+  emptyUndo.current = onEmptyUndo;
+
+  const fillSeq = fill?.seq;
+  useEffect(() => {
+    if (!fill) return;
+    const { text } = ed.current;
+    const next = text === "" ? fill.text : `${text}\n${fill.text}`;
+    ed.current = { text: next, cursor: next.length };
+    bump();
+    // Only a new `seq` fills the box.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fillSeq]);
   /** Esc closed the palette; it stays closed until the text stops starting with `/`. */
   const dismissed = useRef(false);
   const palette = useRef<PaletteControl | null>(null);
@@ -256,6 +276,12 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
     // The submit key (Enter unless rebound) sends; the newline key, Ctrl+J, Alt+Enter and an Enter
     // that isn't the submit key add a line.
     const kb = keysRef.current;
+    // Undo only from an empty box (no Enter waiting either): with text there the key does nothing,
+    // so it never throws away what is being typed.
+    if (kb.undo?.matches(k) && emptyUndo.current && ed.current.text === "" && !pending.current) {
+      emptyUndo.current();
+      return;
+    }
     const isSubmit = kb.submit.matches(k);
     const isNewline = !isSubmit && (kb.newline.matches(k) || k.kind === "newline" || k.kind === "enter");
     if (k.kind === "text") {

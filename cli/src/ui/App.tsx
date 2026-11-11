@@ -26,6 +26,7 @@ import { defaultKeybinds, keyLabel, wheelLines, type Keybinds } from "./keybinds
 import { useKeys } from "./keys";
 import { Muted, seg, wrapLine, type Line } from "./lines";
 import type { SessionMeta } from "../sessions/store";
+import { UNDO_COMMANDS_NOTE, type UndoAsk, type UndoResult } from "../snapshots/undo";
 import { entriesFromMessages } from "./history";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
 import { SessionPicker } from "./SessionPicker";
@@ -61,6 +62,11 @@ export interface SessionLike {
   exportMarkdown?(): Promise<string>;
   /** `@file` mentions resolved for a turn on `model` (default: the session's); see resolveMentions. */
   attach?(paths: string[], model?: ModelRef): Promise<{ parts: Part[]; notices: string[]; labels: string[] }>;
+  /** `/undo` and `/redo` (Ctrl+Z on an empty box): `ask` shows a hand-edit question as a prompt. */
+  undo?(ask: UndoAsk): Promise<UndoResult>;
+  redo?(ask: UndoAsk): Promise<UndoResult>;
+  /** The conversation (the transcript is rebuilt from it after an undo or redo). */
+  readonly messages?: Message[];
 }
 
 export interface AppProps {
@@ -248,6 +254,10 @@ export function App(props: AppProps) {
   const stops = useRef(0);
   const ctrlC = useRef(0);
   const hintTimer = useRef<NodeJS.Timeout | undefined>(undefined);
+  /** An undo or redo running: Esc closes its prompt (as Cancel). */
+  const undoing = useRef<AbortController | undefined>(undefined);
+  /** An undone turn's message, put into the message box. */
+  const [fill, setFill] = useState<{ text: string; seq: number } | undefined>(undefined);
 
   // A permission prompt takes over from the model picker (so it has the keys and Esc still stops).
   useEffect(
@@ -542,6 +552,53 @@ export function App(props: AppProps) {
     turn(text, gen, Object.keys(opts).length ? opts : undefined, stopped);
   };
 
+  /**
+   * `/undo` / `/redo`: the session puts the files back (asking here about hand edits), then the
+   * transcript is rebuilt from its messages and what happened is told as notices.
+   */
+  const undoRedo = async (which: "undo" | "redo") => {
+    const s = session.current!;
+    const run = which === "undo" ? s.undo : s.redo;
+    if (!run) return addNotice("Undo isn't available here.", "warn");
+    if (busy || undoing.current) return addNotice(BUSY, "warn");
+    const gen = generation.current;
+    const abort = new AbortController();
+    undoing.current = abort;
+    let r: UndoResult;
+    try {
+      // A prompt closed by Esc answers "deny", which undo takes as Cancel.
+      r = await run.call(s, (req) => prompts.ask(req, abort.signal));
+    } catch (e) {
+      if (gen === generation.current) addNotice(`/${which} failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+      return;
+    } finally {
+      if (undoing.current === abort) undoing.current = undefined;
+    }
+    if (gen !== generation.current) return;
+    if (r.kind !== "done") {
+      if (r.kind === "off") addNotice('Undo is off ("snapshots": false in the settings).', "warn");
+      else if (r.kind === "nothing") addNotice(which === "undo" ? "Nothing to undo." : "Nothing to redo.");
+      else addNotice(which === "undo" ? "Undo cancelled; nothing was changed." : "Redo cancelled; nothing was changed.");
+      return;
+    }
+    const note = (text: string, tone: "info" | "warn" = "info"): Entry => ({ kind: "notice", id: newId(), text, tone });
+    const verb = which === "undo" ? "Undid" : "Redid";
+    setEntries([
+      ...entriesFromMessages(s.messages ?? []),
+      note(r.restored.length ? `${verb}: ${r.restored.join(", ")}.` : `${verb} the turn; no files needed putting back.`),
+      ...(r.skipped.length ? [note(`Skipped (changed by hand): ${r.skipped.join(", ")}.`, "warn")] : []),
+      ...(r.failed ?? []).map((f) => note(`Couldn't restore ${f.path}: ${f.reason}.`, "warn")),
+      ...(r.commands.length ? [note(`${UNDO_COMMANDS_NOTE}: ${r.commands.join("; ")}`, "warn")] : []),
+    ]);
+    setTop(null);
+    blockFocus.reset();
+    shells.reset();
+    if (r.userText) {
+      const text = r.userText;
+      setFill((f) => ({ text, seq: (f?.seq ?? 0) + 1 }));
+    }
+  };
+
   const commandCtx: CommandCtx = {
     notice: addNotice,
     openModelPicker: () => setPicker(true),
@@ -563,6 +620,8 @@ export function App(props: AppProps) {
       else setConfigLines(cfg.lines());
     },
     sendPrompt: (text, shown) => send(text, shown),
+    undo: () => void undoRedo("undo"),
+    redo: () => void undoRedo("redo"),
     exportSession: async () => (await session.current!.exportMarkdown?.()) ?? "Export isn't available here.",
     commands,
     keys: {
@@ -571,6 +630,7 @@ export function App(props: AppProps) {
       stop: keyLabel(keybinds.stop.spec),
       details: keyLabel(keybinds.details.spec),
       sessions: keyLabel(keybinds.sessions.spec),
+      undo: keyLabel(keybinds.undo.spec),
     },
   };
 
@@ -734,6 +794,7 @@ export function App(props: AppProps) {
     if (keybinds.stop.matches(k)) {
       stops.current++;
       session.current!.stop();
+      undoing.current?.abort();
     }
     // While a permission prompt is open, PgUp/PgDn scroll its detail instead.
     else if (k.kind === "pageup" && !prompt) scroll(-(viewH - 1));
@@ -876,6 +937,8 @@ export function App(props: AppProps) {
             commands={commands}
             onPalette={setPalette}
             onEmptyArrow={blockFocus.move}
+            onEmptyUndo={() => void undoRedo("undo")}
+            {...(fill ? { fill } : {})}
             keybinds={keybinds}
             {...(props.files ? { files: props.files } : {})}
             maxRows={Math.max(1, Math.min(10, rows - CHROME_ROWS - 4))}

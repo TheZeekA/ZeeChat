@@ -2,8 +2,8 @@
 // `tui.scroll_speed`).
 //
 // A key is written `enter`, `escape`, `tab`, `shift+tab`, `ctrl+<letter>`, `alt+enter`, `pageup`,
-// `pagedown`, `up` or `down`. Submit, newline, stop, details and sessions are in use; undo and
-// agent_cycle are checked and kept for later phases. A key that can't be read, Ctrl+C (always stop
+// `pagedown`, `up` or `down`. Submit, newline, stop, details, sessions and undo (in an empty message
+// box) are in use; agent_cycle is checked and kept for a later task. A key that can't be read, Ctrl+C (always stop
 // and quit), a message-box editing key, or a key another action already has keeps the default,
 // with one warning. Matchers only ever match keys, never typed or pasted text, so a pasted line
 // break can't submit whatever submit is bound to (Input also waits on a submit key that arrives
@@ -15,8 +15,8 @@ import type { Key } from "./keys";
 export const ACTIONS = ["submit", "newline", "stop", "details", "sessions", "undo", "agent_cycle"] as const;
 export type Action = (typeof ACTIONS)[number];
 
-/** Actions later phases add (undo, agent cycling): until then their default keys are free to use. */
-const NOT_YET: ReadonlySet<Action> = new Set<Action>(["undo", "agent_cycle"]);
+/** Actions later phases add (agent cycling): until then their default keys are free to use. */
+const NOT_YET: ReadonlySet<Action> = new Set<Action>(["agent_cycle"]);
 
 export const DEFAULT_KEYBINDS: Record<Action, string> = {
   submit: "enter",

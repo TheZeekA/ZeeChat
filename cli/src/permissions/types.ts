@@ -30,8 +30,11 @@ export interface PermissionGate {
   resetSession?(): void;
 }
 
-/** What the terminal UI is asked to show; Task 10's `Gate` builds these. */
-export type PromptChoice = "once" | "session" | "always" | "deny";
+/**
+ * What the terminal UI is asked to show; Task 10's `Gate` builds these. `restore`/`skip`/`cancel`
+ * are the undo prompt's (a file changed by hand since the agent's edit).
+ */
+export type PromptChoice = "once" | "session" | "always" | "deny" | "restore" | "skip" | "cancel";
 
 export interface PromptOption {
   value: PromptChoice;
@@ -39,9 +42,9 @@ export interface PromptOption {
 }
 
 export interface PromptRequest {
-  kind: "edit" | "shell" | "outside" | "mcp" | "tool";
+  kind: "edit" | "shell" | "outside" | "mcp" | "tool" | "undo";
   title: string;
-  /** The diff, the full command, the path, or the MCP arguments. */
+  /** The diff, the full command, the path, or the MCP arguments (undo: the diff it would make). */
   detail: string;
   options: PromptOption[];
 }

@@ -41,16 +41,26 @@ describe("keybinds", () => {
     expect(Object.keys(kb).sort()).toEqual([...ACTIONS].sort());
   });
 
-  it("the default keys of actions not built yet are free (stop on Ctrl+Z, details on Shift+Tab)", () => {
+  it("the default keys of actions not built yet are free (details on Shift+Tab)", () => {
     const warnings: string[] = [];
-    const kb = resolveKeybinds({ stop: "ctrl+z", details: "shift+tab", newline: "ctrl+y" }, (w) => warnings.push(w));
-    expect([kb.stop.spec, kb.details.spec, kb.newline.spec]).toEqual(["ctrl+z", "shift+tab", "ctrl+y"]);
+    const kb = resolveKeybinds({ details: "shift+tab", newline: "ctrl+y" }, (w) => warnings.push(w));
+    expect([kb.details.spec, kb.newline.spec]).toEqual(["shift+tab", "ctrl+y"]);
     expect(warnings).toEqual([]);
     // A key the user gave such an action is still taken.
     const w2: string[] = [];
-    const kb2 = resolveKeybinds({ stop: "ctrl+y", undo: "ctrl+y" }, (w) => w2.push(w));
-    expect([kb2.stop.spec, kb2.undo.spec]).toEqual(["ctrl+y", "ctrl+z"]);
-    expect(w2).toEqual(['keybinds.undo: "ctrl+y" is already used by stop; keeping "ctrl+z".']);
+    const kb2 = resolveKeybinds({ stop: "ctrl+y", agent_cycle: "ctrl+y" }, (w) => w2.push(w));
+    expect([kb2.stop.spec, kb2.agent_cycle.spec]).toEqual(["ctrl+y", "shift+tab"]);
+    expect(w2).toEqual(['keybinds.agent_cycle: "ctrl+y" is already used by stop; keeping "shift+tab".']);
+  });
+
+  it("Ctrl+Z belongs to undo now: another action can't take it by default", () => {
+    const warnings: string[] = [];
+    const kb = resolveKeybinds({ stop: "ctrl+z" }, (w) => warnings.push(w));
+    expect([kb.stop.spec, kb.undo.spec]).toEqual(["escape", "ctrl+z"]);
+    expect(warnings).toEqual(['keybinds.stop: "ctrl+z" is already used by undo; keeping "escape".']);
+    // Rebinding undo frees it.
+    const kb2 = resolveKeybinds({ undo: "ctrl+y", stop: "ctrl+z" });
+    expect([kb2.stop.spec, kb2.undo.spec]).toEqual(["ctrl+z", "ctrl+y"]);
   });
 
   it("Ctrl+R belongs to sessions now: another action can't take it by default", () => {
