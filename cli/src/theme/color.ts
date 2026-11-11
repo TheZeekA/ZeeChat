@@ -6,8 +6,6 @@
 // in its own palette, so a light conhost scheme is honoured), depth 256 an `ansi256(n)`, depth 16m
 // the hex itself.
 
-import os from "node:os";
-
 export type ColorDepth = 16 | 256 | "16m";
 
 /**
@@ -131,19 +129,19 @@ export function contrast(fg: string, bg: string): number {
 /** Whether a background colour is light (for an OSC 11 reply). */
 export const isLight = (color: string) => luminance(color) > 0.18;
 
-/** The Windows build number (`10.0.19045` → 19045), or undefined off Windows. */
-export function windowsBuild(release = os.release(), platform = process.platform): number | undefined {
-  if (platform !== "win32") return undefined;
-  const m = /^\d+\.\d+\.(\d+)/.exec(release);
-  return m ? Number(m[1]) : undefined;
-}
-
 /** Running in a Windows console window (conhost), not Windows Terminal or another emulator. */
 export function isConhost(env: NodeJS.ProcessEnv = process.env, platform = process.platform): boolean {
   return platform === "win32" && !env.WT_SESSION && !env.TERM_PROGRAM && !env.ConEmuANSI;
 }
 
-/** `COLORTERM=truecolor|24bit` or Windows Terminal → 16m; conhost → 16; anything else → 256. */
+/**
+ * `COLORTERM=truecolor|24bit` or Windows Terminal → 16m; conhost → 16; anything else → 256.
+ *
+ * Every conhost is treated as 16 colours on purpose, even Windows 10 1703+ which can draw 24-bit:
+ * conhost's colour schemes (including light ones set in its Properties dialog) only remap the 16
+ * ANSI colours, so sending ANSI names keeps the user's scheme in charge, and the 16-colour contrast
+ * check of the built-in themes is what applies there. Windows Terminal (WT_SESSION) gets full colour.
+ */
 export function detectColorDepth(env: NodeJS.ProcessEnv, conhost: boolean): ColorDepth {
   const ct = (env.COLORTERM ?? "").toLowerCase();
   if (ct === "truecolor" || ct === "24bit" || env.WT_SESSION) return "16m";

@@ -4,7 +4,9 @@ import { ansiName, contrast, detectColorDepth, inkColor, isColorValue, toDepth }
 import { pickTheme } from "./context";
 import { ROLES, roleColor, TEXT_ROLES, type Background } from "./roles";
 
-const BG: Record<Background, string> = { dark: "#000000", light: "#FFFFFF" };
+// The consoles' real backgrounds: Campbell black (conhost's and Windows Terminal's dark background)
+// and Campbell bright white (a light console scheme's background), not pure #000/#FFF.
+const BG: Record<Background, string> = { dark: "#0C0C0C", light: "#F2F2F2" };
 
 describe("built-in themes", () => {
   it("are the spec's eight, scarlet first, each setting every role with valid values", () => {
