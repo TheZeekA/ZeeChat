@@ -21,18 +21,24 @@ const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
 
 type Host = Pick<HostClient, "invoke">;
 
+/** The folder's files, and whether fs_glob stopped at its limit. */
+export interface FileList {
+  files: string[];
+  truncated: boolean;
+}
+
 /** The file list per host (one per session) and folder. */
-const cache = new WeakMap<object, Map<string, Promise<string[]>>>();
+const cache = new WeakMap<object, Map<string, Promise<FileList>>>();
 
 /** The folder's files (relative, `/`-separated, newest first), fetched once per host and folder. */
-export function loadFiles(host: Host, root: string): Promise<string[]> {
+export function loadFiles(host: Host, root: string): Promise<FileList> {
   let byRoot = cache.get(host);
   if (!byRoot) cache.set(host, (byRoot = new Map()));
   let files = byRoot.get(root);
   if (!files) {
     const mine = host
-      .invoke<{ files: string[] }>("fs_glob", { dir: root, pattern: "**/*", limit: GLOB_LIMIT })
-      .then((r) => r.files);
+      .invoke<{ files: string[]; truncated?: boolean }>("fs_glob", { dir: root, pattern: "**/*", limit: GLOB_LIMIT })
+      .then((r) => ({ files: r.files, truncated: !!r.truncated }));
     // A failure isn't kept: the next picker asks again.
     mine.catch(() => byRoot!.get(root) === mine && byRoot!.delete(root));
     byRoot.set(root, mine);
@@ -92,31 +98,33 @@ export interface FilePickerProps {
   active?: boolean;
   /** The input owns Enter (paste detection) and asks through this; without it the picker handles Enter. */
   control?: { current: PickerControl | null };
-  /** Told how many files are listed (0: nothing to show). */
+  /** Told how many rows the picker shows (0: no file matches, nothing to show). */
   onMatches?(n: number): void;
 }
 
 export function FilePicker({ query, root, host, onPick, onCancel, hidden, width = 80, active = true, control, onMatches }: FilePickerProps) {
-  const [files, setFiles] = useState<string[] | undefined>(undefined);
+  const [files, setFiles] = useState<FileList | undefined>(undefined);
   useEffect(() => {
     let live = true;
     loadFiles(host, root).then(
       (f) => live && setFiles(f),
-      () => live && setFiles([]),
+      () => live && setFiles({ files: [], truncated: false }),
     );
     return () => {
       live = false;
     };
   }, [host, root]);
 
-  const candidates = files ? fileCandidates(root, files, hidden) : [];
+  const candidates = files ? fileCandidates(root, files.files, hidden) : [];
   const shown = rankPaths(query, candidates).slice(0, PICKER_ROWS);
   const [sel, setSel] = useState({ at: 0, moved: false });
   useEffect(() => setSel({ at: 0, moved: false }), [query]);
   const at = Math.min(sel.at, Math.max(0, shown.length - 1));
+  /** The list stopped at fs_glob's limit: a file may be missing from it. */
+  const note = !!files?.truncated && shown.length > 0;
   useEffect(() => {
-    onMatches?.(shown.length);
-  }, [shown.length, onMatches]);
+    onMatches?.(shown.length + (note ? 1 : 0));
+  }, [shown.length, note, onMatches]);
   useEffect(() => () => onMatches?.(0), [onMatches]);
 
   const enter = (): boolean => {
@@ -146,6 +154,7 @@ export function FilePicker({ query, root, host, onPick, onCancel, hidden, width 
     seg(i === at ? `${GLYPH.prompt} ` : "  ", { bold: true }),
     seg(truncate(clean(rel), Math.max(4, width - 2)), i === at ? { bold: true } : {}),
   ]);
+  if (note) lines.push([seg(`  (list truncated at ${GLOB_LIMIT} files)`, { dim: true })]);
   return (
     <Box flexDirection="column" width={width}>
       {lines.map((l, i) => (

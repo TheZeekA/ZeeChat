@@ -30,8 +30,50 @@ const IMAGE_MIME: Record<string, string> = {
 const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
 /** `@path` at a word start (not an email: no word character, `@`, `.`, `\` or `/` just before it); `@"with spaces"`. */
 const MENTION = /(?<![\w@.\\/])@("[^"\n]+"|[^\s`"]+)/g;
-/** Punctuation that ends a sentence rather than the path. */
-const TRAILING = /[.,;:!?)\]}'"]+$/;
+const count = (s: string, ch: string) => s.split(ch).length - 1;
+const OPENER: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+
+/**
+ * The path without the punctuation that ends a sentence after it: `.,;:!?` always, a closing
+ * bracket only when the path has no matching opener (`@file(1).txt` keeps its `)`), and `'`
+ * only when unpaired.
+ */
+function trimTrailing(p: string): string {
+  for (;;) {
+    const ch = p[p.length - 1];
+    if (ch === undefined) return p;
+    const strip = ".,;:!?".includes(ch)
+      ? true
+      : OPENER[ch]
+        ? count(p, ch) > count(p, OPENER[ch])
+        : ch === "'"
+          ? count(p, "'") % 2 === 1
+          : false;
+    if (!strip) return p;
+    p = p.slice(0, -1);
+  }
+}
+
+/** A path for an XML-ish attribute: quotes can't end it early. */
+const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+
+/** Whether `bytes` start with the signature of an image of type `mime`. */
+function looksLike(mime: string, bytes: Buffer): boolean {
+  const starts = (sig: number[], at = 0) => sig.every((b, i) => bytes[at + i] === b);
+  const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  switch (mime) {
+    case "image/png":
+      return starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case "image/jpeg":
+      return starts([0xff, 0xd8, 0xff]);
+    case "image/gif":
+      return starts(ascii("GIF87a")) || starts(ascii("GIF89a"));
+    case "image/webp":
+      return starts(ascii("RIFF")) && starts(ascii("WEBP"), 8);
+    default:
+      return false;
+  }
+}
 
 /** The paths mentioned in `text`, in order, without duplicates. */
 export function findMentions(text: string): string[] {
@@ -40,7 +82,7 @@ export function findMentions(text: string): string[] {
   for (const m of plain.matchAll(MENTION)) {
     let p = m[1];
     if (p.startsWith('"')) p = p.slice(1, -1);
-    else p = p.replace(TRAILING, "");
+    else p = trimTrailing(p);
     if (p.trim() && !out.includes(p)) out.push(p);
   }
   return out;
@@ -55,6 +97,8 @@ export interface MentionDeps {
   vision: boolean;
   /** The read caps (settings `tool_output`). */
   toolOutput: { max_lines: number; max_bytes: number };
+  /** The user stopped (Esc): no further mention is resolved or asked about. */
+  signal?: AbortSignal;
 }
 
 export interface ResolvedMentions {
@@ -70,7 +114,9 @@ export interface ResolvedMentions {
 export async function resolveMentions(paths: string[], deps: MentionDeps): Promise<ResolvedMentions> {
   const out: ResolvedMentions = { parts: [], notices: [], labels: [] };
   for (const p of paths) {
+    if (deps.signal?.aborted) break;
     const g = await guardPath(deps.root, deps.gate, "mention", p);
+    if (deps.signal?.aborted) break;
     if (!g.ok) {
       out.notices.push(`@${p} was not attached: ${g.result}`);
       continue;
@@ -79,7 +125,7 @@ export async function resolveMentions(paths: string[], deps: MentionDeps): Promi
       const st = await fs.stat(g.abs);
       if (st.isDirectory()) {
         const { result, count } = await folderListing(deps.gate, g.abs);
-        out.parts.push({ type: "text", text: `<folder path="${g.shown}">\n${result}\n</folder>` });
+        out.parts.push({ type: "text", text: `<folder path="${attr(g.shown)}">\n${result.replace(/<\/folder>/gi, "<\\/folder>")}\n</folder>` });
         out.labels.push(`${g.shown}/ (${count} entries)`);
         continue;
       }
@@ -88,9 +134,12 @@ export async function resolveMentions(paths: string[], deps: MentionDeps): Promi
         if (!deps.vision) out.notices.push(`@${p} is an image, and this model can't see images; not attached`);
         else if (st.size > MAX_IMAGE_BYTES) out.notices.push(`@${p} is larger than 5 MB; not attached`);
         else {
-          const data = (await fs.readFile(g.abs)).toString("base64");
-          out.parts.push({ type: "image", mime, data, name: path.basename(g.abs) });
-          out.labels.push(`${g.shown} (image)`);
+          const bytes = await fs.readFile(g.abs);
+          if (!looksLike(mime, bytes)) out.notices.push(`@${p} is not a valid ${mime.slice(6).toUpperCase()} image; not attached`);
+          else {
+            out.parts.push({ type: "image", mime, data: bytes.toString("base64"), name: path.basename(g.abs) });
+            out.labels.push(`${g.shown} (image)`);
+          }
         }
         continue;
       }
@@ -107,7 +156,7 @@ export async function resolveMentions(paths: string[], deps: MentionDeps): Promi
       }
       const r = numberedLines(text, 1, Math.max(1, deps.toolOutput.max_lines), deps.toolOutput.max_bytes);
       if ("error" in r) throw new Error(r.error);
-      out.parts.push({ type: "text", text: `<file path="${g.shown}">\n${r.result}\n</file>` });
+      out.parts.push({ type: "text", text: `<file path="${attr(g.shown)}">\n${r.result.replace(/<\/file>/gi, "<\\/file>")}\n</file>` });
       out.labels.push(r.last < r.total ? `${g.shown} (${r.last} of ${r.total} lines)` : `${g.shown} (${r.total} lines)`);
     } catch (e) {
       out.notices.push(`@${p}: ${errMessage(e)}; not attached`);
