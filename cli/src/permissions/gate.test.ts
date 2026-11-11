@@ -511,3 +511,94 @@ describe("Gate with settings rules", () => {
     expect((await gate.askTool("fetch_url", "https://x")).kind).toBe("deny");
   });
 });
+
+describe("Gate agent layer", () => {
+  const G = "C:/Users/me/AppData/Roaming/com.zeechat.app/zeechat-terminal-settings.json";
+  const A = 'agent "reviewer" (C:/proj/.zeechat/agents/reviewer.md)';
+
+  async function ruleGate(layers: RuleLayer[], opts: { shellFamily?: ShellFamily } = {}, ...answers: PromptAnswer[]) {
+    const store = new PermissionStore(file);
+    await store.load();
+    const s = scripted(...answers);
+    return { gate: new Gate(folder, store, s.prompt, { layers, ...opts }), store, asked: s.asked };
+  }
+
+  it("an agent deny beats a global allow, and goes away when the layer is cleared", async () => {
+    const { gate, asked } = await ruleGate([{ source: G, trusted: true, rules: { shell: { "npm test*": "allow" } } }], {}, { option: "once" });
+    gate.setAgentLayer({ source: A, trusted: true, rules: { shell: { "npm*": "deny" } } });
+    const d = await gate.askShell("npm test");
+    expect(d.kind).toBe("deny");
+    expect(denialText(d as { text?: string })).toBe(ruleDeniedText("npm*", A));
+    expect(gate.wouldAllowShell("npm test")).toBe(false);
+    gate.setAgentLayer(undefined);
+    expect(await gate.askShell("npm test")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(0);
+  });
+
+  it("a global deny beats an agent allow", async () => {
+    const { gate } = await ruleGate([{ source: G, trusted: true, rules: { edit: { "secrets/**": "deny" } } }]);
+    gate.setAgentLayer({ source: A, trusted: true, rules: { edit: "allow" } });
+    expect((await gate.askEdit(path.join(folder, "secrets", "k.txt"), "d")).kind).toBe("deny");
+    expect(await gate.askEdit(path.join(folder, "src", "a.ts"), "d")).toEqual({ kind: "allow" });
+  });
+
+  it("an untrusted agent's allow never counts; its deny and ask do", async () => {
+    const { gate, asked } = await ruleGate([], {}, { option: "deny" });
+    gate.setAgentLayer({ source: A, trusted: false, rules: { shell: { "git status*": "allow", "git push*": "deny" } } });
+    expect(gate.wouldAllowShell("git status")).toBe(false);
+    expect((await gate.askShell("git status")).kind).toBe("deny");
+    expect(asked).toHaveLength(1);
+    expect((await gate.askShell("git push")).kind).toBe("deny");
+    expect(asked).toHaveLength(1);
+  });
+
+  it("listRules shows the agent's rules with their source (no allow from an untrusted agent)", async () => {
+    const { gate } = await ruleGate([{ source: G, trusted: true, rules: { shell: { "npm test*": "allow" } } }]);
+    gate.setAgentLayer({ source: A, trusted: false, rules: { shell: { "rm *": "allow", "git push*": "deny" } } });
+    expect(gate.listRules()).toEqual([
+      { tool: "shell", pattern: "npm test*", effect: "allow", source: G, saved: false },
+      { tool: "shell", pattern: "git push*", effect: "deny", source: A, saved: false },
+    ]);
+  });
+
+  it("setLayers keeps the agent layer", async () => {
+    const { gate } = await ruleGate([]);
+    gate.setAgentLayer({ source: A, trusted: true, rules: { fetch_url: "deny" } });
+    gate.setLayers([{ source: G, trusted: true, rules: {} }]);
+    expect((await gate.askTool("fetch_url", "https://x")).kind).toBe("deny");
+  });
+});
+
+describe("Gate.wouldAllowShell", () => {
+  const G = "C:/Users/me/AppData/Roaming/com.zeechat.app/zeechat-terminal-settings.json";
+
+  async function ruleGate(layers: RuleLayer[], opts: { shellFamily?: ShellFamily } = {}) {
+    const store = new PermissionStore(file);
+    await store.load();
+    const s = scripted();
+    return { gate: new Gate(folder, store, s.prompt, { layers, ...opts }), store, asked: s.asked };
+  }
+
+  it("true only when every part is allowed by a settings rule or a saved approval; never prompts", async () => {
+    const { gate, store, asked } = await ruleGate([{ source: G, trusted: true, rules: { shell: { "git status*": "allow" } } }]);
+    expect(gate.wouldAllowShell("git status")).toBe(true);
+    expect(gate.wouldAllowShell("git status -s")).toBe(true);
+    expect(gate.wouldAllowShell("git log")).toBe(false);
+    expect(gate.wouldAllowShell("git status; git log")).toBe(false);
+    await store.addRules(folder, ["git log"]);
+    expect(gate.wouldAllowShell("git status; git log")).toBe(true);
+    expect(asked).toHaveLength(0);
+  });
+
+  it("false for an unsplittable command, an ask or deny rule, and a shell other than PowerShell", async () => {
+    const layers: RuleLayer[] = [{ source: G, trusted: true, rules: { shell: { "git status*": "allow", "git diff*": "ask", "git log*": "allow" } } }];
+    const { gate } = await ruleGate([...layers, { source: "x", trusted: true, rules: { shell: { "git log --all*": "deny" } } }]);
+    expect(gate.wouldAllowShell("git status > out.txt")).toBe(false);
+    expect(gate.wouldAllowShell("git status $(rm x)")).toBe(false);
+    expect(gate.wouldAllowShell("")).toBe(false);
+    expect(gate.wouldAllowShell("git diff")).toBe(false);
+    expect(gate.wouldAllowShell("git log --all")).toBe(false);
+    const cmd = await ruleGate(layers, { shellFamily: "cmd" });
+    expect(cmd.gate.wouldAllowShell("git status")).toBe(false);
+  });
+});
