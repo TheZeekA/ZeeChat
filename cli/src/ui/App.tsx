@@ -768,6 +768,7 @@ export function App(props: AppProps) {
             }}
             onCancel={() => trustAsk.answer("cancel")}
             onRows={setOverlayRows}
+            maxRows={Math.max(12, rows - CHROME_ROWS)}
           />
         )}
         <Box display={prompt || overlay ? "none" : "flex"}>

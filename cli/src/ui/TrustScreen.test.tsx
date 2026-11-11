@@ -227,6 +227,23 @@ describe("TrustScreen", () => {
     expect(frame).toContain(`Couldn't open an editor; open ${FILE} yourself.`);
   });
 
+  it("a list too long for the console is cut to fit; the heading and the choices stay on screen", () => {
+    const many: RiskyPart[] = Array.from({ length: 40 }, (_, i) => ({ kind: "mcp-server", label: `MCP server "s${i}": run-${i}.exe`, key: `k${i}` }));
+    const frame = render(<TrustScreen parts={many} file={FILE} width={100} maxRows={20} onChoice={() => {}} />).lastFrame() ?? "";
+    const rows = frame.split("\n");
+    expect(rows.length).toBeLessThanOrEqual(20);
+    expect(rows[1]).toContain("This folder has ZeeChat settings that can run programs:");
+    expect(frame).toContain('MCP server "s0": run-0.exe');
+    expect(frame).not.toContain('MCP server "s39"');
+    const shown = many.filter((p) => frame.includes(`${p.label} `) || frame.includes(`${p.label}\n`) || frame.includes(`${p.label}│`)).length;
+    expect(frame).toContain(`… and ${40 - shown} more (Show the file)`);
+    expect(frame).toContain("Trust this folder?");
+    expect(frame).toContain("3. Show the file");
+    // Room enough: everything is listed, no summary line.
+    const all = render(<TrustScreen parts={many.slice(0, 3)} file={FILE} width={100} maxRows={20} onChoice={() => {}} />).lastFrame() ?? "";
+    expect(all).not.toContain("more (Show the file)");
+  });
+
   it("a changed folder shows only what changed", () => {
     const frame =
       render(<TrustScreen parts={parts} changed={[parts[1]]} file={FILE} width={100} onChoice={() => {}} />).lastFrame() ?? "";
