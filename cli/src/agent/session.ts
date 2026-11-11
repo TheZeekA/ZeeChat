@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import picomatch from "picomatch";
 import { estimateMessageTokens, estimateSystemTokens, estimateTokens, estimateToolTokens, withSummary } from "../../../src/engine/context";
 import { contextLimitFor, requestParams } from "../../../src/engine/params";
 import { getAdapter, isLocalProvider } from "../../../src/engine/providers";
@@ -18,8 +19,10 @@ import { cleanTitle, fallbackTitle, generateTitle } from "../../../src/engine/ti
 import { enabledTools } from "../../../src/engine/tools/registry";
 import type { Tool } from "../../../src/engine/tools/types";
 import type { ContextSummary, Conversation, Message, Part, ProviderAdapter, ProviderConfig, ProviderKind } from "../../../src/engine/types";
+import { builtinAgents, primaryAgents, type AgentDef } from "../agents/registry";
+import { isReadOnlyCommand, PLAN_SHELL_REFUSAL } from "../agents/readOnly";
 import type { LoadedConfig } from "../config/load";
-import { agentConvParams, smallContextWarning } from "../config/model";
+import { agentConvParams, modelName, resolveModelName, smallContextWarning } from "../config/model";
 import { writeFileAtomic, type ModelRef } from "../config/state";
 import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
@@ -29,6 +32,7 @@ import { exportSession } from "../sessions/export";
 import { SESSION_SCHEMA_VERSION, type StoredSession } from "../sessions/store";
 import { Snapshots, type TurnRecord } from "../snapshots/recorder";
 import { applyChanges, shown, type FileChange, type UndoAsk, type UndoResult } from "../snapshots/undo";
+import type { RuleLayer } from "../permissions/rules";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import type { ZSettings } from "../settings/schema";
 import { outputCaps, type OutputCaps } from "../tools/common";
@@ -51,6 +55,8 @@ export interface SendOptions {
   model?: ModelRef;
   /** Added to the user message after its text (`@file` mentions resolved with `attach`). */
   attachments?: Part[];
+  /** The agent for this one turn (a custom command's `agent`); the session's agent is unchanged. */
+  agent?: string;
 }
 
 export interface AgentSessionOptions {
@@ -89,6 +95,10 @@ export interface AgentSessionOptions {
   secrets?: Iterable<string>;
   /** Project instructions loaded by the caller (`loadInstructions`); added to the system prompt. */
   instructions?: { text: string; files: string[]; warnings?: string[] };
+  /** Every agent (`loadAgents`); default: the built-ins, build and plan. */
+  agents?: AgentDef[];
+  /** The agent to start in; default: a resumed session's, else settings `default_agent`, else build. */
+  agent?: string;
 }
 
 /** Agent-turn options for the runner (see the design: long turns, ended by the user with Esc). */
@@ -102,6 +112,35 @@ export const AGENT_RUN_OPTIONS = {
 
 /** What a tool gets when its permission prompt was closed because the user stopped the turn. */
 const STOPPED: Decision = { kind: "deny", reason: "The user stopped the turn." };
+
+/**
+ * The tools plan keeps (spec "Agents": read-only tools, fetch/search, and a shell limited to the
+ * read-only list). An allow list, so a tool added later (or any MCP tool) is left out until it is
+ * known to change nothing. Language-server tools (`lsp_*`) are read-only too.
+ */
+const PLAN_TOOLS = new Set(["read", "list", "glob", "grep", "shell", "fetch_url", "web_search", "get_current_datetime", "calculator"]);
+
+const GLOB_KEY = /[*?[\]{}()!+@]/;
+
+/**
+ * An agent's `tools` switch for one tool: its own name's entry, else the last matching glob
+ * (`"mcp__*": false`), else on.
+ */
+function toolOn(map: Record<string, boolean>, name: string): boolean {
+  if (Object.hasOwn(map, name)) return map[name];
+  let on = true;
+  for (const [key, v] of Object.entries(map)) {
+    if (GLOB_KEY.test(key) && picomatch.isMatch(name, key, { nocase: true, dot: true })) on = v;
+  }
+  return on;
+}
+
+/** An agent's permission rules as a gate layer (none when it has no `permissions`). */
+function agentLayer(agent: AgentDef): RuleLayer | undefined {
+  if (!agent.permissions) return undefined;
+  const where = agent.source === "builtin" ? "built in" : agent.source;
+  return { source: `agent "${agent.name}" (${where})`, trusted: agent.trusted, rules: agent.permissions };
+}
 
 /** The engine's web tools and the argument the permission rules match: the URL, the query. */
 const WEB_SUBJECT: Record<string, string> = { fetch_url: "url", web_search: "query" };
@@ -149,7 +188,14 @@ export class AgentSession {
   readonly instructionWarnings: string[];
 
   private readonly opts: AgentSessionOptions;
-  private readonly systemPrompt: string;
+  private readonly env: AgentEnv;
+  /** System prompts by agent name: each built the first time that agent runs, then reused unchanged. */
+  private readonly prompts = new Map<string, string>();
+  private readonly agents: AgentDef[];
+  /** A turn is running: switching agents mid-turn moves the gate's agent rules when it ends. */
+  private inTurn = false;
+  /** Notices for the next turn (an unknown starting agent). */
+  private pending: string[] = [];
   private readonly baseTools: Tool[];
   private readonly file: string;
   private readonly now: () => number;
@@ -158,7 +204,8 @@ export class AgentSession {
   private summary: ContextSummary | undefined;
   /** Filled by later features (title after the first reply, the active agent, /compact); saved when set. */
   private _title: string | undefined;
-  private agent: string | undefined;
+  /** The active agent's name (saved with the session). */
+  private agentName: string;
   private compacted: ContextSummary | undefined;
   /** The title request in flight (dispose waits for it) and its abort. */
   private titling: Promise<void> | undefined;
@@ -204,21 +251,26 @@ export class AgentSession {
       this._title = resume.title;
       this.summary = resume.summary;
       this.compacted = resume.compacted;
-      this.agent = resume.agent;
     }
     this.model = { ...opts.model };
-    this.systemPrompt = buildAgentSystemPrompt({
+    this.env = {
       folder: opts.folder,
       shellName: opts.shell.name,
-      isGitRepo: inGitRepo(opts.folder),
+      isGitRepo: opts.env?.isGitRepo ?? inGitRepo(opts.folder),
       date: localDate(new Date(this.createdAt)),
       os: `Windows ${os.release()}`,
       ...opts.env,
-    }, opts.instructions?.text);
+    };
+    this.agents = opts.agents ?? builtinAgents();
+    const wanted = opts.agent ?? resume?.agent ?? opts.settings?.default_agent ?? "build";
+    const start = this.findAgent(wanted);
+    if (!start) this.pending.push(`No agent named "${wanted}"; using build.`);
+    this.agentName = start?.name ?? "build";
     this.instructionFiles = [...(opts.instructions?.files ?? [])];
     this.instructionWarnings = [...(opts.instructions?.warnings ?? [])];
     // A fresh session (at start and on /new) starts without the last one's session approvals.
     opts.gate.resetSession?.();
+    opts.gate.setAgentLayer?.(agentLayer(this.agent));
     this.gate = this.stoppable(opts.gate);
     this.caps = outputCaps(opts.settings?.tool_output);
     const shellSettings = opts.settings?.shell;
@@ -260,6 +312,40 @@ export class AgentSession {
 
   setModel(m: ModelRef): void {
     this.model = { ...m };
+  }
+
+  /** The active agent. */
+  get agent(): AgentDef {
+    return this.findAgent(this.agentName) ?? this.agents.find((a) => a.name === "build") ?? builtinAgents()[0];
+  }
+
+  /**
+   * Switches the active agent from the next turn on (its prompt, tools, model and rules). Returns
+   * the error text for a name that isn't a primary agent, changing nothing.
+   */
+  setAgent(name: string): string | undefined {
+    const a = this.findAgent(name);
+    if (!a) return `No agent named "${name.trim()}". Agents: ${primaryAgents(this.agents).map((x) => x.name).join(", ")}.`;
+    if (a.mode === "subagent") return `"${a.name}" is a sub-agent; it can only be used through the task tool.`;
+    this.agentName = a.name;
+    // During a turn its own agent's rules stay until it ends (turn() then applies these).
+    if (!this.inTurn) this.opts.gate.setAgentLayer?.(agentLayer(a));
+    return undefined;
+  }
+
+  private findAgent(name: string): AgentDef | undefined {
+    const n = name.trim().toLowerCase();
+    return this.agents.find((a) => a.name === n);
+  }
+
+  /** The agent's system prompt: built once per agent, so it stays byte-stable for prompt caching. */
+  private promptFor(agent: AgentDef): string {
+    let p = this.prompts.get(agent.name);
+    if (p === undefined) {
+      p = buildAgentSystemPrompt(this.env, this.opts.instructions?.text, agent.prompt);
+      this.prompts.set(agent.name, p);
+    }
+    return p;
   }
 
   /**
@@ -568,7 +654,8 @@ export class AgentSession {
     });
   }
 
-  private convFor(cfg: ProviderConfig, modelId: string): Conversation {
+  /** `agent`: a turn's agent, whose `temperature` the request uses (summaries and titles have none). */
+  private convFor(cfg: ProviderConfig, modelId: string, agent?: AgentDef): Conversation {
     const { config } = this.opts;
     return {
       id: this.id,
@@ -584,16 +671,18 @@ export class AgentSession {
         ...agentConvParams(cfg, modelId, config.settings),
         overflow: this.opts.settings?.compaction?.auto === false ? "truncate" : "summarize",
         ...(this.summary ? { contextSummary: this.summary } : {}),
+        ...(agent?.temperature !== undefined ? { temperature: agent.temperature } : {}),
       },
     };
   }
 
-  /** What a request carries: the messages after the compaction, and the system prompt with its summary. */
-  private sent(): { messages: Message[]; system: string } {
+  /** What a request carries: the messages after the compaction, and the agent's system prompt with its summary. */
+  private sent(agent: AgentDef = this.agent): { messages: Message[]; system: string } {
+    const system = this.promptFor(agent);
     const c = this.compacted;
     const at = c ? this.messages.findIndex((m) => m.id === c.throughId) : -1;
-    if (!c || at < 0) return { messages: [...this.messages], system: this.systemPrompt };
-    return { messages: this.messages.slice(at + 1), system: withSummary(this.systemPrompt, c.text) };
+    if (!c || at < 0) return { messages: [...this.messages], system };
+    return { messages: this.messages.slice(at + 1), system: withSummary(system, c.text) };
   }
 
   /**
@@ -624,16 +713,16 @@ export class AgentSession {
   }
 
   /** Before a turn: compacts when the request would pass the window minus `compaction.buffer`. Never blocks the turn. */
-  private async autoCompact(ui: SessionUi, model: ModelRef, conv: Conversation, text: string, signal: AbortSignal): Promise<void> {
+  private async autoCompact(ui: SessionUi, model: ModelRef, conv: Conversation, text: string, signal: AbortSignal, agent: AgentDef): Promise<void> {
     if (this.opts.settings?.compaction?.auto === false || signal.aborted) return;
     const entry = this.opts.config.providers.find((p) => p.cfg.id === model.providerId);
     if (!entry) return;
     const limit = contextLimitFor(entry.cfg, model.modelId, this.opts.config.settings, conv);
     if (!limit) return;
-    const sent = this.sent();
+    const sent = this.sent(agent);
     const estimate =
       estimateSystemTokens(sent.system) +
-      estimateToolTokens(this.tools().map((t) => t.definition)) +
+      estimateToolTokens(this.tools(agent).map((t) => t.definition)) +
       sent.messages.reduce((n, m) => n + estimateMessageTokens(m), 0) +
       estimateTokens(text);
     if (estimate <= limit - bufferTokens(this.opts.settings?.compaction?.buffer, limit)) return;
@@ -705,14 +794,39 @@ export class AgentSession {
     // Set before anything else, so a stop during the steps below is not lost.
     const abort = new AbortController();
     this.abort = abort;
+    for (const n of this.pending.splice(0)) ui.onNotice(n);
+    let agent = this.agent;
+    if (opts.agent !== undefined) {
+      const one = this.findAgent(opts.agent);
+      if (one) agent = one;
+      else ui.onNotice(`No agent named "${opts.agent.trim()}"; using ${agent.name}.`);
+    }
+    // The turn's agent rules hold for the whole turn; the active agent's come back after it.
+    this.inTurn = true;
+    this.opts.gate.setAgentLayer?.(agentLayer(agent));
     try {
-      await this.runOne(text, ui, abort, opts.model ?? this.model, opts.attachments ?? []);
+      await this.runOne(text, ui, abort, opts.model ?? this.agentModel(agent, ui) ?? this.model, opts.attachments ?? [], agent);
     } finally {
+      this.inTurn = false;
+      this.opts.gate.setAgentLayer?.(agentLayer(this.agent));
       if (this.abort === abort) this.abort = undefined;
     }
   }
 
-  private async runOne(text: string, ui: SessionUi, abort: AbortController, model: ModelRef, attachments: Part[]): Promise<void> {
+  /** The agent's own `model`, when it names one that is available; otherwise a notice (once per agent). */
+  private agentModel(agent: AgentDef, ui: SessionUi): ModelRef | undefined {
+    if (!agent.model) return undefined;
+    const found = resolveModelName(this.opts.config, agent.model);
+    if (found) return found;
+    const key = `agent:${agent.name}`;
+    if (!this.warned.has(key)) {
+      this.warned.add(key);
+      ui.onNotice(`The ${agent.name} agent's model "${agent.model}" isn't available; using ${modelName(this.opts.config, this.model)}.`);
+    }
+    return undefined;
+  }
+
+  private async runOne(text: string, ui: SessionUi, abort: AbortController, model: ModelRef, attachments: Part[], agent: AgentDef): Promise<void> {
     const { config } = this.opts;
     const entry = config.providers.find((p) => p.cfg.id === model.providerId);
     const info = entry?.cfg.models.find((m) => m.id === model.modelId);
@@ -723,7 +837,7 @@ export class AgentSession {
     const { cfg, apiKey } = entry;
     const key = `${cfg.id}/${info.id}`;
 
-    const conv = this.convFor(cfg, info.id);
+    const conv = this.convFor(cfg, info.id, agent);
 
     if (!this.warned.has(key)) {
       this.warned.add(key);
@@ -734,7 +848,7 @@ export class AgentSession {
       if (small) ui.onNotice(small);
     }
 
-    await this.autoCompact(ui, model, conv, text, abort.signal);
+    await this.autoCompact(ui, model, conv, text, abort.signal, agent);
 
     // Stopped before the message went anywhere: drop it.
     if (abort.signal.aborted) return;
@@ -763,7 +877,7 @@ export class AgentSession {
 
     const adapter = (this.opts.adapterFor ?? getAdapter)(cfg.kind);
     // After a compaction only the messages since it go out, with its summary in the system prompt.
-    const sent = this.sent();
+    const sent = this.sent(agent);
     const deps: RunnerDeps = {
       adapter,
       cfg,
@@ -771,9 +885,10 @@ export class AgentSession {
       settings: config.settings,
       conv,
       messages: sent.messages,
-      tools: this.tools(),
+      tools: this.tools(agent),
       systemPrompt: sent.system,
       ...AGENT_RUN_OPTIONS,
+      ...(agent.maxSteps !== undefined ? { maxToolRounds: agent.maxSteps } : {}),
       // What is kept and saved has its error text masked; the runner's own copy (and so what goes
       // to the provider) is never changed.
       onAssistant: (m) => {
@@ -841,13 +956,39 @@ export class AgentSession {
 
   /**
    * File tools, shell, the built-ins enabled in desktop settings (`fetch_url`/`web_search` checked
-   * against the settings rules first), and the running MCP servers' tools (asking first).
+   * against the settings rules first), and the running MCP servers' tools (asking first), shaped by
+   * the agent: a read-only agent (plan) keeps only PLAN_TOOLS with its shell limited, and the
+   * agent's `tools` switches tools off (never on: a switch can't give plan back `edit`).
    */
-  private tools(): Tool[] {
+  private tools(agent: AgentDef = this.agent): Tool[] {
     const extra = enabledTools(this.opts.config.settings).map((t) =>
       t.mcpServerId ? this.askFirst(t) : WEB_SUBJECT[t.definition.name] ? this.checkFirst(t, WEB_SUBJECT[t.definition.name]) : t,
     );
-    return [...this.baseTools, ...extra];
+    let all = [...this.baseTools, ...extra];
+    if (agent.readOnly) {
+      all = all
+        .filter((t) => !t.mcpServerId && (PLAN_TOOLS.has(t.definition.name) || t.definition.name.startsWith("lsp_")))
+        .map((t) => (t.definition.name === "shell" ? this.readOnlyShell(t) : t));
+    }
+    const map = agent.tools;
+    return map ? all.filter((t) => toolOn(map, t.definition.name)) : all;
+  }
+
+  /**
+   * Plan's shell: runs a command only when every part is on the read-only list and a settings allow
+   * rule or a saved approval already allows it, so it never prompts and never changes anything.
+   */
+  private readOnlyShell(shell: Tool): Tool {
+    const gate = this.opts.gate;
+    return {
+      ...shell,
+      async run(args, ctx) {
+        const v = (args as Record<string, unknown>).command;
+        const command = typeof v === "string" ? v : "";
+        if (!isReadOnlyCommand(command) || gate.wouldAllowShell?.(command) !== true) return PLAN_SHELL_REFUSAL;
+        return shell.run(args, ctx);
+      },
+    };
   }
 
   /** A web tool that asks the gate (with its URL or query) before it runs. */
@@ -914,7 +1055,7 @@ export class AgentSession {
         updatedAt: this.now(),
         providerId: this.model.providerId,
         modelId: this.model.modelId,
-        ...(this.agent ? { agent: this.agent } : {}),
+        agent: this.agentName,
         ...(this._title ? { title: this._title } : {}),
         ...(this.summary ? { summary: this.summary } : {}),
         ...(this.compacted ? { compacted: this.compacted } : {}),

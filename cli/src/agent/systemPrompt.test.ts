@@ -42,3 +42,11 @@ describe("buildAgentSystemPrompt with project instructions", () => {
     expect(buildAgentSystemPrompt({ ...env }, "x")).toBe(buildAgentSystemPrompt({ ...env }, "x"));
   });
 });
+
+describe("buildAgentSystemPrompt with an agent prompt", () => {
+  it("comes after the project instructions; an empty one changes nothing", () => {
+    expect(buildAgentSystemPrompt(env, "Use tabs.", "")).toBe(buildAgentSystemPrompt(env, "Use tabs."));
+    expect(buildAgentSystemPrompt(env, "Use tabs.", "Plan only.")).toBe(`${buildAgentSystemPrompt(env, "Use tabs.")}\n\nPlan only.`);
+    expect(buildAgentSystemPrompt(env, undefined, "Plan only.")).toBe(`${buildAgentSystemPrompt(env)}\n\nPlan only.`);
+  });
+});

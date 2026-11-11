@@ -1,5 +1,7 @@
 // The permission gate as the tools see it. Task 10's `Gate` implements this; tests use a fake.
 
+import type { RuleLayer } from "./rules";
+
 /** `text`, when set, is the whole tool result (a settings deny rule); `reason` is the user's. */
 export type Decision = { kind: "allow" } | { kind: "deny"; reason?: string; text?: string };
 
@@ -28,6 +30,10 @@ export interface PermissionGate {
   cancelPending?(): void;
   /** Forgets this session's approvals (a fresh session started); saved shell rules stay. */
   resetSession?(): void;
+  /** The active agent's permission rules (undefined: none); deny from any layer still wins. */
+  setAgentLayer?(layer: RuleLayer | undefined): void;
+  /** Whether a shell command would run without a prompt (allow rule or saved approval). Never prompts. */
+  wouldAllowShell?(command: string): boolean;
 }
 
 /**
