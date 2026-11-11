@@ -102,7 +102,7 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   // Keys meant for the message box must never answer: nothing counts for guardMs after the prompt
   // appears, pasted text is ignored, Enter only counts as a keypress of its own (not the end of a
   // chunk of text) and not while it is the auto-repeat of an Enter held since before the prompt
-  // appeared or since the guard time, and a digit only as a single key. Answering stays on Enter even when the message
+  // appeared or since the guard time, and a digit (a single key) only moves the selection. Answering stays on Enter even when the message
   // box's submit key is rebound: a prompt's keys are fixed, so they can be learned once.
   const [shownAt] = useState(() => Date.now());
   const [heldEnter] = useState(() => createHeldEnterFilter());
@@ -129,9 +129,10 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
     if (k.kind === "up") setSel(list[(at + list.length - 1) % list.length].value);
     else if (k.kind === "down" || k.kind === "tab") setSel(list[(at + 1) % list.length].value);
     else if (k.kind === "enter" && list[at]) choose(list[at]);
+    // A digit only moves the selection; answering always takes a lone Enter (ruling R16).
     else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text)) {
       const c = list[Number(k.text) - 1];
-      if (c) choose(c);
+      if (c) setSel(c.value);
     }
   });
 

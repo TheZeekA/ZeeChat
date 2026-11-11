@@ -255,6 +255,10 @@ describe("App", () => {
     expect(lastFrame()).toContain("Run a shell command");
     await tick(400);
     stdin.write("1");
+    await tick(150);
+    // A digit only moves the selection; the lone Enter answers.
+    expect(lastFrame()).toContain("Run a shell command");
+    stdin.write("\r");
     await expect(answer).resolves.toEqual({ option: "once" });
     await tick();
     expect(lastFrame()).not.toContain("Run a shell command");
@@ -280,6 +284,8 @@ describe("App", () => {
     expect(frame).toContain("echo line30");
     expect(frame).toContain("1. Allow once");
     stdin.write("1");
+    await tick(150);
+    stdin.write("\r");
     await expect(answer).resolves.toEqual({ option: "once" });
   });
 
@@ -730,6 +736,9 @@ describe("App: theme, config, keybinds and tui settings", () => {
     expect(lastFrame()).toContain("Trust this folder?");
     await tick(450);
     stdin.write("2");
+    await tick(150);
+    expect(answer).toBeUndefined();
+    stdin.write("\r");
     await tick(40);
     expect(answer).toBe("safe");
     expect(lastFrame()).not.toContain("Trust this folder?");
