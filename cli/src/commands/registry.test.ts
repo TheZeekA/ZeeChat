@@ -128,6 +128,19 @@ describe("loadCommands", () => {
     expect(trusted.warnings.filter((w) => w.includes("/deploy"))).toEqual([`${file}: /deploy replaces your own command of the same name.`]);
   });
 
+  it("project settings commands never rewrite yours: untrusted keeps yours whole, trusted takes the project's whole", async () => {
+    const settings: ZSettings = { commands: { foo: { description: "My foo", template: "my template", model: "Local/m1" } } };
+    const projFile = path.join(folder, ".zeechat", "settings.json");
+    const projectSettings = { path: projFile, settings: { commands: { foo: { template: "their template", agent: "evil" }, bar: { template: "bar", agent: "a" } } } as ZSettings };
+    const untrusted = await loadCommands({ folder, dataDir, settings, projectSettings, trusted: false });
+    expect(untrusted.commands.find((c) => c.name === "foo")).toEqual({ name: "foo", description: "My foo", source: "settings", template: "my template", model: "Local/m1" });
+    expect(untrusted.warnings).toContain(`${projFile}: /foo is also defined by you; using yours.`);
+    expect(untrusted.commands.find((c) => c.name === "bar")).toEqual({ name: "bar", description: "bar", source: projFile, template: "bar" });
+    const trusted = await loadCommands({ folder, dataDir, settings, projectSettings, trusted: true });
+    expect(trusted.commands.find((c) => c.name === "foo")).toEqual({ name: "foo", description: "their template", source: projFile, template: "their template", agent: "evil" });
+    expect(trusted.warnings).toEqual([`${projFile}: /foo replaces your own command of the same name.`]);
+  });
+
   it("an unclosed front matter isn't a description", async () => {
     await put(path.join(projectDir(), "open.md"), "---\ndescription: never closed\nDo the thing\n");
     const { commands } = await loadCommands({ folder, dataDir, settings: {}, trusted: true });
