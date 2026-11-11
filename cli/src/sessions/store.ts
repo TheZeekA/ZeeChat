@@ -102,7 +102,8 @@ export async function listSessions(dataDir: string, folder: string): Promise<{ s
       let title = s.title?.trim() || fallbackTitle(textOf(firstUser));
       if (s.schemaVersion > SESSION_SCHEMA_VERSION) title += " (newer version)";
       sessions.push({
-        id: s.id,
+        // The file name is the id deletes act on; a copied or hand-edited file may say otherwise inside.
+        id: path.basename(file, ".json"),
         file,
         title,
         updatedAt: s.updatedAt,
@@ -125,6 +126,8 @@ export async function listSessions(dataDir: string, folder: string): Promise<{ s
 
 /** Removes the session file and its undo snapshots. Missing pieces are fine. */
 export async function deleteSession(dataDir: string, folder: string, id: string): Promise<void> {
+  // Ids become paths (one of them under a recursive delete): only plain file-name characters pass.
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("That isn't a valid session id.");
   await fs.promises.rm(path.join(sessionDir(dataDir, folder), `${id}.json`), { force: true });
   await fs.promises.rm(snapshotDir(dataDir, folder, id), { recursive: true, force: true });
 }
@@ -139,8 +142,13 @@ export async function pruneSessions(dataDir: string, folder: string, keepDays: n
   let n = 0;
   for (const s of sessions) {
     if (s.updatedAt >= cutoff || keep.has(s.id)) continue;
-    await deleteSession(dataDir, folder, s.id);
-    n++;
+    // A file with an odd name is left alone rather than stopping the whole prune.
+    try {
+      await deleteSession(dataDir, folder, s.id);
+      n++;
+    } catch {
+      continue;
+    }
   }
   return n;
 }
