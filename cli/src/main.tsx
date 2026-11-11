@@ -1,4 +1,5 @@
 // The terminal program's entry: arguments, the terminal check, the backend (zeechat-host), the
+// settings files and the folder trust screen (before anything from a project can run), the
 // desktop's settings and providers, then the full-screen UI in the terminal's alternate screen.
 //
 // Every way out (/exit, Ctrl+C twice, SIGINT, SIGBREAK, SIGHUP, a crash, the backend stopping)
@@ -19,11 +20,16 @@ import { CliState, type ModelRef } from "./config/state";
 import { HostClient, hostExePath, type HostError } from "./host/client";
 import { Gate } from "./permissions/gate";
 import { PermissionStore } from "./permissions/store";
+import { loadSettings } from "./settings/load";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
+import { checkTrust, effectiveSettings, type TrustCheck } from "./trust/apply";
+import { openInEditor } from "./trust/open";
+import { TrustStore } from "./trust/store";
 import { App, type ModelChoice } from "./ui/App";
 import { PromptBridge } from "./ui/promptBridge";
 import { RENDER_OPTIONS } from "./ui/renderOptions";
+import { TrustScreen } from "./ui/TrustScreen";
 
 const REINSTALL = "Reinstall ZeeChat if this keeps happening.";
 /** Longest wait on exit for the session, the MCP servers and the backend to stop. */
@@ -52,6 +58,7 @@ function writeNow(s: string): void {
 }
 
 function enterScreen(): void {
+  if (screenOn) return;
   screenOn = true;
   // Alternate screen, cleared; bracketed paste; mouse wheel (SGR) reporting.
   writeNow("\x1b[?1049h\x1b[2J\x1b[H\x1b[?2004h" + (MOUSE ? "\x1b[?1000h\x1b[?1006h" : ""));
@@ -80,6 +87,67 @@ function modelChoices(config: LoadedConfig): ModelChoice[] {
   );
 }
 
+/**
+ * Shows the trust screen until the user trusts the folder, picks safe settings, or presses Ctrl+C.
+ * "Show the file" opens the editor and keeps the screen up.
+ */
+function askTrust(check: TrustCheck): Promise<"trust" | "safe" | "cancel"> {
+  return new Promise((resolve) => {
+    let screen: Instance | undefined;
+    const done = (c: "trust" | "safe" | "cancel") => {
+      try {
+        screen?.unmount();
+      } catch {
+        // already gone
+      }
+      writeNow("\x1b[2J\x1b[H");
+      resolve(c);
+    };
+    screen = render(
+      <TrustScreen
+        parts={check.parts}
+        changed={check.status === "changed" ? check.changed : undefined}
+        file={check.file}
+        width={Math.max(40, process.stdout.columns || 80)}
+        onChoice={(c) => (c === "show" ? openInEditor(check.file) : done(c))}
+        onCancel={() => done("cancel")}
+      />,
+      RENDER_OPTIONS,
+    );
+  });
+}
+
+/** `--check-settings`: the settings files' warnings and the folder's trust status, then exit. */
+async function checkSettings(folder: string): Promise<number> {
+  let host: HostClient;
+  try {
+    host = HostClient.start(hostExePath());
+    setHost(host);
+  } catch (e) {
+    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    return 1;
+  }
+  try {
+    const dataDir = await host.invoke<string>("app_data_dir");
+    const loaded = await loadSettings({ folder, dataDir });
+    for (const s of loaded.sources) process.stdout.write(`settings (${s.scope}): ${s.path}\n`);
+    if (loaded.sources.length === 0) process.stdout.write("settings: no settings files\n");
+    for (const w of loaded.warnings) process.stderr.write(`${w}\n`);
+    const store = new TrustStore(path.join(dataDir, "cli", "trust.json"));
+    await store.load();
+    const check = await checkTrust(loaded, folder, store);
+    process.stdout.write(`trust: ${check.status} (${check.parts.length} part(s) that can run programs)\n`);
+    for (const p of check.parts) process.stdout.write(`  • ${p.label}\n`);
+    process.stdout.write(`theme: ${String(effectiveSettings(loaded, check.status === "trusted").theme)}\n`);
+    return 0;
+  } catch (e) {
+    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    return 1;
+  } finally {
+    await Promise.race([host.stop().catch(() => {}), delay(3000)]);
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   if (args.kind === "version") {
@@ -94,12 +162,12 @@ async function main(argv: string[]): Promise<number> {
     process.stderr.write(`zeechat: ${args.message}\nRun zeechat --help for the options.\n`);
     return 2;
   }
+  const folder = process.cwd();
+  if (args.kind === "check-settings") return checkSettings(folder);
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     process.stderr.write("zeechat needs an interactive terminal.\n");
     return 2;
   }
-
-  const folder = process.cwd();
 
   // ---- the backend ----
   let host: HostClient;
@@ -113,10 +181,44 @@ async function main(argv: string[]): Promise<number> {
     return 1;
   }
   const quit = async (code: number, message: string) => {
+    leaveScreen();
     process.stderr.write(message + "\n");
     await Promise.race([host.stop().catch(() => {}), delay(3000)]);
     return code;
   };
+
+  // ---- the settings files and folder trust (before anything from them can run) ----
+  const loadedSettings = await loadSettings({ folder, dataDir, flags: { model: args.model } });
+  const trustNotices: string[] = [];
+  const trustStore = new TrustStore(path.join(dataDir, "cli", "trust.json"));
+  try {
+    await trustStore.load();
+  } catch (e) {
+    trustNotices.push(`Couldn't read the trusted folders (${errText(e)}); this folder is not trusted this session.`);
+  }
+  const trust = await checkTrust(loadedSettings, folder, trustStore);
+  let trusted = trust.status === "trusted";
+  if (!trusted) {
+    await yogaReady;
+    enterScreen();
+    muteConsole();
+    const choice = await askTrust(trust);
+    if (choice === "cancel") return quit(130, "zeechat: stopped at the trust screen; nothing from the folder's settings was used.");
+    if (choice === "trust") {
+      trusted = true;
+      try {
+        await trustStore.trust(trust.folder, trust.parts);
+      } catch (e) {
+        trustNotices.push(`Couldn't save the trust for this folder (${errText(e)}); it applies this session only.`);
+      }
+    } else {
+      trustNotices.push(`Using safe settings only from ${trust.file}: its allow rules, MCP servers, shell program and env, providers and command agents are skipped.`);
+    }
+  }
+  // Global file + project file (whole if trusted, else its safe settings) + flags. Later tasks hand
+  // this to the permission gate, loadConfig and the session; nothing reads `loadedSettings.settings`.
+  const settings = effectiveSettings(loadedSettings, trusted);
+  void settings;
 
   // ---- settings, providers and the model ----
   let config: LoadedConfig & { warnings: string[] };
@@ -126,7 +228,9 @@ async function main(argv: string[]): Promise<number> {
     return quit(1, `zeechat: couldn't read ZeeChat's settings: ${errText(e)}\n${REINSTALL}`);
   }
   const models = modelChoices(config);
-  if (models.length === 0) return quit(1, "No models found. Open the ZeeChat app and add a provider first.");
+  if (models.length === 0) {
+    return quit(1, [...loadedSettings.warnings, "No models found. Open the ZeeChat app and add a provider first."].join("\n"));
+  }
   const state = new CliState(dataDir);
   await state.load();
   const initial = pickModel(config, state, args.model);
@@ -136,7 +240,7 @@ async function main(argv: string[]): Promise<number> {
   }
   void state.setLastModel(initial).catch(() => {});
 
-  const notices = [...config.warnings];
+  const notices = [...loadedSettings.warnings, ...trustNotices, ...config.warnings];
   const store = new PermissionStore(path.join(dataDir, "cli", "permissions.json"));
   try {
     await store.load();

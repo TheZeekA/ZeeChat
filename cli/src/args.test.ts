@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseArgs } from "./args";
+import { parseArgs, USAGE } from "./args";
 
 describe("parseArgs", () => {
   it("runs with no arguments", () => {
@@ -20,6 +20,11 @@ describe("parseArgs", () => {
   it("prints the version for --version and -v", () => {
     expect(parseArgs(["--version"])).toEqual({ kind: "version" });
     expect(parseArgs(["-v"])).toEqual({ kind: "version" });
+  });
+
+  it("takes the hidden --check-settings dev flag (not in the help)", () => {
+    expect(parseArgs(["--check-settings"])).toEqual({ kind: "check-settings" });
+    expect(USAGE).not.toContain("check-settings");
   });
 
   it("prints help for --help and -h", () => {

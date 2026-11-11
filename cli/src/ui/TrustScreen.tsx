@@ -1,0 +1,83 @@
+// The trust screen (spec "Trust"): shown before anything starts when a project's settings can run
+// programs. Lists those parts (or, for a folder trusted before, only what changed) and offers
+// Trust, Use safe settings only (the default) and Show the file. Keys follow PermissionPrompt's
+// rules: nothing counts for PROMPT_GUARD_MS after it appears, pasted text is ignored, Enter only
+// as a key of its own and a digit only as a single key. Ctrl+C cancels at once.
+
+import { Box } from "ink";
+import { useState } from "react";
+import type { RiskyPart } from "../trust/risky";
+import { useKeys } from "./keys";
+import { PROMPT_GUARD_MS } from "./PermissionPrompt";
+import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
+import { ACCENT, GLYPH } from "./theme";
+
+export type TrustChoice = "trust" | "safe" | "show";
+
+export interface TrustScreenProps {
+  parts: RiskyPart[];
+  /** Set when the folder was trusted before: the parts that are new or different since. */
+  changed?: RiskyPart[];
+  file: string;
+  onChoice(c: TrustChoice): void;
+  onCancel?(): void;
+  width?: number;
+  guardMs?: number;
+}
+
+const OPTIONS: Array<{ value: TrustChoice; label: string }> = [
+  { value: "trust", label: "Trust" },
+  { value: "safe", label: "Use safe settings only" },
+  { value: "show", label: "Show the file" },
+];
+const DEFAULT = 1;
+
+export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS }: TrustScreenProps) {
+  const [sel, setSel] = useState(DEFAULT);
+  const [opened, setOpened] = useState(false);
+  const [shownAt] = useState(() => Date.now());
+
+  const choose = (c: TrustChoice) => {
+    if (c === "show") setOpened(true);
+    onChoice(c);
+  };
+
+  useKeys((k, { alone }) => {
+    if (k.kind === "ctrlc") return onCancel?.();
+    if (Date.now() - shownAt < guardMs) return;
+    if (k.kind === "text" && k.paste) return;
+    if (k.kind === "enter" && !alone) return;
+    if (k.kind === "up") setSel((s) => (s + OPTIONS.length - 1) % OPTIONS.length);
+    else if (k.kind === "down" || k.kind === "tab") setSel((s) => (s + 1) % OPTIONS.length);
+    else if (k.kind === "enter") choose(OPTIONS[sel].value);
+    else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text)) {
+      const o = OPTIONS[Number(k.text) - 1];
+      if (o) choose(o.value);
+    }
+  });
+
+  const isChanged = changed !== undefined && changed.length > 0;
+  const shown = isChanged ? changed : parts;
+  const inner = Math.max(10, width - 4);
+  const lines: Line[] = [
+    [seg(isChanged ? "ZeeChat settings that can run programs changed since you trusted this folder:" : "This folder has ZeeChat settings that can run programs:", { bold: true })],
+    [],
+    ...shown.map((p) => [seg(`  • ${clean(p.label)}`)]),
+  ];
+  if (isChanged && parts.length > shown.length) lines.push([seg(`  (${parts.length - shown.length} already trusted)`, { dim: true })]);
+  lines.push([], [seg("From ", { dim: true }), seg(clean(file))]);
+  if (opened) lines.push([seg(`Opened ${clean(file)} in your editor.`, { dim: true })]);
+  lines.push([], [seg("Trust this folder?", { bold: true })]);
+  OPTIONS.forEach((o, i) => {
+    const on = i === sel;
+    lines.push([seg(on ? `${GLYPH.prompt} ` : "  ", { bold: true }), seg(`${i + 1}. ${o.label}`, on ? { bold: true } : {})]);
+  });
+
+  return (
+    <Box flexDirection="column" borderStyle="single" borderColor={ACCENT} paddingX={1} width={width}>
+      {wrapLines(lines, inner).map((l, i) => (
+        <StyledLine key={i} line={l} />
+      ))}
+    </Box>
+  );
+}

@@ -1,0 +1,110 @@
+import { render } from "ink-testing-library";
+import { describe, expect, it, vi } from "vitest";
+import type { RiskyPart } from "../trust/risky";
+import { tick } from "./testkit";
+import { TrustScreen } from "./TrustScreen";
+
+const parts: RiskyPart[] = [
+  { kind: "allow-rule", label: 'permissions: shell allow "npm test*"', key: "a" },
+  { kind: "mcp-server", label: 'MCP server "playwright": npx @playwright/mcp@latest', key: "b" },
+];
+const FILE = "C:\\repo\\.zeechat\\settings.json";
+
+describe("TrustScreen", () => {
+  it("lists the parts, the file and the three options", () => {
+    const frame = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={() => {}} />).lastFrame() ?? "";
+    expect(frame).toContain("This folder has ZeeChat settings that can run programs:");
+    expect(frame).toContain('permissions: shell allow "npm test*"');
+    expect(frame).toContain('MCP server "playwright": npx @playwright/mcp@latest');
+    expect(frame).toContain(FILE);
+    expect(frame).toContain("Trust this folder?");
+    expect(frame).toContain("1. Trust");
+    expect(frame).toContain("2. Use safe settings only");
+    expect(frame).toContain("3. Show the file");
+  });
+
+  it("default is safe", async () => {
+    const onChoice = vi.fn();
+    const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    expect(lastFrame()).toMatch(/▸ 2\. Use safe settings only|> 2\. Use safe settings only/);
+    await tick(10);
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).toHaveBeenCalledWith("safe");
+  });
+
+  it("Up then Enter trusts; a digit chooses", async () => {
+    const onChoice = vi.fn();
+    const { stdin } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(10);
+    stdin.write("\x1b[A");
+    await tick(10);
+    stdin.write("\r");
+    await tick();
+    expect(onChoice).toHaveBeenLastCalledWith("trust");
+    stdin.write("2");
+    await tick();
+    expect(onChoice).toHaveBeenLastCalledWith("safe");
+  });
+
+  it("Enter within 400 ms ignored", async () => {
+    const onChoice = vi.fn();
+    const { stdin } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} />);
+    await tick(10);
+    stdin.write("\r");
+    stdin.write("1");
+    await tick(100);
+    expect(onChoice).not.toHaveBeenCalled();
+    await tick(400);
+    stdin.write("\r");
+    await tick(20);
+    expect(onChoice).toHaveBeenCalledWith("safe");
+  });
+
+  it("pasted text and Enter at the end of a chunk are ignored", async () => {
+    const onChoice = vi.fn();
+    const { stdin } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(10);
+    stdin.write("\x1b[200~1\r\x1b[201~");
+    await tick(20);
+    stdin.write("yes\r");
+    await tick(20);
+    stdin.write("1\r");
+    await tick(20);
+    expect(onChoice).not.toHaveBeenCalled();
+  });
+
+  it("show prints the file path and opens editor callback", async () => {
+    const onChoice = vi.fn();
+    const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(10);
+    stdin.write("3");
+    await tick();
+    expect(onChoice).toHaveBeenCalledWith("show");
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain(`Opened ${FILE} in your editor.`);
+    // The screen stays up for the real answer.
+    expect(frame).toContain("Trust this folder?");
+    stdin.write("1");
+    await tick();
+    expect(onChoice).toHaveBeenLastCalledWith("trust");
+  });
+
+  it("a changed folder shows only what changed", () => {
+    const frame =
+      render(<TrustScreen parts={parts} changed={[parts[1]]} file={FILE} width={100} onChoice={() => {}} />).lastFrame() ?? "";
+    expect(frame).toContain("changed since you trusted this folder");
+    expect(frame).toContain('MCP server "playwright"');
+    expect(frame).not.toContain('permissions: shell allow "npm test*"');
+    expect(frame).toContain("1 already trusted");
+  });
+
+  it("Ctrl+C cancels at once", async () => {
+    const onCancel = vi.fn();
+    const { stdin } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={() => {}} onCancel={onCancel} />);
+    await tick(10);
+    stdin.write("\x03");
+    await tick();
+    expect(onCancel).toHaveBeenCalled();
+  });
+});
