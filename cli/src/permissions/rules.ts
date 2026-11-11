@@ -5,7 +5,7 @@
 
 import picomatch from "picomatch";
 import type { Effect, ZSettings } from "../settings/schema";
-import { commandName, hasCodeFlag, hasRunnerOption, isBlanketRule, isRuntime, splitCommand } from "./match";
+import { commandName, hasCodeFlag, hasRunnerOption, isBlanketRule, isRuntime, splitCommand, words } from "./match";
 
 export type { Effect };
 
@@ -90,10 +90,13 @@ const isAbsolute = (s: string) => /^[a-z]:\//i.test(s) || s.startsWith("/");
  */
 function refusedShellAllow(pattern: string): string | undefined {
   const p = norm(pattern);
-  const first = p.split(" ")[0] ?? "";
+  // Words as the splitter sees them, so a quoted program path ("C:\Program Files\...") is one word.
+  const first = words(p)[0] ?? "";
   const program = first.replace(/\*+$/, "");
-  const literal = p.split("*")[0].trim().split(" ").filter(Boolean);
-  if (program && isRuntime(program) && (first.includes("*") || literal.length < 2 || isBlanketRule(literal.join(" ")))) {
+  const literal = words(p.split("*")[0]);
+  // For a runtime the second literal word must be a subcommand or script, not an option (`py -3 *`).
+  const optionSecond = literal.length >= 2 && /^["']?[-/]/.test(literal[1]);
+  if (program && isRuntime(program) && (first.includes("*") || literal.length < 2 || optionSecond || isBlanketRule(literal.join(" ")))) {
     return `any ${commandName(program)} command`;
   }
   if (!first || first.includes("*")) return "any command";
@@ -134,7 +137,43 @@ function normalUrl(s: string): string {
   }
 }
 
+/**
+ * A fetch_url pattern normalised like the URLs it is matched against: the literal part before the
+ * first `*` is parsed when it can be (lower-case host, no default port or user info). A prefix with
+ * no path (`"https://evil.com*"`) gets no `/` added, so the pattern never matches less.
+ */
+function normalUrlPattern(pattern: string): string {
+  const p = pattern.trim();
+  const star = p.indexOf("*");
+  const prefix = star < 0 ? p : p.slice(0, star);
+  const rest = star < 0 ? "" : p.slice(star);
+  try {
+    const u = new URL(prefix);
+    if (!u.host) return p;
+    u.username = "";
+    u.password = "";
+    let n = u.href;
+    if (star >= 0 && /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*$/i.test(prefix) && n.endsWith("/")) n = n.slice(0, -1);
+    return n + rest;
+  } catch {
+    return p;
+  }
+}
+
 const GLOB = { nocase: true, dot: true } as const;
+const GLOB_CHARS = /[*?[\]{}()!+@]/;
+
+/**
+ * A path pattern with no glob characters that names a folder covers everything in it: `"secrets"`
+ * covers `secrets/x` and (no `/`, so at any depth) `a/secrets/x`; `"src/gen"` covers `src/gen/x`.
+ */
+function literalCovers(subject: string, pattern: string): boolean {
+  const s = subject.toLowerCase();
+  const p = pattern.toLowerCase().replace(/\/+$/, "");
+  if (!p) return false;
+  if (!p.includes("/")) return s.split("/").includes(p);
+  return s === p || s.startsWith(p + "/");
+}
 
 /** Whether rule `e` covers `subject` (for a path tool: a folder-relative or absolute `/` path). */
 function covers(tool: RuleTool, e: RuleEntry, subject: string): boolean {
@@ -144,12 +183,14 @@ function covers(tool: RuleTool, e: RuleEntry, subject: string): boolean {
     if (e.bare) return !(abs && e.effect === "allow");
     const pattern = slashes(e.pattern);
     if (isAbsolute(pattern) !== abs) return false;
-    // A pattern without a `/` (`"*.lock"`, `".env"`) matches the file name at any depth.
+    if (!GLOB_CHARS.test(pattern)) return literalCovers(subject, pattern);
+    // A pattern without a `/` (`"*.lock"`) matches the file name at any depth.
     return picomatch.isMatch(subject, pattern, { ...GLOB, basename: !pattern.includes("/") });
   }
   if (e.bare) return true;
   if (tool === "mcp") return picomatch.isMatch(subject, e.pattern, GLOB);
-  return wildcard(e.pattern, e.effect === "allow").test(norm(subject));
+  if (tool === "fetch_url") return wildcard(normalUrlPattern(e.pattern)).test(subject);
+  return wildcard(e.pattern).test(norm(subject));
 }
 
 /**

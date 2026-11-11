@@ -223,11 +223,11 @@ function runnerOptionIn(part: string[]): boolean {
 
 /**
  * Interpreter options that run code given on the command line or load extra code (`node -e`,
- * `python -c`, `node --require x`), compared case-insensitively. git and the package managers are
- * left out: their risky options
+ * `python -c`, `node --require x`), compared case-insensitively, with attached values
+ * (`--require=x`, `-c'print(1)'`). git and the package managers are left out: their risky options
  * come before the subcommand (which a two-word rule fixes) or are the runner options above.
  */
-const CODE_FLAGS = new Set(["-e", "-c", "--eval", "--exec", "-m", "-p", "--print", "--require", "-r", "--import", "--loader", "--experimental-loader"]);
+const CODE_LONG = /^--(eval|exec|require|import|loader|experimental-loader|print)/;
 // dotnet's -c is the build configuration and it has no inline-code option.
 const NO_CODE_FLAG_CHECK = new Set(["git", "npm", "yarn", "pnpm", "dotnet"]);
 
@@ -249,10 +249,12 @@ function codeFlagIn(part: string[]): boolean {
   const name = commandName(part[0]);
   if (!RUNTIMES.has(name) || NO_CODE_FLAG_CHECK.has(name)) return false;
   return part.slice(1).some((raw) => {
-    const w = raw.replace(/["']/g, "").toLowerCase().replace(/[=:].*$/, "");
-    if (CODE_FLAGS.has(w)) return true;
-    // -pe, -ce, -Ic: a cluster of short options with a code-running one in it.
-    return /^-[a-z]{2,}$/.test(w) && /[ecmpr]/.test(w.slice(1));
+    const w = raw.replace(/^["']+/, "").toLowerCase();
+    if (CODE_LONG.test(w)) return true;
+    // A short option or cluster whose leading letters include a code-running one, whatever is
+    // attached after them: -e, -c'print(1)', -r./x.js, -pe, -Ic.
+    const short = /^-([a-z]+)/.exec(w);
+    return short !== null && /[ecmpr]/.test(short[1]);
   });
 }
 
@@ -265,7 +267,7 @@ function matches(part: string[], rule: string[]): boolean {
 }
 
 /** Splits on whitespace outside quotes. */
-function words(s: string): string[] {
+export function words(s: string): string[] {
   const out: string[] = [];
   let cur = "";
   let quote: string | null = null;

@@ -68,7 +68,7 @@ export function createGrepTool(deps: FileToolDeps): Tool {
         });
         const found = onlyFile ? r.matches.filter((m) => m.file === onlyFile) : r.matches;
         // Files a read deny/ask rule covers are left out, as a read of them would be refused.
-        const { kept: matches, note } = withoutHidden(deps.permissions, found, (m) => path.join(dir, m.file));
+        const { kept: matches, note } = withoutHidden(deps.permissions, found, (m) => path.join(dir, m.file), "searched");
         const tail = note ? `\n\n${note}` : "";
         if (matches.length === 0) return `No matches found.${tail}`;
         const out = matches.map((m) => `${joinShown(shown, dir, g.inside, m.file)}:${m.line}: ${m.text}`).join("\n");
