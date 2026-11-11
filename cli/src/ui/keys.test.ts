@@ -15,7 +15,10 @@ describe("key decoder", () => {
     expect(d.decode("\x1b[A")).toEqual([{ kind: "up" }]);
     expect(d.decode("\x1b[<64;10;5M")).toEqual([{ kind: "wheelup" }]);
     expect(d.decode("\x1b[<65;10;5M")).toEqual([{ kind: "wheeldown" }]);
-    expect(d.decode("\x1b[<0;10;5M")).toEqual([]);
+    expect(d.decode("\x1b[<0;10;5M")).toEqual([{ kind: "click", x: 10, y: 5 }]);
+    expect(d.decode("\x1b[<0;10;5m")).toEqual([]);
+    expect(d.decode("\x1b[<32;10;5M")).toEqual([]);
+    expect(d.decode("\x1b[<2;10;5M")).toEqual([]);
   });
 
   it("splits text followed by Enter in one chunk", () => {
