@@ -143,6 +143,9 @@ function askTrust(check: TrustCheck, look: Look, onMount: (screen: Instance | un
       } catch {
         // already gone
       }
+      // As after the background probe: stop reading until the app's Ink instance takes stdin, so
+      // the console isn't left reading (cooked, echoing) across the hand-over.
+      process.stdin.pause();
       onMount(undefined);
       writeNow("\x1b[2J\x1b[H");
       resolve(c);
