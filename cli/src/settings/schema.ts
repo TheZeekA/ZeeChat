@@ -42,6 +42,9 @@ const effect = z.enum(["allow", "ask", "deny"]);
 const stringMap = z.record(z.string(), z.string());
 const command = z.array(z.string()).min(1);
 
+/** The tools `permissions` can name (the loader warns about any other key, with a did-you-mean). */
+export const PERMISSION_TOOLS = ["shell", "edit", "write", "read", "mcp", "fetch_url", "web_search"] as const;
+
 /** Per tool: one effect for every use, or `pattern → effect` rules. */
 const permissions = z
   .record(z.string(), z.union([effect, z.record(z.string(), effect)]))

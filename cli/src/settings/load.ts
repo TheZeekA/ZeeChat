@@ -20,7 +20,7 @@ import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import type { z } from "zod";
 import { findProjectSettings, globalSettingsPath, projectFolder } from "./discover";
 import { maskSecrets } from "./mask";
-import { ENTRY_SCHEMAS, MAX_SHELL_TIMEOUT_MS, MCP_SERVER_SCHEMA, Settings, SettingsShape, type ZSettings } from "./schema";
+import { ENTRY_SCHEMAS, MAX_SHELL_TIMEOUT_MS, MCP_SERVER_SCHEMA, PERMISSION_TOOLS, Settings, SettingsShape, type ZSettings } from "./schema";
 import { isInside, substitute, type SubstitutedPiece } from "./substitute";
 
 export interface SettingsSource {
@@ -252,6 +252,66 @@ function validateEntries(file: string, entry: AnySchema, obj: Record<string, unk
   return out;
 }
 
+/** Names people write for a permission tool, from other tools or by habit. */
+const TOOL_ALIASES: Record<string, string> = {
+  bash: "shell",
+  sh: "shell",
+  zsh: "shell",
+  powershell: "shell",
+  pwsh: "shell",
+  cmd: "shell",
+  terminal: "shell",
+  command: "shell",
+  commands: "shell",
+  run: "shell",
+  exec: "shell",
+  multiedit: "edit",
+  edit_file: "edit",
+  write_file: "write",
+  read_file: "read",
+  view: "read",
+  fetch: "fetch_url",
+  webfetch: "fetch_url",
+  web_fetch: "fetch_url",
+  url: "fetch_url",
+  websearch: "web_search",
+  search: "web_search",
+};
+
+/**
+ * `permissions` keys matched to the tools case-insensitively (`"Edit"` is `edit`). Any other key
+ * would be ignored without a word, so a typo never quietly drops a deny rule: it is warned about
+ * with a did-you-mean, and dropped. Two keys for one tool keep the first, with a warning.
+ */
+function permissionTools(file: string, perms: Record<string, unknown>, at: string, warnings: string[]): Record<string, unknown> {
+  const tools: readonly string[] = PERMISSION_TOOLS;
+  const out: Record<string, unknown> = {};
+  const from: Record<string, string> = {};
+  for (const [key, value] of Object.entries(perms)) {
+    const lower = key.toLowerCase();
+    if (!tools.includes(lower)) {
+      let best = TOOL_ALIASES[lower];
+      if (!best) {
+        let bestD = 3;
+        for (const t of tools) {
+          const d = levenshtein(lower, t);
+          if (d < bestD) [best, bestD] = [t, d];
+        }
+      }
+      const hint = best ? ` Did you mean "${best}"?` : "";
+      warnings.push(`${file}: ${at}: "${key}" is not a tool (${tools.join(", ")}); its rules are ignored.${hint}`);
+      continue;
+    }
+    if (Object.hasOwn(out, lower)) {
+      warnings.push(`${file}: ${at}: "${key}" and "${from[lower]}" are the same tool; "${key}" is ignored.`);
+      continue;
+    }
+    out[lower] = value;
+    from[lower] = key;
+  }
+  return out;
+}
+
 /** Validates each top-level key on its own (and each entry of a named record on its own). */
 function validate(file: string, obj: Record<string, unknown>, warnings: string[]): ZSettings {
   const out: Record<string, unknown> = {};
@@ -277,6 +337,12 @@ function validate(file: string, obj: Record<string, unknown>, warnings: string[]
     }
     const r = validateValue(file, schema, value, [key], warnings);
     if (r.ok && r.data !== undefined) out[key] = r.data;
+  }
+  if (isPlainObject(out.permissions)) out.permissions = permissionTools(file, out.permissions, "permissions", warnings);
+  if (isPlainObject(out.agents)) {
+    for (const [name, a] of Object.entries(out.agents)) {
+      if (isPlainObject(a) && isPlainObject(a.permissions)) a.permissions = permissionTools(file, a.permissions, `agents.${name}.permissions`, warnings);
+    }
   }
   const shell = out.shell as { timeout?: number } | undefined;
   if (shell?.timeout !== undefined && shell.timeout > MAX_SHELL_TIMEOUT_MS) {
