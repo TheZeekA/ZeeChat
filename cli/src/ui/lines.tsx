@@ -17,6 +17,14 @@ export interface Seg {
   dim?: boolean;
   italic?: boolean;
   inverse?: boolean;
+  underline?: boolean;
+  /** The background's theme role (none: the terminal's own background). */
+  bg?: Role;
+  /**
+   * A hyperlink target, drawn as an OSC 8 link around the text. Only set it to a URL from `safeUrl`
+   * (and only where the terminal supports links): it is written to the terminal as is.
+   */
+  link?: string;
 }
 export type Line = Seg[];
 
@@ -105,8 +113,41 @@ export function wrapLine(line: Line, width: number, indent = 0): Line[] {
 }
 
 function sameStyle(a: Seg, b: Seg): boolean {
-  return a.role === b.role && a.marker === b.marker && a.bold === b.bold && a.dim === b.dim && a.italic === b.italic && a.inverse === b.inverse;
+  return (
+    a.role === b.role &&
+    a.marker === b.marker &&
+    a.bold === b.bold &&
+    a.dim === b.dim &&
+    a.italic === b.italic &&
+    a.inverse === b.inverse &&
+    a.underline === b.underline &&
+    a.bg === b.bg &&
+    a.link === b.link
+  );
 }
+
+/** The characters a link target may keep as they are (what Ink's ANSI parsing accepts in OSC 8). */
+const URL_SAFE = /^[-a-zA-Z0-9/#&.:=?%@~_]$/;
+
+/**
+ * A link target fit to write into an OSC 8 sequence, or undefined to draw no link: only http(s)
+ * and mailto, never with a control character (ESC or BEL would end the sequence early and let the
+ * rest of the URL drive the terminal), whitespace or anything a terminal could read as a
+ * sequence. Other characters are percent-encoded.
+ */
+export function safeUrl(url: string): string | undefined {
+  if (/[\x00-\x20\x7f-\x9f]/.test(url)) return undefined;
+  if (!/^(https?:\/\/[^/]|mailto:)/i.test(url)) return undefined;
+  let out = "";
+  for (const ch of url) {
+    if (URL_SAFE.test(ch)) out += ch;
+    else if (ch.charCodeAt(0) < 0x80) out += "%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0");
+    else out += encodeURIComponent(ch);
+  }
+  return out.length <= 2000 ? out : undefined;
+}
+
+const OSC8 = (url: string) => `\x1b]8;;${url}\x1b\\`;
 
 export function wrapLines(lines: Line[], width: number): Line[] {
   return lines.flatMap((l) => wrapLine(l, width));
@@ -131,11 +172,24 @@ export function StyledLine({ line }: { line: Line }) {
   if (line.length === 0 || plain(line) === "") return <Text> </Text>;
   return (
     <Text wrap="truncate">
-      {line.map((s, i) => (
-        <Text key={i} {...segColor(s, t)} bold={s.bold} italic={s.italic} inverse={s.inverse}>
-          {s.text}
-        </Text>
-      ))}
+      {line.map((s, i) => {
+        const bg = s.bg ? t(s.bg) : undefined;
+        // `safeUrl` again: a Seg's link is written to the terminal raw.
+        const url = s.link !== undefined ? safeUrl(s.link) : undefined;
+        return (
+          <Text
+            key={i}
+            {...segColor(s, t)}
+            bold={s.bold}
+            italic={s.italic}
+            inverse={s.inverse}
+            underline={s.underline}
+            {...(bg !== undefined ? { backgroundColor: bg } : {})}
+          >
+            {url !== undefined ? OSC8(url) + s.text + OSC8("") : s.text}
+          </Text>
+        );
+      })}
     </Text>
   );
 }
