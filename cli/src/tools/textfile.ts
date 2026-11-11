@@ -79,11 +79,15 @@ export async function writeTextFile(abs: string, text: string, opts: { bom: bool
   } catch {
     // A recorder reports its own errors; the write goes ahead.
   }
-  await fs.mkdir(path.dirname(abs), { recursive: true });
-  await fs.writeFile(abs, (opts.bom ? "﻿" : "") + text, "utf8");
   try {
-    await opts.recorder?.after(abs);
-  } catch {
-    // As above.
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    await fs.writeFile(abs, (opts.bom ? "﻿" : "") + text, "utf8");
+  } finally {
+    // Also after a failed write, so the record says what is really on disk.
+    try {
+      await opts.recorder?.after(abs);
+    } catch {
+      // As above.
+    }
   }
 }

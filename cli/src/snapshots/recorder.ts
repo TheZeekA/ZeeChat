@@ -90,7 +90,8 @@ export class Snapshots implements SnapshotRecorder {
       return;
     }
     this.current = this.records.find((t) => t.turnId === turnId);
-    this.nextBlob = 0;
+    // A turn id seen again (resume) must not reuse blob names: that would overwrite originals.
+    this.nextBlob = 1 + Math.max(-1, ...(this.current?.files ?? []).flatMap((f) => [f.original, f.after ?? ""]).map((n) => (BLOB.test(n) ? parseInt(n, 10) : -1)));
     this.pending = turnId;
   }
 
@@ -212,17 +213,8 @@ export class Snapshots implements SnapshotRecorder {
 
   private async putBlob(turnId: string, bytes: Buffer): Promise<string> {
     const name = `${this.nextBlob++}.bin`;
-    const file = path.join(this.dir, turnId, name);
-    await fsp.mkdir(path.dirname(file), { recursive: true });
-    // Atomic like every write; the bytes are the user's file as is (not masked).
-    const tmp = `${file}.${process.pid}.tmp`;
-    try {
-      await fsp.writeFile(tmp, bytes);
-      await fsp.rename(tmp, file);
-    } catch (e) {
-      await fsp.rm(tmp, { force: true }).catch(() => {});
-      throw e;
-    }
+    // The bytes are the user's file as is (not masked).
+    await writeFileAtomic(path.join(this.dir, turnId, name), bytes);
     return name;
   }
 

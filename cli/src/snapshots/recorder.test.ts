@@ -117,6 +117,40 @@ describe("Snapshots", () => {
     expect(await fs.readFile(f, "utf8")).toBe("four");
   });
 
+  it("a failed write records what is on disk, not a deletion", async () => {
+    const f = path.join(proj, "dir");
+    await fs.mkdir(f);
+    const s = make();
+    s.beginTurn("t1");
+    // A folder can't be read as a file or written to: stand-in for any write that throws.
+    await expect(writeTextFile(f, "x", { bom: false, recorder: s })).rejects.toThrow();
+    const ro = path.join(proj, "ro.txt");
+    await fs.writeFile(ro, "keep");
+    await fs.chmod(ro, 0o444);
+    await expect(writeTextFile(ro, "x", { bom: false, recorder: s })).rejects.toThrow();
+    await fs.chmod(ro, 0o666);
+    const rec = s.index("t1")!.files.find((r) => r.path === ro)!;
+    expect(rec.afterHash).toBe(rec.originalHash);
+    expect(rec.after).toBeDefined();
+  });
+
+  it("a turn id begun again continues blob numbering", async () => {
+    const a = path.join(proj, "a.txt");
+    const b = path.join(proj, "b.txt");
+    await fs.writeFile(a, "A0");
+    await fs.writeFile(b, "B0");
+    const s = make();
+    s.beginTurn("t1");
+    await writeTextFile(a, "A1", { bom: false, recorder: s });
+    const s2 = make();
+    s2.beginTurn("t1");
+    await writeTextFile(b, "B1", { bom: false, recorder: s2 });
+    const dir = path.join(snapshotDir(data, proj, "s1"), "t1");
+    const rec = s2.index("t1")!.files;
+    expect(await fs.readFile(path.join(dir, rec[0].original), "utf8")).toBe("A0");
+    expect(await fs.readFile(path.join(dir, rec[1].original), "utf8")).toBe("B0");
+  });
+
   it("rejects an unsafe turn id", async () => {
     const errors: unknown[] = [];
     const s = make("s1", { onError: (e: unknown) => errors.push(e) });
