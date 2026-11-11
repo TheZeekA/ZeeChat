@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Tool } from "../../../src/engine/tools/types";
 import { errMessage, strArg, type FileToolDeps } from "./common";
-import { guardPath } from "./paths";
+import { guardPath, withoutHidden } from "./paths";
 
 const LIMIT = 1000;
 
@@ -40,9 +40,11 @@ export function createGlobTool(deps: FileToolDeps): Tool {
           pattern,
           limit: LIMIT,
         });
-        if (r.files.length === 0) return "No files found.";
-        const out = r.files.map((f) => joinShown(g.shown, g.abs, g.inside, f)).join("\n");
-        return r.truncated ? `${out}\n\n(results truncated at ${LIMIT}; narrow the pattern)` : out;
+        const { kept, note } = withoutHidden(deps.permissions, r.files, (f) => path.join(g.abs, f), "listed");
+        const tail = note ? `\n\n${note}` : "";
+        if (kept.length === 0) return `No files found.${tail}`;
+        const out = kept.map((f) => joinShown(g.shown, g.abs, g.inside, f)).join("\n");
+        return (r.truncated ? `${out}\n\n(results truncated at ${LIMIT}; narrow the pattern)` : out) + tail;
       } catch (e) {
         return `Error: ${errMessage(e)}`;
       }

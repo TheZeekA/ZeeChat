@@ -1,13 +1,17 @@
 // The desktop app's enabled MCP servers, started for the terminal session. Configs come from the
 // desktop settings and their environment from Credential Manager (`mcp-env:<id>`), read the same
 // way as src/stores/mcp.ts but without its migration write. Env values are never logged or shown.
+// Settings `mcp` adds terminal-only servers (`settings:<name>`) and hides desktop ones.
 
+import path from "node:path";
 import { listen } from "@tauri-apps/api/event";
 import { secrets, toAppError } from "../../../src/engine/ipc";
 import { markMcpServerExited, startMcpServer, stopMcpServer } from "../../../src/engine/tools/mcp";
 import type { Tool } from "../../../src/engine/tools/types";
 import type { McpServerConfig } from "../../../src/engine/types";
 import type { LoadedConfig } from "../config/load";
+import type { ZSettings } from "../settings/schema";
+import { findProgram } from "../tools/programs";
 
 export const mcpEnvSecret = (id: string) => `mcp-env:${id}`;
 
@@ -36,30 +40,94 @@ async function listenForExits(): Promise<void> {
   }
 }
 
-const enabledServers = (config: LoadedConfig) => (config.settings.mcpServers ?? []).filter((s) => s.enabled);
+/** The terminal-only servers and desktop servers to hide (settings `mcp`, trust already applied). */
+export type McpSettings = ZSettings["mcp"];
+
+/** Ids of servers from the settings file: `settings:<name>` (tools: `mcp__settings_<name>__…`). */
+export const settingsServerId = (name: string) => `settings:${name}`;
+
+/** Enabled desktop servers, minus those `mcp.disabled` hides (by id or name, any case). */
+function desktopServers(config: LoadedConfig, extra: McpSettings): McpServerConfig[] {
+  const hidden = new Set((extra?.disabled ?? []).map((d) => d.toLowerCase()));
+  return (config.settings.mcpServers ?? []).filter((s) => s.enabled && !hidden.has(s.id.toLowerCase()) && !hidden.has(s.name.toLowerCase()));
+}
 
 /**
- * Starts every enabled server. Their tools are registered in the engine's tool registry (where the
- * session picks them up) and returned. A server that fails is reported as "<name>: <reason>".
+ * The settings file's stdio servers (`enabled: false` skipped): `command[0]` is the program, the
+ * rest its arguments; `env` is already substituted by the settings loader. The engine has no
+ * start timeout, so `timeout` is accepted and not used.
  */
-export async function startMcp(config: LoadedConfig): Promise<{ tools: Tool[]; errors: string[] }> {
+function settingsServers(extra: McpSettings): McpServerConfig[] {
+  return Object.entries(extra?.servers ?? {})
+    .filter(([, s]) => s.enabled !== false)
+    .map(([name, s]) => ({
+      id: settingsServerId(name),
+      name,
+      command: s.command[0],
+      args: s.command.slice(1),
+      env: { ...(s.env ?? {}) },
+      enabled: true,
+    }));
+}
+
+/** Whether `startMcp` has anything to start. */
+export const hasMcpServers = (config: LoadedConfig, extra?: McpSettings) =>
+  desktopServers(config, extra).length + settingsServers(extra).length > 0;
+
+/**
+ * A server's program as an absolute path (ruling R19), or undefined when it is not found. The host
+ * starts a name it can't find through `cmd /c`, which looks in the current folder (the project)
+ * first, so a name is resolved here against the PATH's absolute folders only (the server's own
+ * PATH when its env sets one), with PATHEXT (`npx` → `npx.cmd`). A relative path is taken from
+ * the server's `cwd` when that is absolute, never from the project folder.
+ */
+export function resolveMcpCommand(command: string, serverEnv: Record<string, string>, cwd?: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const c = command.trim();
+  if (!c) return undefined;
+  if (/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(c)) return c;
+  if (/[\\/]/.test(c)) return cwd && path.win32.isAbsolute(cwd) ? path.resolve(cwd, c) : undefined;
+  const ownPath = Object.keys(serverEnv).find((k) => k.toLowerCase() === "path");
+  const lookup: NodeJS.ProcessEnv = ownPath ? { ...env, PATH: serverEnv[ownPath] } : env;
+  return findProgram(c, lookup);
+}
+
+/**
+ * Starts every enabled desktop server not hidden by `extra.disabled`, and the settings file's
+ * servers. Their tools are registered in the engine's tool registry (where the session picks them
+ * up) and returned. A server that fails is reported as "<name>: <reason>" (callers mask secrets).
+ */
+export async function startMcp(
+  config: LoadedConfig,
+  extra?: McpSettings,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): Promise<{ tools: Tool[]; errors: string[]; servers: string[] }> {
   await listenForExits();
-  const results = await Promise.all(
-    enabledServers(config).map(async (s) => {
-      try {
-        return { tools: await startMcpServer({ ...s, env: await loadEnv(s) }) };
-      } catch (e) {
-        return { error: `${s.name}: ${toAppError(e).message}` };
+  const start = async (s: McpServerConfig, env: () => Promise<Record<string, string>>) => {
+    try {
+      const serverEnv = await env();
+      const command = resolveMcpCommand(s.command, serverEnv, s.cwd, processEnv);
+      if (!command) {
+        return { error: `${s.name}: "${s.command}" was not found (a program name is looked up only in the PATH's absolute folders, never the project folder; use a full path otherwise)` };
       }
-    }),
-  );
+      return { tools: await startMcpServer({ ...s, command, env: serverEnv }), name: s.name };
+    } catch (e) {
+      return { error: `${s.name}: ${toAppError(e).message}` };
+    }
+  };
+  const results = await Promise.all([
+    ...desktopServers(config, extra).map((s) => start(s, () => loadEnv(s))),
+    ...settingsServers(extra).map((s) => start(s, async () => s.env)),
+  ]);
   return {
     tools: results.flatMap((r) => r.tools ?? []),
     errors: results.flatMap((r) => (r.error ? [r.error] : [])),
+    /** The servers that started, by name (the welcome view lists them). */
+    servers: results.flatMap((r) => (r.name !== undefined ? [r.name] : [])),
   };
 }
 
 /** Stops the servers `startMcp` started (on exit). Never throws. */
-export async function stopMcp(config: LoadedConfig): Promise<void> {
-  await Promise.all(enabledServers(config).map((s) => stopMcpServer(s.id).catch(() => {})));
+export async function stopMcp(config: LoadedConfig, extra?: McpSettings): Promise<void> {
+  const servers = [...desktopServers(config, extra), ...settingsServers(extra)];
+  await Promise.all(servers.map((s) => stopMcpServer(s.id).catch(() => {})));
 }

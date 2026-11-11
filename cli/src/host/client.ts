@@ -33,9 +33,13 @@ const STDERR_TAIL = 2000;
 /** How long `stop()` waits for the host to exit after closing its input before killing it. */
 const STOP_GRACE_MS = 12_000;
 
-/** `ZEECHAT_HOST` if set, else `zeechat-host.exe` beside this program (in a SEA, beside zeechat.exe). */
+/**
+ * `ZEECHAT_HOST` if set (the user's own variable, made absolute so a bare name never goes through
+ * the PATH search), else `zeechat-host.exe` beside this program (in a SEA, beside zeechat.exe).
+ */
 export function hostExePath(): string {
-  return process.env.ZEECHAT_HOST || path.join(path.dirname(process.execPath), "zeechat-host.exe");
+  const own = process.env.ZEECHAT_HOST?.trim();
+  return own ? path.resolve(own) : path.join(path.dirname(process.execPath), "zeechat-host.exe");
 }
 
 /**

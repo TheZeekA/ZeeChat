@@ -74,4 +74,39 @@ describe("PermissionStore", () => {
     expect(t.rules("C:\\Proj")).toEqual(["npm test"]);
     expect(t.rules("other")).toEqual([]);
   });
+
+  it("mcp rules persist per folder next to shell rules; old files without mcp still load", async () => {
+    const key = path.resolve("C:\\Proj").toLowerCase();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ [key]: { shell: ["npm test"] } }));
+    const a = new PermissionStore(file);
+    await a.load();
+    expect(a.rules("C:\\Proj")).toEqual(["npm test"]);
+    expect(a.mcpRules("C:\\Proj")).toEqual([]);
+    await a.addMcpRule("c:\\proj", "mcp__gh__search");
+    await a.addMcpRule("C:\\Proj", "mcp__gh__search");
+    await a.addMcpRule("C:\\New", "mcp__x__y");
+    expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({
+      [key]: { shell: ["npm test"], mcp: ["mcp__gh__search"] },
+      [path.resolve("C:\\New").toLowerCase()]: { shell: [], mcp: ["mcp__x__y"] },
+    });
+    const b = new PermissionStore(file);
+    await b.load();
+    expect(b.mcpRules("C:\\PROJ")).toEqual(["mcp__gh__search"]);
+    expect(b.mcpRules("C:\\New")).toEqual(["mcp__x__y"]);
+  });
+
+  it("removeRule removes a saved shell or mcp rule", async () => {
+    const s = new PermissionStore(file);
+    await s.load();
+    await s.addRules("C:\\Proj", ["npm test", "git status"]);
+    await s.addMcpRule("C:\\Proj", "mcp__gh__x");
+    await s.removeRule("C:\\Proj", "shell", "npm test");
+    await s.removeRule("C:\\Proj", "mcp", "mcp__gh__x");
+    await s.removeRule("C:\\Proj", "mcp", "not-there");
+    const again = new PermissionStore(file);
+    await again.load();
+    expect(again.rules("C:\\Proj")).toEqual(["git status"]);
+    expect(again.mcpRules("C:\\Proj")).toEqual([]);
+  });
 });

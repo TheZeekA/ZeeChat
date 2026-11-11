@@ -66,7 +66,8 @@
     ],
     "resources": {
       "../cli/dist/zeechat.exe": "cli/zeechat.exe",
-      "target/release/zeechat-host.exe": "cli/zeechat-host.exe"
+      "target/release/zeechat-host.exe": "cli/zeechat-host.exe",
+      "../cli/schema/zeechat-terminal-settings.schema.json": "cli/zeechat-terminal-settings.schema.json"
     },
     "windows": {
       "wix": {
