@@ -158,6 +158,7 @@ function askTrust(check: TrustCheck, look: Look, onMount: (screen: Instance | un
           changed={check.status === "changed" ? check.changed : undefined}
           file={check.file}
           width={Math.max(40, process.stdout.columns || 80)}
+          maxRows={Math.max(12, process.stdout.rows || 24)}
           onChoice={(c) => {
             if (c === "show") return openInEditor(check.file);
             done(c);

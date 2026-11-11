@@ -28,6 +28,11 @@ export interface TrustScreenProps {
   guardMs?: number;
   /** Told how many rows the screen takes (inside the app, for the layout). */
   onRows?(rows: number): void;
+  /**
+   * The most rows the screen may take, border included (the console's height). A long list of parts
+   * is cut to fit, ending "… and N more (Show the file)", so the heading and the choices always show.
+   */
+  maxRows?: number;
 }
 
 const OPTIONS: Array<{ value: TrustChoice; label: string }> = [
@@ -37,7 +42,7 @@ const OPTIONS: Array<{ value: TrustChoice; label: string }> = [
 ];
 const DEFAULT = 1;
 
-export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS, onRows }: TrustScreenProps) {
+export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS, onRows, maxRows }: TrustScreenProps) {
   const g = useGlyphs();
   const theme = useTheme();
   const [sel, setSel] = useState(DEFAULT);
@@ -86,23 +91,32 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   const isChanged = changed !== undefined && changed.length > 0;
   const shown = isChanged ? changed : parts;
   const inner = Math.max(10, width - 4);
-  const lines: Line[] = [
-    [seg(isChanged ? "ZeeChat settings that can run programs changed since you trusted this folder:" : "This folder has ZeeChat settings that can run programs:", { bold: true })],
-    [],
-    ...shown.map((p) => [seg(`  ${g.item} ${clean(p.label)}`)]),
-  ];
-  if (isChanged && parts.length > shown.length) lines.push([seg(`  (${parts.length - shown.length} already trusted)`, { dim: true })]);
-  lines.push([], [seg("From ", { dim: true }), seg(clean(file))]);
-  if (opened === true) lines.push([seg(`Opened ${clean(file)} in your editor.`, { dim: true })]);
-  if (opened === false) lines.push([seg(`Couldn't open an editor; open ${clean(file)} yourself.`, { dim: true })]);
-  lines.push([], [seg("Trust this folder?", { bold: true })]);
-  OPTIONS.forEach((o, i) => {
-    const on = i === sel;
-    lines.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${o.label}`, on ? { bold: true } : {})]);
-  });
-  if (typed) lines.push([seg(typedHint(g), { role: "warning" })]);
+  /** The screen's lines with the first `count` parts listed (the rest summed up in one line). */
+  const build = (count: number): Line[] => {
+    const lines: Line[] = [
+      [seg(isChanged ? "ZeeChat settings that can run programs changed since you trusted this folder:" : "This folder has ZeeChat settings that can run programs:", { bold: true })],
+      [],
+      ...shown.slice(0, count).map((p) => [seg(`  ${g.item} ${clean(p.label)}`)]),
+    ];
+    if (count < shown.length) lines.push([seg(`  … and ${shown.length - count} more (Show the file)`, { dim: true })]);
+    if (isChanged && parts.length > shown.length) lines.push([seg(`  (${parts.length - shown.length} already trusted)`, { dim: true })]);
+    lines.push([], [seg("From ", { dim: true }), seg(clean(file))]);
+    if (opened === true) lines.push([seg(`Opened ${clean(file)} in your editor.`, { dim: true })]);
+    if (opened === false) lines.push([seg(`Couldn't open an editor; open ${clean(file)} yourself.`, { dim: true })]);
+    lines.push([], [seg("Trust this folder?", { bold: true })]);
+    OPTIONS.forEach((o, i) => {
+      const on = i === sel;
+      lines.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${o.label}`, on ? { bold: true } : {})]);
+    });
+    if (typed) lines.push([seg(typedHint(g), { role: "warning" })]);
+    return lines;
+  };
 
-  const wrapped = wrapLines(lines, inner);
+  // Two rows for the border. Too tall for the console: fewer parts (at least one), the rest counted.
+  let wrapped = wrapLines(build(shown.length), inner);
+  if (maxRows !== undefined) {
+    for (let count = shown.length - 1; count >= 1 && wrapped.length + 2 > maxRows; count--) wrapped = wrapLines(build(count), inner);
+  }
   // Two more for the border.
   useEffect(() => {
     onRows?.(wrapped.length + 2);
