@@ -124,6 +124,18 @@ export async function listSessions(dataDir: string, folder: string): Promise<{ s
   return { sessions, warnings };
 }
 
+/** Ids shorter than this only match whole (a short prefix would name too many). */
+export const MIN_ID_PREFIX = 6;
+
+/** `--session <id>`: the session with exactly this id, else the one id starting with it (6+ characters); "ambiguous" when several do. */
+export function findSession(sessions: SessionMeta[], id: string): SessionMeta | "ambiguous" | undefined {
+  const exact = sessions.find((s) => s.id === id);
+  if (exact) return exact;
+  if (id.length < MIN_ID_PREFIX) return undefined;
+  const starts = sessions.filter((s) => s.id.startsWith(id));
+  return starts.length > 1 ? "ambiguous" : starts[0];
+}
+
 /** Removes the session file and its undo snapshots. Missing pieces are fine. */
 export async function deleteSession(dataDir: string, folder: string, id: string): Promise<void> {
   // Ids become paths (one of them under a recursive delete): only plain file-name characters pass.

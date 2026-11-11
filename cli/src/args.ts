@@ -5,7 +5,7 @@
 // folder's trust status, and exits, without needing an interactive terminal (a build check).
 
 export type Args =
-  | { kind: "run"; model?: string; theme?: string; config?: string }
+  | { kind: "run"; model?: string; theme?: string; config?: string; continue?: true; session?: string }
   | { kind: "version" }
   | { kind: "help" }
   | { kind: "check-settings" }
@@ -24,6 +24,8 @@ export const USAGE = [
   "  --model <provider>/<model>   use this model (default: the one used last)",
   "  --theme <name>               use this theme (scarlet, paper, ...) for this run",
   "  --config <path>              use this settings file instead of the project's",
+  "  -c, --continue               carry on the last session in this folder",
+  "  --session <id>               carry on this session (the start of its id is enough)",
   "  -v, --version                print the version",
   "  -h, --help                   print this help",
   "",
@@ -38,6 +40,7 @@ const VALUE_HINT: Record<string, string> = {
   model: "a value like <provider>/<model>",
   theme: "a theme name",
   config: "a settings file path",
+  session: "a session id (see /sessions)",
 };
 
 /** `--name value` or `--name=value` at argv[i]: the value and the next index, or an error. */
@@ -73,14 +76,18 @@ function parseConfig(argv: string[]): Args {
 
 export function parseArgs(argv: string[]): Args {
   if (argv[0] === "config") return parseConfig(argv.slice(1));
-  const run: { model?: string; theme?: string; config?: string } = {};
+  const run: { model?: string; theme?: string; config?: string; continue?: true; session?: string } = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--version" || a === "-v") return { kind: "version" };
     if (a === "--help" || a === "-h") return { kind: "help" };
     if (a === "--check-settings") return { kind: "check-settings" };
+    if (a === "--continue" || a === "-c") {
+      run.continue = true;
+      continue;
+    }
     let matched = false;
-    for (const name of ["model", "theme", "config"] as const) {
+    for (const name of ["model", "theme", "config", "session"] as const) {
       const f = flagValue(argv, i, name);
       if (!f) continue;
       if ("error" in f) return { kind: "error", message: f.error };
@@ -93,5 +100,6 @@ export function parseArgs(argv: string[]): Args {
     if (a.startsWith("-")) return { kind: "error", message: `Unknown option: ${a}` };
     return { kind: "error", message: `Unexpected argument: ${a}` };
   }
+  if (run.continue && run.session !== undefined) return { kind: "error", message: "Use either --continue or --session <id>, not both." };
   return { kind: "run", ...run };
 }

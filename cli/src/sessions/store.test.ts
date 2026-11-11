@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Message } from "../../../src/engine/types";
 import { sessionDir } from "../agent/session";
-import { deleteSession, listSessions, loadSession, pruneSessions, snapshotDir } from "./store";
+import { deleteSession, findSession, listSessions, loadSession, pruneSessions, snapshotDir } from "./store";
 
 let dataDir: string;
 const folder = "C:\\proj\\demo";
@@ -140,5 +140,22 @@ describe("deleteSession and pruneSessions", () => {
     const oldF2 = write("old2", base("old2", now - 100 * day));
     expect(await pruneSessions(dataDir, folder, 90, new Set(["old2"]), now)).toBe(0);
     expect(fs.existsSync(oldF2)).toBe(true);
+  });
+});
+
+describe("findSession", () => {
+  const meta = (id: string) => ({ id, file: `${id}.json`, title: id, updatedAt: 1, providerId: "p", modelId: "m", messageCount: 1, preview: { user: "", assistant: "" } });
+  const all = [meta("abcdef-1111"), meta("abcdef-2222"), meta("zzzzzz-3333"), meta("short")];
+
+  it("takes an exact id, or a unique prefix of 6+ characters", () => {
+    expect(findSession(all, "zzzzzz")).toMatchObject({ id: "zzzzzz-3333" });
+    expect(findSession(all, "abcdef-1111")).toMatchObject({ id: "abcdef-1111" });
+    expect(findSession(all, "short")).toMatchObject({ id: "short" });
+  });
+
+  it("is ambiguous for a shared prefix, and finds nothing for short prefixes or strangers", () => {
+    expect(findSession(all, "abcdef")).toBe("ambiguous");
+    expect(findSession(all, "zzzz")).toBeUndefined();
+    expect(findSession(all, "nothing-here")).toBeUndefined();
   });
 });
