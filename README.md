@@ -349,9 +349,11 @@ Keys go straight into **Windows Credential Manager**. If a server doesn't list i
 ZeeChat also comes as a coding agent for the terminal. Open PowerShell or Windows Terminal in any project folder and run:
 
 ```powershell
-zeechat                           # the model you used last
+zeechat                           # the settings file's model, else the one you used last
 zeechat --model "My Ollama/qwen3:8b"   # or pick one: <provider>/<model>
 ```
+
+**Full guide:** [docs/zeechat-terminal-guide.md](docs/zeechat-terminal-guide.md) covers every command, key and settings option.
 
 The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window after installing so it picks that up. The terminal uses the providers, keys and models you set up in the desktop app, so add a provider there first. It works in that folder: it can read and search files, edit them and run PowerShell commands, and shows each step as it goes.
 
@@ -359,7 +361,7 @@ The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window
 - **MCP tools:** the terminal asks before each MCP tool call: allow it once, for the session, or *Always allow this tool in this folder*. Session approvals (edits and MCP tools) end with `/new`.
 - **Commands:** type `/` for a list you can filter. `/model` switches model, `/new` starts a fresh session in the same folder, `/theme` picks the colours (it previews as you move and saves your pick), `/config` shows the settings in effect, `/permissions` lists every permission rule and where it came from (and removes saved ones), `/init` asks the agent to write an `AGENTS.md` for the project, `/help` lists the commands and keys, `/exit` quits. New in this version: a message like `/word …` where `word` is not a command shows *Unknown command* instead of being sent to the model (text such as a path, `/src/app.ts is broken`, is still sent).
 - **`@file`:** type `@` to pick a file from the folder (Tab or Enter inserts it, `@src/` a folder listing). The file is attached to your message in full, up to 2000 lines, and shown as `hello.txt (1 line)`; images go to models that can see them. Files outside the folder ask first.
-- **Project instructions:** `AGENTS.md` (or `ZEECHAT.md`; `CLAUDE.md` if neither exists) from the git root down to the folder is added to what the agent is told, plus your own `AGENTS.md` in `%APPDATA%\com.zeechat.app\cli\`. The start screen lists the files it found.
+- **Project instructions:** `AGENTS.md` and `ZEECHAT.md` (`CLAUDE.md` if neither exists) from the git root down to the folder is added to what the agent is told, plus your own `AGENTS.md` in `%APPDATA%\com.zeechat.app\cli\`. The start screen lists the files it found.
 - **Keys:** Enter sends, Ctrl+J adds a line, Esc stops the reply, PgUp/PgDn scroll, Tab shows diffs and command output, Ctrl+C twice quits. The send, new-line, stop and details keys can be changed in the settings file (`keybinds`).
 
 ### Settings file
