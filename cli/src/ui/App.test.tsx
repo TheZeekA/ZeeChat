@@ -304,3 +304,78 @@ describe("App", () => {
     expect(lastFrame()).not.toContain("outside the project folder");
   });
 });
+
+describe("@file mentions", () => {
+  function mentionSession() {
+    const sent: Array<{ text: string; attachments?: unknown[] }> = [];
+    const attached: string[][] = [];
+    const s = {
+      sent,
+      attached,
+      async send(text: string, ui: SessionUi, opts?: { attachments?: unknown[] }): Promise<void> {
+        sent.push({ text, ...(opts?.attachments ? { attachments: opts.attachments } : {}) });
+        ui.onAssistant(reply("ok"));
+      },
+      async attach(paths: string[]) {
+        attached.push(paths);
+        const parts: Message["parts"] = [];
+        const labels: string[] = [];
+        const notices: string[] = [];
+        for (const p of paths) {
+          if (p.endsWith(".bin")) notices.push(`@${p} is not a text file; not attached`);
+          else {
+            parts.push({ type: "text", text: `<file path="${p}">\nbody\n</file>` });
+            labels.push(`${p} (3 lines)`);
+          }
+        }
+        return { parts, notices, labels };
+      },
+      stop: vi.fn<() => void>(),
+      setModel: vi.fn<(m: ModelRef) => void>(),
+      dispose: vi.fn(async () => {}),
+    };
+    return s satisfies SessionLike;
+  }
+
+  function mentionApp() {
+    const sessions: ReturnType<typeof mentionSession>[] = [];
+    const r = render(
+      <App
+        folder="C:\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => {
+          const s = mentionSession();
+          sessions.push(s);
+          return s;
+        }}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        commands={[{ name: "rev", description: "Review", source: "settings", template: "Review @src/a.ts $ARGUMENTS" }]}
+      />,
+    );
+    return { ...r, sessions };
+  }
+
+  it("attaches typed mentions, shows a line for each, and notices for the rest", async () => {
+    const { stdin, lastFrame, sessions } = mentionApp();
+    await tick(10);
+    await type(stdin, "look at @a.txt and @x.bin");
+    expect(sessions[0].attached).toEqual([["a.txt", "x.bin"]]);
+    expect(sessions[0].sent).toEqual([
+      { text: "look at @a.txt and @x.bin", attachments: [{ type: "text", text: '<file path="a.txt">\nbody\n</file>' }] },
+    ]);
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("📎 a.txt (3 lines)");
+    expect(frame).toContain("@x.bin is not a text file; not attached");
+  });
+
+  it("a template's @path resolves through attach; its expanded text is not scanned again", async () => {
+    const { stdin, sessions } = mentionApp();
+    await tick(10);
+    await type(stdin, "/rev @b.ts");
+    expect(sessions[0].attached).toEqual([["src/a.ts"]]);
+    expect(sessions[0].sent).toEqual([{ text: 'Review <file path="src/a.ts">\nbody\n</file> @b.ts' }]);
+  });
+});

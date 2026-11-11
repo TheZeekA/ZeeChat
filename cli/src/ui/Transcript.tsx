@@ -9,12 +9,16 @@ import { toolLines } from "./ToolLine";
 import { ACCENT, COLOR, GLYPH } from "./theme";
 
 export type Entry =
-  | { kind: "user"; id: string; text: string }
+  | { kind: "user"; id: string; text: string; attachments?: string[] }
   | { kind: "assistant"; id: string; msg: Message }
   | { kind: "notice"; id: string; text: string; tone?: "info" | "warn" | "error" };
 
-function userLines(text: string): Line[] {
-  return text.split("\n").map((l, i) => [i === 0 ? seg(`${GLYPH.prompt} `, { color: ACCENT, bold: true }) : seg("  "), seg(clean(l), { bold: true })]);
+/** The user's line, then one `📎 src/app.ts (312 lines)` line per `@file` attached to it. */
+function userLines(text: string, attachments: string[] = []): Line[] {
+  return [
+    ...text.split("\n").map((l, i) => [i === 0 ? seg(`${GLYPH.prompt} `, { color: ACCENT, bold: true }) : seg("  "), seg(clean(l), { bold: true })]),
+    ...attachments.map((a) => [seg(`  ${GLYPH.attachment} ${clean(a)}`, { dim: true })]),
+  ];
 }
 
 function assistantLines(m: Message, width: number, details: boolean): Line[] {
@@ -54,7 +58,7 @@ export function entryLines(e: Entry, width: number, details: boolean): Line[] {
   if (hit && hit.width === width && hit.details === details) return hit.lines;
   const raw =
     e.kind === "user"
-      ? userLines(e.text)
+      ? userLines(e.text, e.attachments)
       : e.kind === "assistant"
         ? assistantLines(e.msg, width, details)
         : e.text.split("\n").map((l) => [seg(clean(l), TONE[e.tone ?? "info"])]);

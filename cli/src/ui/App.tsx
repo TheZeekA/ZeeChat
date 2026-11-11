@@ -4,12 +4,15 @@
 import { Box, Text, useStdout } from "ink";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveState } from "../../../src/engine/runner";
-import type { Message } from "../../../src/engine/types";
+import type { Message, Part } from "../../../src/engine/types";
 import type { SendOptions, SessionUi } from "../agent/session";
 import { builtinCommands, findCommand, helpText, parseCommandLine, resolveModel, type CommandCtx, type CommandDef } from "../commands/registry";
 import { expandTemplate } from "../commands/template";
 import type { ModelRef } from "../config/state";
+import type { HostClient } from "../host/client";
+import { findMentions } from "../mentions/resolve";
 import type { ListedRule } from "../permissions/gate";
+import { forgetFiles, mentionText } from "./FilePicker";
 import { Footer } from "./Footer";
 import { Input } from "./Input";
 import { useKeys } from "./keys";
@@ -34,6 +37,8 @@ export interface SessionLike {
   dispose(): Promise<void>;
   /** Warnings from loading project instructions (shown when a fresh session starts). */
   readonly instructionWarnings?: string[];
+  /** `@file` mentions resolved for a turn on `model` (default: the session's); see resolveMentions. */
+  attach?(paths: string[], model?: ModelRef): Promise<{ parts: Part[]; notices: string[]; labels: string[] }>;
 }
 
 export interface AppProps {
@@ -56,8 +61,13 @@ export interface AppProps {
   permissions?: { list(): ListedRule[]; remove(rule: ListedRule): Promise<void> };
   /** The slash commands: built-ins and custom ones (default: the built-ins). */
   commands?: CommandDef[];
-  /** A template's `@path`: the file's text to inline (default: left as written, for the model to read). */
+  /**
+   * A template's `@path`: the file's text to inline. Default: the session's `attach` (text inlined,
+   * images attached to the turn), or left as written when the session can't attach.
+   */
   readMention?(p: string): Promise<string>;
+  /** The `@` file picker's source: the folder, the host for `fs_glob`, and what read rules hide. */
+  files?: { root: string; host: Pick<HostClient, "invoke">; hidden?(abs: string): boolean };
 }
 
 const CTRL_C_MS = 2000;
@@ -169,17 +179,62 @@ export function App(props: AppProps) {
     });
   }, []);
 
-  /** Shows `shown` as the user's line and marks the screen busy. */
-  const startUserTurn = (shown: string) => {
-    setEntries((es) => [...es, { kind: "user", id: newId(), text: shown }]);
+  /** Shows `shown` as the user's line and marks the screen busy; returns the line's id. */
+  const startUserTurn = (shown: string): string => {
+    const id = newId();
+    setEntries((es) => [...es, { kind: "user", id, text: shown }]);
     setTop(null);
     setBusy(true);
+    return id;
+  };
+
+  /** Adds `📎` lines under the user line `id`. */
+  const showAttachments = (id: string, labels: string[]) => {
+    if (!labels.length) return;
+    setEntries((es) => es.map((e) => (e.kind === "user" && e.id === id ? { ...e, attachments: [...(e.attachments ?? []), ...labels] } : e)));
+  };
+
+  /**
+   * Resolves `paths` (`@file` mentions) for the user line `id` with the session's `attach`: shows
+   * an attachment line for each attached part and a notice for each one left out.
+   */
+  const attachFor = async (id: string, paths: string[], mine: () => boolean, model?: ModelRef): Promise<Part[]> => {
+    const s = session.current!;
+    if (!paths.length || !s.attach) return [];
+    const r = await (model ? s.attach(paths, model) : s.attach(paths));
+    if (!mine()) return [];
+    showAttachments(id, r.labels);
+    r.notices.forEach((n) => addNotice(n, "warn"));
+    return r.parts;
   };
 
   /** Sends `text` as a user turn; `shown` (default `text`) is what the transcript shows for it. */
   const send = (text: string, shown: string = text, opts?: SendOptions) => {
     startUserTurn(shown);
     turn(text, generation.current, opts);
+  };
+
+  /** A message the user typed: its `@file` mentions are attached first (asking where needed). */
+  const sendTyped = async (text: string) => {
+    const paths = findMentions(text);
+    if (!paths.length || !session.current!.attach) return send(text);
+    const gen = generation.current;
+    const stopped = stops.current;
+    const mine = () => gen === generation.current;
+    const id = startUserTurn(text);
+    let attachments: Part[] = [];
+    try {
+      attachments = await attachFor(id, paths, mine);
+    } catch (e) {
+      if (mine()) addNotice(`Couldn't attach the mentioned files: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    if (!mine()) return;
+    if (stopped !== stops.current) {
+      setBusy(false);
+      setLive(undefined);
+      return;
+    }
+    turn(text, gen, attachments.length ? { attachments } : undefined);
   };
 
   /** Runs the turn for a user line already shown (`gen`: the session it was started in). */
@@ -207,6 +262,8 @@ export function App(props: AppProps) {
     generation.current++;
     void old?.dispose().catch(() => {});
     session.current = props.createSession(model);
+    // The file picker lists the folder afresh in a new session.
+    if (props.files) forgetFiles(props.files.host);
     setEntries((session.current.instructionWarnings ?? []).map((text) => ({ kind: "notice", id: newId(), text, tone: "warn" })));
     setBusy(false);
     setLive(undefined);
@@ -236,17 +293,27 @@ export function App(props: AppProps) {
     const gen = generation.current;
     const stopped = stops.current;
     const mine = () => gen === generation.current;
-    startUserTurn(args ? `/${c.name} ${args}` : `/${c.name}`);
+    const id = startUserTurn(args ? `/${c.name} ${args}` : `/${c.name}`);
     let model: ModelRef | undefined;
     if (c.model) {
       model = resolveModel(models, c.model);
       if (!model) addNotice(`/${c.name} asks for the model "${c.model}", which isn't available; using the current model.`, "warn");
     }
+    /** Images a template's `@path` attached (text is inlined where the `@path` was). */
+    const images: Part[] = [];
+    const attachMention = async (p: string): Promise<string> => {
+      if (stopped !== stops.current) return mentionText(p);
+      const parts = await attachFor(id, [p], mine, model);
+      const texts = parts.flatMap((x) => (x.type === "text" ? [x.text] : []));
+      images.push(...parts.filter((x) => x.type !== "text"));
+      return texts.length ? texts.join("\n") : mentionText(p);
+    };
     let text: string | undefined;
     try {
+      // The expanded text is sent as it is: never scanned again for mentions or commands.
       text = await expandTemplate(c.template ?? "", args, {
         folder,
-        readMention: props.readMention ?? (async (p) => (/\s/.test(p) ? `@"${p}"` : `@${p}`)),
+        readMention: props.readMention ?? (session.current!.attach ? attachMention : async (p) => mentionText(p)),
         runShell: (cmd) => (stopped === stops.current ? shellForTemplate(cmd, mine) : Promise.resolve("The user stopped the command.")),
       });
     } catch (e) {
@@ -260,7 +327,8 @@ export function App(props: AppProps) {
       setLive(undefined);
       return;
     }
-    turn(text, gen, model ? { model } : undefined);
+    const opts: SendOptions = { ...(model ? { model } : {}), ...(images.length ? { attachments: images } : {}) };
+    turn(text, gen, Object.keys(opts).length ? opts : undefined);
   };
 
   const commandCtx: CommandCtx = {
@@ -301,7 +369,7 @@ export function App(props: AppProps) {
       addNotice(BUSY, "warn");
       return false;
     }
-    send(raw.replace(/\s+$/, ""));
+    void sendTyped(raw.replace(/\s+$/, ""));
     return true;
   };
 
@@ -440,6 +508,7 @@ export function App(props: AppProps) {
             onRows={setInputRows}
             commands={commands}
             onPalette={setPalette}
+            {...(props.files ? { files: props.files } : {})}
             maxRows={Math.max(1, Math.min(10, rows - CHROME_ROWS - 4))}
             placeholder="Ask anything, or type /help"
           />
