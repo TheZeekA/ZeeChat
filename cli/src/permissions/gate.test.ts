@@ -602,6 +602,9 @@ describe("Gate.wouldAllowShell", () => {
     expect((await gate.askShell("git log '--output=x' -1")).kind).toBe("deny");
     expect(s.asked).toHaveLength(2);
     expect(await gate.askShell("git diff HEAD; git log -1")).toEqual({ kind: "allow" });
+    // U+0085 splits words in PowerShell only: such a command is never allowed without asking
+    expect(gate.wouldAllowShell("git diff HEAD\u0085--output=x")).toBe(false);
+    expect(gate.wouldAllowShell("git log -1\u0085--output=x")).toBe(false);
   });
 
   it("false for an unsplittable command, an ask or deny rule, and a shell other than PowerShell", async () => {
