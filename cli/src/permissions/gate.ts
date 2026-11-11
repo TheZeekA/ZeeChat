@@ -173,7 +173,7 @@ export class Gate implements PermissionGate {
     });
   }
 
-  askOutside(tool: string, file: string): Promise<Decision> {
+  askOutside(tool: string, file: string, via?: string): Promise<Decision> {
     return this.serial(async () => {
       // Allowed only by an edit/write/read rule naming that outside path (an absolute pattern).
       const hit = this.check(tool === "edit" || tool === "write" ? tool : "read", slashPath(path.resolve(file)));
@@ -182,7 +182,7 @@ export class Gate implements PermissionGate {
       const a = await this.ask({
         kind: "outside",
         title: `${tool}: a path outside the project folder`,
-        detail: file,
+        detail: via ? `${via} → ${file}` : file,
         options: [{ value: "once", label: "Allow once" }, DENY],
       });
       return decide(a);
