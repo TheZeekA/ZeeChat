@@ -2,12 +2,13 @@
 // programs. Lists those parts (or, for a folder trusted before, only what changed) and offers
 // Trust, Use safe settings only (the default) and Show the file. Keys follow PermissionPrompt's
 // rules: nothing counts for PROMPT_GUARD_MS after it appears, pasted text is ignored, Enter only
-// as a key of its own and a digit only as a single key. Ctrl+C cancels at once.
+// as a key of its own (not an auto-repeat), and a digit only moves the selection. Ctrl+C cancels
+// at once.
 
 import { Box } from "ink";
 import { useEffect, useState } from "react";
 import type { RiskyPart } from "../trust/risky";
-import { useKeys } from "./keys";
+import { createHeldEnterFilter, useKeys } from "./keys";
 import { PROMPT_GUARD_MS } from "./PermissionPrompt";
 import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
 import { useGlyphs, useTheme } from "./theme";
@@ -47,18 +48,23 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
     if (c === "show") void Promise.resolve(r).then((ok) => setOpened(ok !== false), () => setOpened(false));
   };
 
+  const [heldEnter] = useState(() => createHeldEnterFilter());
+
   useKeys((k, { alone }) => {
     if (k.kind === "ctrlc") return onCancel?.();
-    if (Date.now() - shownAt < guardMs) return;
+    const now = Date.now();
+    const inGuard = now - shownAt < guardMs;
+    // An Enter inside the guard time is ignored, and so is its auto-repeat if the key stays down.
+    if (k.kind === "enter" && heldEnter(now, inGuard)) return;
+    if (inGuard) return;
     if (k.kind === "text" && k.paste) return;
     if (k.kind === "enter" && !alone) return;
     if (k.kind === "up") setSel((s) => (s + OPTIONS.length - 1) % OPTIONS.length);
     else if (k.kind === "down" || k.kind === "tab") setSel((s) => (s + 1) % OPTIONS.length);
     else if (k.kind === "enter") choose(OPTIONS[sel].value);
-    else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text)) {
-      const o = OPTIONS[Number(k.text) - 1];
-      if (o) choose(o.value);
-    }
+    // A digit only moves the selection; answering always takes a lone Enter (ruling R16), so
+    // type-ahead like "1. fix the build" can never trust a folder.
+    else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text) && Number(k.text) <= OPTIONS.length) setSel(Number(k.text) - 1);
   });
 
   const isChanged = changed !== undefined && changed.length > 0;
