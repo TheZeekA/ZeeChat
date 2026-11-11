@@ -43,7 +43,8 @@ import { App, type ConfigControl, type ModelChoice, type ThemeControl } from "./
 import { renderConfig } from "./ui/ConfigView";
 import { entriesFromMessages } from "./ui/history";
 import { mouseEnabled, resolveKeybinds } from "./ui/keybinds";
-import { gitStatus } from "./ui/gitStatus";
+import { findCredentialManager, gitStatus } from "./ui/gitStatus";
+import { checkConnection, gitInfo } from "./git/info";
 import { PromptBridge } from "./ui/promptBridge";
 import { clean } from "./ui/lines";
 import { RENDER_OPTIONS } from "./ui/renderOptions";
@@ -733,6 +734,20 @@ async function main(argv: string[]): Promise<number> {
     },
   };
 
+  // ---- /git ----
+  // The same rule as the header's mark (gitTrusted, reworked on reload); credentials found in a
+  // remote URL are masked from then on, on the screen and in every session's errors.
+  const onSecret = (v: string) => {
+    seenSecrets.add([v]);
+    for (const s of sessions) s.addSecrets([v]);
+  };
+  const gitControl = {
+    info: () => gitInfo(folder, { trusted: gitTrusted, onSecret }),
+    check: (remote: { name: string; url: string }) => checkConnection(folder, remote, { trusted: gitTrusted, onSecret }),
+    hasCredentialManager: () => findCredentialManager().then((p) => p !== undefined),
+    shellFamily: shell.family,
+  };
+
   // ---- the screen ----
   const tree = () => (
     <ThemeProvider theme={previewTheme ?? activeTheme} depth={look.depth} background={look.background} ascii={ascii} plainStatus={previewTheme ? false : plainStatus}>
@@ -756,6 +771,7 @@ async function main(argv: string[]): Promise<number> {
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
         gitStatus={() => gitStatus(folder, { trusted: gitTrusted })}
+        git={gitControl}
         welcome={welcome}
         showThinking={startTui.show_thinking ?? "collapsed"}
         diffStyle={startTui.diff_style ?? "unified"}
