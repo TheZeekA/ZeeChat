@@ -42,7 +42,10 @@ import { useGlyphs } from "./theme";
 import { ThemePicker } from "./ThemePicker";
 import { TrustScreen } from "./TrustScreen";
 import { StatusLine } from "./StatusLine";
-import { Transcript, firstRow, transcriptLines, type Entry, type ThinkingMode } from "./Transcript";
+import { Transcript, blockAt, firstRow, transcriptLines, type Entry, type ThinkingMode } from "./Transcript";
+import { copyToClipboard } from "./clipboard";
+import { clipboardText, copiedBlockNotice, planCopy } from "./copy";
+import type { CodeBlock } from "./Markdown";
 import { useBlockFocus } from "./useBlockFocus";
 import { useShellTimes } from "./useShellTimes";
 import { welcomeLines } from "./Welcome";
@@ -132,6 +135,10 @@ export interface AppProps {
   keybinds?: Keybinds;
   /** `tui.scroll_speed`: lines per mouse-wheel step (1–20, default 3). */
   scrollSpeed?: number;
+  /** Mouse reporting is on (`tui.mouse`; default true): code blocks can be clicked to copy and say so. */
+  mouse?: boolean;
+  /** Puts text on the clipboard (default: clip.exe, see clipboard.ts). */
+  clipboard?: (text: string) => Promise<void>;
   /** `tui.timestamps`: `HH:MM` before each user message. */
   timestamps?: boolean;
   /** `/theme`. */
@@ -178,7 +185,7 @@ export interface ReloadResult {
   agents?: AgentDef[];
   /** The model list for the next session (`/new`): provider changes apply there. */
   models?: ModelChoice[];
-  tui?: { keybinds?: Keybinds; scrollSpeed?: number; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle; textWidth?: number; statusWords?: boolean | string[] };
+  tui?: { keybinds?: Keybinds; scrollSpeed?: number; mouse?: boolean; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle; textWidth?: number; statusWords?: boolean | string[] };
 }
 
 /** What `/config` can do. */
@@ -236,6 +243,7 @@ export function App(props: AppProps) {
   const thinking = tui.showThinking ?? props.showThinking ?? "collapsed";
   const keybinds = useMemo(() => tui.keybinds ?? props.keybinds ?? defaultKeybinds(), [tui.keybinds, props.keybinds]);
   const wheel = wheelLines(tui.scrollSpeed ?? props.scrollSpeed);
+  const mouse = tui.mouse ?? props.mouse ?? true;
   const timestamps = tui.timestamps ?? props.timestamps ?? false;
   const [models, setModels] = useState(props.models);
   /** A reload's model list, taken on at the next `/new`. */
@@ -322,6 +330,17 @@ export function App(props: AppProps) {
   const addNotice = useCallback((text: string, tone: "info" | "warn" | "error" = "info") => {
     setEntries((es) => [...es, { kind: "notice", id: newId(), text, tone }]);
   }, []);
+
+  /** Puts `text` on the clipboard and says so (`notice`), or why not. */
+  const copyText = (text: string, notice: string) => {
+    (props.clipboard ?? copyToClipboard)(clipboardText(text)).then(
+      () => addNotice(notice),
+      (e: unknown) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        addNotice(props.mask ? props.mask(msg) : msg, "error");
+      },
+    );
+  };
 
   const refreshGit = useCallback(() => {
     props.gitStatus?.().then(setGit, () => setGit(undefined));
@@ -792,6 +811,18 @@ export function App(props: AppProps) {
 
   const commandCtx: CommandCtx = {
     openGit: () => openGit(),
+    copy: (arg) => {
+      let reply: string | undefined;
+      for (let i = entries.length - 1; i >= 0 && reply === undefined; i--) {
+        const e = entries[i];
+        if (e.kind !== "assistant") continue;
+        const text = e.msg.parts.flatMap((p) => (p.type === "text" && p.text.trim() ? [p.text] : [])).join("\n\n");
+        if (text) reply = text;
+      }
+      const plan = planCopy(arg, reply);
+      if (plan.ok) copyText(plan.text, plan.notice);
+      else addNotice(plan.notice, plan.tone);
+    },
     switchAgent,
     listAgents: () => addNotice(`Agents: ${primaries.map((a) => a.name).join(", ")}. In use: ${agentName}.`),
     notice: addNotice,
@@ -980,13 +1011,14 @@ export function App(props: AppProps) {
   const diffStyle = tui.diffStyle ?? props.diffStyle;
   const textWidth = tui.textWidth ?? props.textWidth;
   const statusWords = tui.statusWords ?? props.statusWords ?? true;
-  const { lines, focusRow } = useMemo(() => {
-    const view = { thinking, flipped, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick, ...(diffStyle ? { diffStyle } : {}), ...(textWidth !== undefined ? { textWidth } : {}) };
+  const copyHint = mouse ? "click to copy" : "/copy";
+  const { lines, focusRow, codes } = useMemo(() => {
+    const view = { thinking, flipped, copyHint, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick, ...(diffStyle ? { diffStyle } : {}), ...(textWidth !== undefined ? { textWidth } : {}) };
     const t = transcriptLines(entries, width, view, g);
-    return { lines: [...welcome, ...t.lines], focusRow: t.focusRow < 0 ? -1 : welcome.length + t.focusRow };
+    return { lines: [...welcome, ...t.lines], focusRow: t.focusRow < 0 ? -1 : welcome.length + t.focusRow, codes: new Map<string, CodeBlock>(t.codes.map((c) => [c.id, c])) };
     // `highlighted` is read by transcriptLines through highlightVersion().
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, g, diffStyle, textWidth, highlighted]);
+  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, g, diffStyle, textWidth, highlighted, copyHint]);
   const total = useRef(0);
   total.current = lines.length;
 
@@ -1035,6 +1067,12 @@ export function App(props: AppProps) {
     else if (k.kind === "pagedown" && !prompt) scroll(viewH - 1);
     else if (k.kind === "wheelup") scroll(-wheel);
     else if (k.kind === "wheeldown") scroll(wheel);
+    else if (k.kind === "click" && !prompt) {
+      // The transcript starts on screen row 3 (header, rule), inside one column of padding each side.
+      const id = blockAt(lines, { height: viewH, top, width, rowOffset: 3, inset: 1 }, k.x, k.y);
+      const block = id !== undefined ? codes.get(id) : undefined;
+      if (block) copyText(block.code, copiedBlockNotice(block));
+    }
     else if (keybinds.details.matches(k) && !prompt) blockFocus.toggle();
     else if (keybinds.sessions.matches(k) && !prompt) openSessions();
     else if (keybinds.agent_cycle.matches(k) && !prompt) switchAgent(nextAgentName);

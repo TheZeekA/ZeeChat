@@ -269,6 +269,16 @@ Answers are shown as formatted text: headings, **bold**, *italic*, `inline code`
 
 Answers are laid out to be scanned: they are indented two columns, level with your own messages, and prose wraps at 100 columns on wide windows (change it with `tui.text_width`). A list item that runs over several rows hangs under its own text, and a list with such an item gets a blank line between its items. Headings have a blank line above and below (a `#` heading also has a thin rule under it), and a line that is only a bold phrase, like `**Core features**`, is drawn as a heading. List markers are in the accent colour; code boxes and tables use the full width.
 
+### Copying code
+
+Every code block in an answer shows a dim `click to copy` at the right end of its top edge. **Click anywhere on the block** (its top edge, any line of the code, or its bottom edge) and the code is put on the Windows clipboard, exactly as the model wrote it: no box lines, no line numbers, with Windows line breaks. A notice says what was copied, like `Copied 12 lines (typescript).`. A long line that wraps over several rows is still one block: click any of its rows. Clicking anywhere else does nothing, and so do diffs.
+
+- **`/copy`** copies the last code block of the latest answer. `/copy 2` copies the second one, and `/copy all` the whole answer as Markdown text. If there is no code you are told (`No code in the last reply.`).
+- **Any other text:** hold **Shift** and drag to select it with the mouse; copy it as usual with Ctrl+C (or by right-clicking in Windows Terminal).
+- **Normal selection:** with `"tui": { "mouse": false }` ZeeChat leaves the mouse alone, so plain dragging selects text again (the wheel then no longer scrolls the transcript, and the code blocks show `/copy` instead of `click to copy`). `/copy` works either way.
+
+Copying uses `clip.exe` from your Windows folder; if it can't be started you get a notice with the reason. The text is copied as it is: secrets in an answer are not hidden (they are yours to copy), only the notice is.
+
 ### The input box
 
 Where you type. It starts with `>` and shows `Ask anything, or type /help` when empty. It grows as you add lines (up to about 10 rows; after that it scrolls).
@@ -380,6 +390,7 @@ To forget that you trusted a folder, close `zeechat` and remove that folder's en
 | **Ctrl+U** | Delete from the start of the line to the cursor. |
 | **PgUp / PgDn** | Scroll the transcript. |
 | **Mouse wheel** | Scroll the transcript (`tui.scroll_speed` lines per step). |
+| **Click on a code block** | Copy that code block to the clipboard (see [Copying code](#copying-code)). |
 | **Shift + drag** | Select text with the mouse (while mouse scrolling is on, plain dragging doesn't select). |
 | **Ctrl+C** | Press twice within 2 seconds to quit. The first press shows *Press Ctrl+C again to exit*. |
 | **Ctrl+R** | Open the list of earlier sessions (`/sessions`). *(change with `keybinds.sessions`)* |
@@ -474,6 +485,7 @@ Type a command at the start of the message box and press Enter. Commands are not
 | `/plan`, `/build` | Switch to the read-only plan agent, or back to the build agent. |
 | `/agent` | Lists the agents and which one is in use; `/agent <name>` switches. Same as **Shift+Tab** (which goes to the next one). See [Agents](#agents-build-plan-and-your-own). |
 | `/init` | Asks the agent to study the project and write a concise `AGENTS.md` in the project root (or improve the one that's there). It's an ordinary request: you approve the file change as usual. Only when no reply is running. |
+| `/copy` | Copies the last code block of the latest answer to the clipboard; `/copy 2` the second block, `/copy all` the whole answer. See [Copying code](#copying-code). |
 | `/git` | Shows this repository's state (branch, remotes, changes, last commit, who commits) with keys to commit, push, pull, connect a repository, set your name and email, check the connection and sign in again. See [Git panel](#git-panel-git). |
 | `/permissions` | Lists every permission rule in effect and where it comes from; removes rules saved with "Always allow". See [The /permissions view](#the-permissions-view). |
 | `/auto`, `/auto on`, `/auto off` | Shows, turns on or turns off auto-approve for this project (trusted folders only): actions run without asking, except paths outside the folder and what your settings' `deny` and `ask` rules cover. Read [Auto-approve mode](#auto-approve-mode) and its risks first. |
@@ -2138,6 +2150,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | Tab | Open/close thinking, diff or output *(keybinds.details)* |
 | Up/Down (empty box) | Move between blocks |
 | PgUp/PgDn, mouse wheel | Scroll |
+| Click a code block | Copy it |
 | Shift + drag | Select text |
 | Ctrl+C twice | Quit |
 | Ctrl+R | Earlier sessions *(keybinds.sessions)* |
@@ -2159,6 +2172,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `/export` | Save the session as a Markdown file |
 | `/plan`, `/build`, `/agent [name]` | Switch agent (plan is read-only) |
 | `/init` | Write `AGENTS.md` |
+| `/copy [N|all]` | Copy the last code block, the Nth, or the whole answer |
 | `/git` | Repository state; `c` commit, `p` push, `l` pull, `r` connect, `u` name/email, `k` check, `s` sign in |
 | `/permissions` | Rules in effect; `d` removes saved ones |
 | `/auto on`, `/auto off` | Auto-approve for this project (trusted folders) |
