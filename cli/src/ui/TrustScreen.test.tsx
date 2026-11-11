@@ -1,5 +1,7 @@
 import { render } from "ink-testing-library";
 import { describe, expect, it, vi } from "vitest";
+import { BUILTIN_THEMES } from "../theme/builtin";
+import { ThemeProvider } from "../theme/context";
 import type { RiskyPart } from "../trust/risky";
 import { tick } from "./testkit";
 import { TrustScreen } from "./TrustScreen";
@@ -59,7 +61,7 @@ describe("TrustScreen", () => {
     expect(onChoice).toHaveBeenCalledWith("trust");
   });
 
-  it("slow type-ahead like \"1. fix the build\" then Enter answers safe, never trust", async () => {
+  it("after slow type-ahead like \"1. fix the build\", Enter answers nothing until the selection moves", async () => {
     const onChoice = vi.fn();
     const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
     await tick(150);
@@ -67,13 +69,33 @@ describe("TrustScreen", () => {
       stdin.write(ch);
       await tick(15);
     }
-    expect(onChoice).not.toHaveBeenCalled();
     expect(lastFrame()).toContain("> 2. Use safe settings only");
     await tick(150);
     stdin.write("\r");
     await tick();
+    expect(onChoice).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("Your typing went to this prompt. Choose with ↑/↓ (or a number), then Enter.");
+    // Moving the selection ends the typed state; then Enter answers with what is highlighted.
+    stdin.write("\x1b[B");
+    await tick();
+    stdin.write("\x1b[A");
+    await tick(150);
+    expect(lastFrame()).not.toContain("Your typing went to this prompt");
+    stdin.write("\r");
+    await tick();
     expect(onChoice).toHaveBeenCalledWith("safe");
-    expect(onChoice).not.toHaveBeenCalledWith("trust");
+  });
+
+  it("the typed hint uses ASCII arrows in the ASCII glyph set", async () => {
+    const { stdin, lastFrame } = render(
+      <ThemeProvider theme={BUILTIN_THEMES[0]} depth={16} background="dark" ascii>
+        <TrustScreen parts={parts} file={FILE} width={100} onChoice={() => {}} guardMs={0} />
+      </ThemeProvider>,
+    );
+    await tick(150);
+    stdin.write("x");
+    await tick();
+    expect(lastFrame()).toContain("Choose with ^/v (or a number), then Enter.");
   });
 
   it("pasted or chunked text also goes back to safe; a digit then Enter still works", async () => {

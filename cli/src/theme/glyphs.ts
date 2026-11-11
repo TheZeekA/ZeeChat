@@ -37,6 +37,9 @@ export interface Glyphs {
   /** Markdown task list items. */
   taskOpen: string;
   taskDone: string;
+  /** Up and down, in key hints. */
+  up: string;
+  down: string;
 }
 
 const fancy: Glyphs = {
@@ -61,6 +64,8 @@ const fancy: Glyphs = {
   cross: "┼",
   taskOpen: "☐",
   taskDone: "☑",
+  up: "↑",
+  down: "↓",
 };
 
 const ascii: Glyphs = {
@@ -85,6 +90,8 @@ const ascii: Glyphs = {
   cross: "+",
   taskOpen: "[ ]",
   taskDone: "[x]",
+  up: "^",
+  down: "v",
 };
 
 export const GLYPHS = { fancy, ascii } as const;
