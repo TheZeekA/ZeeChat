@@ -7,11 +7,23 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const isFile = (p: string) => {
+/**
+ * A file that can be started. Microsoft Store apps (Store PowerShell 7, Python, winget) are reached
+ * through App Execution Aliases: reparse points in `%LOCALAPPDATA%\Microsoft\WindowsApps` that
+ * `stat` can't follow (EACCES/UNKNOWN) but `lstat` sees as links and `spawn` starts fine (final
+ * review B). A dangling ordinary link fails with ENOENT instead and stays "not found".
+ */
+export const isFile = (p: string, fsImpl: Pick<typeof fs, "statSync" | "lstatSync"> = fs) => {
   try {
-    return fs.statSync(p).isFile();
-  } catch {
-    return false;
+    return fsImpl.statSync(p).isFile();
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code !== "EACCES" && code !== "EPERM" && code !== "UNKNOWN") return false;
+    try {
+      return fsImpl.lstatSync(p).isSymbolicLink();
+    } catch {
+      return false;
+    }
   }
 };
 
