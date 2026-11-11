@@ -77,7 +77,7 @@ describe("PermissionPrompt", () => {
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
-  it("typing ahead puts the selection back on the default before Enter", async () => {
+  it("after typing ahead, Enter answers nothing (with a hint) until the selection moves", async () => {
     const onAnswer = vi.fn();
     const { stdin, lastFrame } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
     await tick(150);
@@ -87,6 +87,22 @@ describe("PermissionPrompt", () => {
       await tick(15);
     }
     expect(lastFrame()).toContain("> 1. Allow once");
+    await tick(150);
+    stdin.write("\r");
+    await tick();
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("Your typing went to this prompt.");
+    stdin.write("1");
+    await tick(150);
+    expect(lastFrame()).not.toContain("Your typing went to this prompt.");
+    stdin.write("\r");
+    await tick();
+    expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+  });
+
+  it("Enter without typing first still answers the opening default", async () => {
+    const onAnswer = vi.fn();
+    const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
     await tick(150);
     stdin.write("\r");
     await tick();
@@ -305,7 +321,7 @@ describe("PermissionPrompt", () => {
       expect(onAnswer).toHaveBeenCalledWith({ option: "deny" });
     });
 
-    it("once unlocked, typing ahead after a digit goes back to Deny, not the digit's Allow once", async () => {
+    it("once unlocked, typing ahead after a digit goes back to Deny and Enter waits for a move", async () => {
       const onAnswer = vi.fn();
       const { stdin, lastFrame } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
       await tick(10);
@@ -322,7 +338,14 @@ describe("PermissionPrompt", () => {
       await tick(150);
       stdin.write("\r");
       await tick(20);
-      expect(onAnswer).toHaveBeenCalledWith({ option: "deny" });
+      expect(onAnswer).not.toHaveBeenCalled();
+      expect(lastFrame()).toContain("Your typing went to this prompt.");
+      expect(lastFrame()).toContain("1. Allow once");
+      stdin.write("\x1b[A");
+      await tick(150);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "always" });
     });
 
     it("allow options are selectable by arrow and number once unlocked", async () => {

@@ -235,6 +235,9 @@ export function isTyping(k: Key, alone: boolean): boolean {
   return k.kind === "backspace" || k.kind === "newline" || k.kind === "clearline";
 }
 
+/** Shown by a prompt in its "typed" state (ruling R17): Enter answers nothing until the selection moves. */
+export const typedHint = (g: { up: string; down: string }) => `Your typing went to this prompt. Choose with ${g.up}/${g.down} (or a number), then Enter.`;
+
 /** Calls `handler` with every key while `active` (raw mode on meanwhile). */
 export function useKeys(handler: (k: Key, info: KeyInfo) => void, active = true): void {
   const { setRawMode, internal_eventEmitter: events } = useStdin();
