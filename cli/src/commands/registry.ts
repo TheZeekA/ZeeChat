@@ -30,6 +30,8 @@ export interface CommandCtx {
   openThemePicker(): void;
   /** `/sessions`: the earlier sessions in this folder. */
   openSessionPicker(): void;
+  /** `/git`: the repository panel. */
+  openGit?(): void;
   /** `/export`: writes the session as Markdown into the folder (asks like an edit); shows the result as a notice. */
   exportSession(): Promise<string>;
   /** `/compact`: summarises the older turns now; the notice text. Esc stops it. */
@@ -86,7 +88,7 @@ export interface CommandDef {
 /** Built-in names a custom command can never take: this phase's and the ones later phases add. */
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions", "auto",
-  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit", "clear",
+  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit", "clear", "git",
 ]);
 
 /** Other names for a built-in. */
@@ -115,6 +117,9 @@ export function builtinCommands(): CommandDef[] {
     b("redo", "re-apply what /undo took back", (_a, ctx) => ctx.redo(), { idle: true }),
     b("export", "save this session as a Markdown file in the folder", async (_a, ctx) => ctx.notice(await ctx.exportSession()), { idle: true }),
     b("compact", "summarise the older part of the conversation to free up context", async (_a, ctx) => ctx.notice(await ctx.compact()), { idle: true }),
+    b("git", "show this repository's state; commit, push, connect, sign in", (_a, ctx) =>
+      ctx.openGit ? ctx.openGit() : ctx.notice("The git panel isn't available here.", "warn"),
+    ),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
     b("auto", "auto-approve in this project: /auto on runs actions without asking, /auto off", (a, ctx) => {
       const sub = a.trim().toLowerCase();

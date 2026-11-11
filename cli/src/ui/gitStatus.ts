@@ -79,6 +79,94 @@ export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS, s
   });
 }
 
+/** What `runGitResult` gives: the exit code (null when killed), stdout and stderr (each capped). */
+export interface GitResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  /** It ran past its time and was stopped. */
+  timedOut?: boolean;
+}
+
+/**
+ * Like `runGit`, with the same absolute git and environment, but resolves with the exit code and
+ * stderr as well (the `/git` panel tells "not set" from "failed", and reads a connection check's
+ * error). `extraEnv` is laid over the hardened environment. Rejects only when git can't start.
+ */
+export function runGitResult(folder: string, args: string[], opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv; extraEnv?: Record<string, string>; spawnFn?: typeof spawn } = {}): Promise<GitResult> {
+  const env = opts.env ?? process.env;
+  const spawnFn = opts.spawnFn ?? spawn;
+  return new Promise((resolve, reject) => {
+    const git = findExecutable("git.exe", env);
+    if (!git) {
+      reject(new Error("git not found"));
+      return;
+    }
+    let stdout = "";
+    let stderr = "";
+    let done = false;
+    let timedOut = false;
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawnFn(git, args, {
+        cwd: folder,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1", ...(opts.extraEnv ?? {}) },
+      });
+    } catch (e) {
+      reject(e instanceof Error ? e : new Error(String(e)));
+      return;
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, opts.timeoutMs ?? TIMEOUT_MS);
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (d: string) => {
+      if (stdout.length < 1_000_000) stdout += d;
+    });
+    child.stderr?.on("data", (d: string) => {
+      if (stderr.length < 64_000) stderr += d;
+    });
+    child.on("error", (e) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ code: timedOut ? null : code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
+    });
+  });
+}
+
+/**
+ * Git Credential Manager's program, found without starting anything: on the PATH's absolute
+ * folders, or where Git for Windows puts it next to the git found the same way (R19).
+ */
+export async function findCredentialManager(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+  const onPath = findExecutable("git-credential-manager.exe", env);
+  if (onPath) return onPath;
+  const git = findExecutable("git.exe", env);
+  if (!git) return undefined;
+  // <Git>\cmd\git.exe or <Git>\bin\git.exe or <Git>\mingw64\bin\git.exe
+  const roots = [path.dirname(path.dirname(git)), path.dirname(path.dirname(path.dirname(git)))];
+  for (const root of roots) {
+    for (const rel of ["mingw64/bin", "mingw64/libexec/git-core", "mingw32/bin", "mingw32/libexec/git-core", "clangarm64/bin"]) {
+      for (const name of ["git-credential-manager.exe", "git-credential-manager-core.exe"]) {
+        const p = path.join(root, rel, name);
+        if (await isFile(p)) return p;
+      }
+    }
+  }
+  return undefined;
+}
+
 const isDir = (p: string) => fs.stat(p).then((s) => s.isDirectory(), () => false);
 const isFile = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
 

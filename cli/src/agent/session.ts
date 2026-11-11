@@ -628,6 +628,11 @@ export class AgentSession {
     return maskSecrets(text, this.secrets);
   }
 
+  /** More values to mask from now on (`/git`: credentials found in a remote URL). */
+  addSecrets(values: Iterable<string>): void {
+    for (const v of values) if (v) this.secrets.add(v);
+  }
+
   /**
    * A copy of the message (and its meta) with the error and notices masked; parts are shared and
    * untouched. Always a copy: the runner fills in the error on its own object after handing it out.
