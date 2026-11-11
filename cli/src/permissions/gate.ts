@@ -69,7 +69,7 @@ export class Gate implements PermissionGate {
    * `prompt` gets an AbortSignal that fires when the prompt is cancelled (the turn was stopped): the
    * UI should close it then; its answer is ignored.
    */
-  private readonly layers: RuleLayer[];
+  private layers: RuleLayer[];
   private readonly powershell: boolean;
 
   constructor(
@@ -84,6 +84,11 @@ export class Gate implements PermissionGate {
 
   private check(tool: RuleTool, subject: string): RuleHit {
     return evaluate(tool, subject, this.layers, this.powershell);
+  }
+
+  /** The settings files' rules changed (`/config reload`): they apply from the next check on. */
+  setLayers(layers: RuleLayer[]): void {
+    this.layers = layers;
   }
 
   /** Every active rule: the settings files' (allow rules only from trusted files), then the saved ones. */

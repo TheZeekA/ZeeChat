@@ -6,6 +6,10 @@ import type { SessionUi } from "../agent/session";
 import type { ModelRef } from "../config/state";
 import type { ListedRule } from "../permissions/gate";
 import { App, type ModelChoice, type SessionLike } from "./App";
+import { builtinCommands } from "../commands/registry";
+import type { TrustAnswer, TrustCheck } from "../trust/apply";
+import { resolveKeybinds } from "./keybinds";
+import { seg } from "./lines";
 import { PromptBridge } from "./promptBridge";
 import { tick } from "./testkit";
 
@@ -629,5 +633,133 @@ describe("@file mentions", () => {
     await type(stdin, "/rev @b.ts");
     expect(sessions[0].attached).toEqual([["src/a.ts"]]);
     expect(sessions[0].sent).toEqual([{ text: 'Review <file path="src/a.ts">\nbody\n</file> @b.ts' }]);
+  });
+});
+
+describe("App: theme, config, keybinds and tui settings", () => {
+  const base = (extra: Partial<ComponentProps<typeof App>> = {}) => {
+    const sessions: ReturnType<typeof fakeSession>[] = [];
+    const r = render(
+      <App
+        folder="C:\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => {
+          const s = fakeSession();
+          sessions.push(s);
+          return s;
+        }}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        {...extra}
+      />,
+    );
+    return { ...r, sessions };
+  };
+
+  it("/theme previews live, Esc restores, Enter keeps and saves", async () => {
+    const preview = vi.fn<(name: string | undefined) => void>();
+    const pick = vi.fn(async (name: string) => [`Theme: ${name} (saved)`]);
+    const { stdin, lastFrame } = base({ theme: { names: ["scarlet", "ocean", "paper"], current: () => "scarlet", preview, pick } });
+    await tick(10);
+    await type(stdin, "/theme");
+    expect(lastFrame()).toContain("Choose a theme");
+    stdin.write("\x1b[B");
+    await tick(20);
+    expect(preview).toHaveBeenLastCalledWith("ocean");
+    stdin.write("\x1b");
+    await tick(20);
+    expect(preview).toHaveBeenLastCalledWith(undefined);
+    expect(lastFrame()).not.toContain("Choose a theme");
+    expect(pick).not.toHaveBeenCalled();
+    await type(stdin, "/theme");
+    stdin.write("\x1b[B");
+    await tick(20);
+    stdin.write("\r");
+    await tick(40);
+    expect(pick).toHaveBeenCalledWith("ocean");
+    expect(lastFrame()).toContain("Theme: ocean (saved)");
+    expect(lastFrame()).not.toContain("Choose a theme");
+  });
+
+  it("/config shows the settings; r reloads commands and tui settings", async () => {
+    const reload = vi.fn(async () => ({
+      notices: ["Settings reloaded."],
+      commands: [...builtinCommands(), { name: "hello", description: "say hi", source: "settings", template: "Hi from hello" }],
+      tui: { timestamps: true },
+    }));
+    const config = {
+      lines: () => [[seg('"theme": "ocean"')]],
+      open: vi.fn(async (which: "global" | "project") => `Opened the ${which} file.`),
+      openFile: vi.fn(async () => true),
+      reload,
+    };
+    const { stdin, lastFrame, sessions } = base({ config });
+    await tick(10);
+    await type(stdin, "/config");
+    expect(lastFrame()).toContain('"theme": "ocean"');
+    stdin.write("e");
+    await tick(20);
+    expect(config.open).toHaveBeenCalledWith("global");
+    expect(lastFrame()).toContain("Opened the global file.");
+    stdin.write("r");
+    await tick(40);
+    expect(reload).toHaveBeenCalledTimes(1);
+    stdin.write("\x1b");
+    await tick(20);
+    expect(lastFrame()).toContain("Settings reloaded.");
+    await type(stdin, "/hello");
+    expect(sessions[0].sent).toEqual(["Hi from hello"]);
+    expect(lastFrame()).toMatch(/\d\d:\d\d > \/hello/);
+  });
+
+  it("/config reload shows the trust screen again when the project's risky parts changed", async () => {
+    let answer: string | undefined;
+    const reload = vi.fn(async (ask: (c: TrustCheck) => Promise<TrustAnswer>) => {
+      answer = await ask({ folder: "C:\p", file: "C:\p\zeechat-terminal-settings.json", parts: [{ kind: "mcp-server", key: "k", label: "MCP server evil", digest: "d" } as never], status: "changed", changed: [] });
+      return { notices: [`answered ${answer}`] };
+    });
+    const config = { lines: () => [], open: vi.fn(async () => ""), openFile: vi.fn(async () => true), reload };
+    const { stdin, lastFrame } = base({ config });
+    await tick(10);
+    await type(stdin, "/config");
+    stdin.write("r");
+    await tick(40);
+    expect(lastFrame()).toContain("MCP server evil");
+    expect(lastFrame()).toContain("Trust this folder?");
+    await tick(450);
+    stdin.write("2");
+    await tick(40);
+    expect(answer).toBe("safe");
+    expect(lastFrame()).not.toContain("Trust this folder?");
+    expect(lastFrame()).toContain("answered safe");
+  });
+
+  it("scroll_speed applied to the mouse wheel", async () => {
+    const notices = Array.from({ length: 60 }, (_, i) => `notice number ${i}`);
+    const slow = base({ notices });
+    await tick(10);
+    slow.stdin.write("\x1b[<64;1;1M");
+    await tick(20);
+    expect(slow.lastFrame()).toContain("notice number 57");
+    const fast = base({ notices, scrollSpeed: 20 });
+    await tick(10);
+    fast.stdin.write("\x1b[<64;1;1M");
+    await tick(20);
+    expect(fast.lastFrame()).not.toContain("notice number 57");
+    expect(fast.lastFrame()).toContain("notice number 45");
+  });
+
+  it("keybinds: stop and details follow the settings", async () => {
+    const keybinds = resolveKeybinds({ stop: "ctrl+x", details: "ctrl+o" });
+    const { stdin, sessions } = base({ keybinds });
+    await tick(10);
+    stdin.write("\x1b");
+    await tick(20);
+    expect(sessions[0].stop).not.toHaveBeenCalled();
+    stdin.write("\x18");
+    await tick(20);
+    expect(sessions[0].stop).toHaveBeenCalledTimes(1);
   });
 });

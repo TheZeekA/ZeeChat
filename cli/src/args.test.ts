@@ -38,6 +38,28 @@ describe("parseArgs", () => {
     expect(r.kind === "error" && r.message).toContain("--frobnicate");
   });
 
+  it("takes --theme <name> and --config <path>", () => {
+    expect(parseArgs(["--theme", "ocean"])).toEqual({ kind: "run", theme: "ocean" });
+    expect(parseArgs(["--theme=paper", "--config", "C:\\x\\s.json", "--model", "a/b"])).toEqual({ kind: "run", theme: "paper", config: "C:\\x\\s.json", model: "a/b" });
+    expect(parseArgs(["--theme"])).toMatchObject({ kind: "error" });
+    expect(parseArgs(["--config", "--theme"])).toMatchObject({ kind: "error" });
+    expect(USAGE).toContain("--theme <name>");
+    expect(USAGE).toContain("--config <path>");
+  });
+
+  it("config init, config init --project, config path", () => {
+    expect(parseArgs(["config", "init"])).toEqual({ kind: "config-init", project: false });
+    expect(parseArgs(["config", "init", "--project"])).toEqual({ kind: "config-init", project: true });
+    expect(parseArgs(["config", "path"])).toEqual({ kind: "config-path" });
+    expect(parseArgs(["config", "path", "--config", "x.json"])).toEqual({ kind: "config-path", config: "x.json" });
+    expect(parseArgs(["config"])).toMatchObject({ kind: "error" });
+    expect(parseArgs(["config", "nope"])).toMatchObject({ kind: "error" });
+    expect(parseArgs(["config", "init", "--force"])).toMatchObject({ kind: "error" });
+    expect(parseArgs(["config", "path", "--project"])).toMatchObject({ kind: "error" });
+    expect(USAGE).toContain("zeechat config init [--project]");
+    expect(USAGE).toContain("zeechat config path");
+  });
+
   it("rejects a stray argument", () => {
     expect(parseArgs(["hello"])).toMatchObject({ kind: "error" });
   });

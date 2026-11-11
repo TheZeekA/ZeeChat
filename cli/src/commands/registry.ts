@@ -23,6 +23,10 @@ export interface CommandCtx {
   newSession(): void;
   exit(): void;
   showPermissions(): void;
+  /** `/theme`: the theme picker. */
+  openThemePicker(): void;
+  /** `/config`: the settings in effect; `reload` reloads them first. */
+  showConfig(reload?: boolean): void;
   /** Sends `text` as a user turn, shown in the transcript as `shown`. */
   sendPrompt(text: string, shown: string): void;
   /** Every command, for /help. */
@@ -70,6 +74,12 @@ export function builtinCommands(): CommandDef[] {
     b("new", "start a fresh session in this folder", (_a, ctx) => ctx.newSession()),
     b("init", "write an AGENTS.md for this project", (_a, ctx) => ctx.sendPrompt(INIT_PROMPT, "/init"), { idle: true }),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
+    b("theme", "choose the colour theme (previews as you move)", (_a, ctx) => ctx.openThemePicker()),
+    b("config", "show the settings in effect; /config reload rereads the files", (a, ctx) => {
+      const sub = a.trim().toLowerCase();
+      if (sub && sub !== "reload") return ctx.notice(`/config takes nothing or "reload", not "${a.trim()}".`, "warn");
+      ctx.showConfig(sub === "reload");
+    }),
     b("help", "show this help", (_a, ctx) => ctx.notice(helpText(ctx.commands))),
     b("exit", "quit", (_a, ctx) => ctx.exit()),
   ];

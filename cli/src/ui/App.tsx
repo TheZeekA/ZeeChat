@@ -20,6 +20,9 @@ import type { GitInfo } from "./gitStatus";
 import { Header } from "./Header";
 import { highlightVersion, onHighlighted } from "./highlight";
 import { Input } from "./Input";
+import type { TrustAnswer, TrustCheck } from "../trust/apply";
+import { ConfigView, type ConfigAction } from "./ConfigView";
+import { defaultKeybinds, wheelLines, type Keybinds } from "./keybinds";
 import { useKeys } from "./keys";
 import { Muted, seg, wrapLine, type Line } from "./lines";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
@@ -27,6 +30,8 @@ import { PermissionPrompt } from "./PermissionPrompt";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
 import { useGlyphs, type Glyphs } from "./theme";
+import { ThemePicker } from "./ThemePicker";
+import { TrustScreen } from "./TrustScreen";
 import { Transcript, firstRow, transcriptLines, type Entry, type ThinkingMode } from "./Transcript";
 import { useBlockFocus } from "./useBlockFocus";
 import { useShellTimes } from "./useShellTimes";
@@ -86,13 +91,56 @@ export interface AppProps {
   showThinking?: ThinkingMode;
   /** `tui.diff_style`: side by side on screens of 140 columns or more when "split". */
   diffStyle?: DiffStyle;
+  /** Settings `keybinds` (default: Enter, Ctrl+J, Esc, Tab, …). */
+  keybinds?: Keybinds;
+  /** `tui.scroll_speed`: lines per mouse-wheel step (1–20, default 3). */
+  scrollSpeed?: number;
+  /** `tui.timestamps`: `HH:MM` before each user message. */
+  timestamps?: boolean;
+  /** `/theme`. */
+  theme?: ThemeControl;
+  /** `/config`. */
+  config?: ConfigControl;
+}
+
+/** What `/theme` can do: the themes, the one in effect, a live preview, and keeping one. */
+export interface ThemeControl {
+  names: string[];
+  current(): string;
+  /** Draw the screen in this theme; undefined goes back to the theme in effect. */
+  preview(name: string | undefined): void;
+  /** Keep and save it; resolves to the notices to show. */
+  pick(name: string): Promise<string[]>;
+}
+
+/** What `/config reload` changed, for the screen. */
+export interface ReloadResult {
+  /** Warnings from the files. */
+  notices: string[];
+  /** One line on what was reloaded and what applies when. */
+  summary?: string;
+  commands?: CommandDef[];
+  /** The model list for the next session (`/new`): provider changes apply there. */
+  models?: ModelChoice[];
+  tui?: { keybinds?: Keybinds; scrollSpeed?: number; timestamps?: boolean; showThinking?: ThinkingMode; diffStyle?: DiffStyle };
+}
+
+/** What `/config` can do. */
+export interface ConfigControl {
+  /** The settings in effect (renderConfig). */
+  lines(): Line[];
+  /** `e` / `p`: open (creating when missing) the global or the project file; what happened. */
+  open(which: "global" | "project"): Promise<string>;
+  /** The trust screen's "Show the file". */
+  openFile(file: string): Promise<boolean>;
+  /** Rereads the settings; `ask` shows the trust screen when the project's risky parts need it. */
+  reload(ask: (check: TrustCheck) => Promise<TrustAnswer>): Promise<ReloadResult>;
 }
 
 /** Phase 1 has one agent. */
 const AGENT = "build";
 
 const CTRL_C_MS = 2000;
-const WHEEL_LINES = 3;
 /** Header, three rules and the footer, plus one spare row so Ink never treats the frame as overflowing. */
 const CHROME_ROWS = 6;
 
@@ -129,11 +177,19 @@ function useScreenSize(): { columns: number; rows: number } {
 }
 
 export function App(props: AppProps) {
-  const { folder, models, prompts, contextLimit, onExit } = props;
+  const { folder, prompts, contextLimit, onExit } = props;
   const { columns, rows } = useScreenSize();
   const width = Math.max(20, columns - 2);
   const g = useGlyphs();
-  const thinking = props.showThinking ?? "collapsed";
+  /** `/config reload`'s screen settings, over the ones from the start. */
+  const [tui, setTui] = useState<NonNullable<ReloadResult["tui"]>>({});
+  const thinking = tui.showThinking ?? props.showThinking ?? "collapsed";
+  const keybinds = useMemo(() => tui.keybinds ?? props.keybinds ?? defaultKeybinds(), [tui.keybinds, props.keybinds]);
+  const wheel = wheelLines(tui.scrollSpeed ?? props.scrollSpeed);
+  const timestamps = tui.timestamps ?? props.timestamps ?? false;
+  const [models, setModels] = useState(props.models);
+  /** A reload's model list, taken on at the next `/new`. */
+  const nextModels = useRef<ModelChoice[] | undefined>(undefined);
 
   const [model, setModel] = useState(props.initialModel);
   const session = useRef<SessionLike | null>(null);
@@ -158,7 +214,16 @@ export function App(props: AppProps) {
   const [overlayRows, setOverlayRows] = useState(1);
   /** The command palette is open (it has Esc and Tab). */
   const [palette, setPalette] = useState(false);
-  const commands = useMemo(() => props.commands ?? builtinCommands(), [props.commands]);
+  /** `/theme` open: the theme in effect when it opened. */
+  const [themeFrom, setThemeFrom] = useState<string | undefined>(undefined);
+  const themeOpen = useRef(false);
+  themeOpen.current = themeFrom !== undefined;
+  /** `/config` open: the settings it shows. */
+  const [configLines, setConfigLines] = useState<Line[] | undefined>(undefined);
+  /** A reload asking about the project's risky settings. */
+  const [trustAsk, setTrustAsk] = useState<{ check: TrustCheck; answer(a: TrustAnswer): void } | undefined>(undefined);
+  const [reloadedCommands, setReloadedCommands] = useState<CommandDef[] | undefined>(undefined);
+  const commands = useMemo(() => reloadedCommands ?? props.commands ?? builtinCommands(), [reloadedCommands, props.commands]);
   /** Counts Esc presses: a custom command stopped while its `!`commands run sends nothing. */
   const stops = useRef(0);
   const ctrlC = useRef(0);
@@ -172,6 +237,12 @@ export function App(props: AppProps) {
         if (p) {
           setPicker(false);
           setPermsView(undefined);
+          // The theme picker closes as if Esc was pressed: back to the theme in effect.
+          if (themeOpen.current) {
+            themeOpen.current = false;
+            props.theme?.preview(undefined);
+            setThemeFrom(undefined);
+          }
         }
       }),
     [prompts],
@@ -232,7 +303,7 @@ export function App(props: AppProps) {
   /** Shows `shown` as the user's line and marks the screen busy; returns the line's id. */
   const startUserTurn = (shown: string): string => {
     const id = newId();
-    setEntries((es) => [...es, { kind: "user", id, text: shown }]);
+    setEntries((es) => [...es, { kind: "user", id, text: shown, ...(timestamps ? { at: Date.now() } : {}) }]);
     setTop(null);
     setBusy(true);
     return id;
@@ -311,10 +382,27 @@ export function App(props: AppProps) {
     const old = session.current;
     generation.current++;
     void old?.dispose().catch(() => {});
-    session.current = props.createSession(model);
+    // Provider changes from /config reload apply here; a model that went away gives way to the first.
+    let next = model;
+    let moved: string | undefined;
+    const list = nextModels.current;
+    nextModels.current = undefined;
+    if (list) {
+      setModels(list);
+      if (list.length && !list.some((m) => same(m.ref, model))) {
+        next = list[0].ref;
+        moved = `The model ${model.modelId} is no longer set up; using ${choiceName(list[0])}.`;
+        setModel(next);
+        props.onModelChange?.(next);
+      }
+    }
+    session.current = props.createSession(next);
     // The file picker lists the folder afresh in a new session.
     if (props.files) forgetFiles(props.files.host);
-    setEntries((session.current.instructionWarnings ?? []).map((text) => ({ kind: "notice", id: newId(), text, tone: "warn" })));
+    setEntries([
+      ...(session.current.instructionWarnings ?? []).map((text): Entry => ({ kind: "notice", id: newId(), text, tone: "warn" })),
+      ...(moved ? [{ kind: "notice", id: newId(), text: moved, tone: "warn" } as Entry] : []),
+    ]);
     setBusy(false);
     setLive(undefined);
     setTop(null);
@@ -391,8 +479,61 @@ export function App(props: AppProps) {
       if (props.permissions) setPermsView(props.permissions.list());
       else addNotice("Permission rules aren't available here.", "warn");
     },
+    openThemePicker: () => {
+      if (props.theme) setThemeFrom(props.theme.current());
+      else addNotice("Themes can't be changed here.", "warn");
+    },
+    showConfig: (reload) => {
+      const cfg = props.config;
+      if (!cfg) return addNotice("The settings aren't available here.", "warn");
+      if (reload) void reloadSettings().catch((e: unknown) => addNotice(`Couldn't reload the settings: ${e instanceof Error ? e.message : String(e)}`, "error"));
+      else setConfigLines(cfg.lines());
+    },
     sendPrompt: (text, shown) => send(text, shown),
     commands,
+  };
+
+  /** The trust screen over the screen, for a reload; Ctrl+C there means safe settings, never trust. */
+  const askTrust = (check: TrustCheck) =>
+    new Promise<TrustAnswer>((resolve) =>
+      setTrustAsk({
+        check,
+        answer: (a) => {
+          setTrustAsk(undefined);
+          resolve(a === "cancel" ? "safe" : a);
+        },
+      }),
+    );
+
+  /** `/config reload` (or `r` in /config): reread, then take on what applies now. */
+  const reloadSettings = async (): Promise<ReloadResult> => {
+    const r = await props.config!.reload(askTrust);
+    r.notices.forEach((n) => addNotice(n, "warn"));
+    if (r.summary) addNotice(r.summary);
+    if (r.commands) setReloadedCommands(r.commands);
+    if (r.models) nextModels.current = r.models;
+    if (r.tui) setTui(r.tui);
+    return r;
+  };
+
+  const configAction = async (a: ConfigAction): Promise<string | undefined> => {
+    const cfg = props.config;
+    if (!cfg) return undefined;
+    if (a !== "reload") return cfg.open(a);
+    const r = await reloadSettings();
+    setConfigLines(cfg.lines());
+    const what = r.summary ?? "Reloaded.";
+    return r.notices.length ? `${what} ${r.notices.length} notice(s) in the conversation.` : what;
+  };
+
+  const keepTheme = (name: string) => {
+    setThemeFrom(undefined);
+    const t = props.theme;
+    if (!t) return;
+    void t.pick(name).then(
+      (ns) => ns.forEach((n) => addNotice(n)),
+      (e: unknown) => addNotice(`Couldn't save the theme: ${e instanceof Error ? e.message : String(e)}`, "error"),
+    );
   };
 
   const onSubmit = (raw: string): boolean => {
@@ -435,7 +576,7 @@ export function App(props: AppProps) {
   };
 
   // ---- layout and scrolling ----
-  const overlay = picker || permsView !== undefined;
+  const overlay = picker || permsView !== undefined || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
   const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows);
   const choice = models.find((m) => same(m.ref, model));
@@ -509,16 +650,16 @@ export function App(props: AppProps) {
     // The command palette and the file picker have Esc and Tab while open (and Up/Down: the input
     // passes those to the transcript's focus only when it is empty and has nothing open).
     if (palette && !prompt && (k.kind === "escape" || k.kind === "tab")) return;
-    if (k.kind === "escape") {
+    if (keybinds.stop.matches(k)) {
       stops.current++;
       session.current!.stop();
     }
     // While a permission prompt is open, PgUp/PgDn scroll its detail instead.
     else if (k.kind === "pageup" && !prompt) scroll(-(viewH - 1));
     else if (k.kind === "pagedown" && !prompt) scroll(viewH - 1);
-    else if (k.kind === "wheelup") scroll(-WHEEL_LINES);
-    else if (k.kind === "wheeldown") scroll(WHEEL_LINES);
-    else if (k.kind === "tab" && !prompt) blockFocus.toggle();
+    else if (k.kind === "wheelup") scroll(-wheel);
+    else if (k.kind === "wheeldown") scroll(wheel);
+    else if (keybinds.details.matches(k) && !prompt) blockFocus.toggle();
   });
 
   const used = useMemo(() => {
@@ -581,6 +722,48 @@ export function App(props: AppProps) {
             onRows={setOverlayRows}
           />
         )}
+        {themeFrom !== undefined && props.theme && !prompt && (
+          <ThemePicker
+            themes={props.theme.names}
+            current={themeFrom}
+            width={width}
+            maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 4))}
+            onPreview={(n) => props.theme?.preview(n)}
+            onPick={keepTheme}
+            onCancel={() => {
+              setThemeFrom(undefined);
+              props.theme?.preview(undefined);
+            }}
+            onRows={setOverlayRows}
+          />
+        )}
+        {configLines && !prompt && (
+          <Box display={trustAsk ? "none" : "flex"}>
+            <ConfigView
+              lines={configLines}
+              width={width}
+              active={!trustAsk}
+              maxRows={Math.max(3, Math.min(20, rows - CHROME_ROWS - 6))}
+              onAction={configAction}
+              onClose={() => setConfigLines(undefined)}
+              onRows={trustAsk ? undefined : setOverlayRows}
+            />
+          </Box>
+        )}
+        {trustAsk && !prompt && (
+          <TrustScreen
+            parts={trustAsk.check.parts}
+            changed={trustAsk.check.status === "changed" ? trustAsk.check.changed : undefined}
+            file={trustAsk.check.file}
+            width={width}
+            onChoice={(c) => {
+              if (c === "show") return props.config ? props.config.openFile(trustAsk.check.file) : false;
+              trustAsk.answer(c);
+            }}
+            onCancel={() => trustAsk.answer("cancel")}
+            onRows={setOverlayRows}
+          />
+        )}
         <Box display={prompt || overlay ? "none" : "flex"}>
           <Input
             active={!prompt && !overlay}
@@ -590,6 +773,7 @@ export function App(props: AppProps) {
             commands={commands}
             onPalette={setPalette}
             onEmptyArrow={blockFocus.move}
+            keybinds={keybinds}
             {...(props.files ? { files: props.files } : {})}
             maxRows={Math.max(1, Math.min(10, rows - CHROME_ROWS - 4))}
             placeholder="Ask anything, or type /help"

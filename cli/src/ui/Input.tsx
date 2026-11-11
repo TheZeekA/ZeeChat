@@ -1,6 +1,8 @@
 // The message box. Enter sends; Ctrl+J, Alt+Enter or a trailing `\` adds a line; a paste never
 // sends. Enter that comes in the same chunk as text (or right after a multi-character chunk) waits
 // PASTE_MS: if more text follows, it was a line break inside a paste that the terminal split.
+// With `keybinds`, the submit key (whatever it is bound to) gets the same wait, and an Enter that
+// isn't the submit key adds a line.
 
 //
 // With `commands`, text that is just `/` and a name opens the command palette below the box: while
@@ -19,6 +21,7 @@ import type { CommandDef } from "../commands/registry";
 import type { HostClient } from "../host/client";
 import { CommandPalette, filterCommands, paletteRows, type PaletteControl } from "./CommandPalette";
 import { FilePicker, mentionText, type PickerControl } from "./FilePicker";
+import { parseKey, type Keybinds } from "./keybinds";
 import { useKeys, type Key } from "./keys";
 import { StyledLine, charWidth, seg, type Line } from "./lines";
 import { useGlyphs, type Glyphs } from "./theme";
@@ -47,6 +50,8 @@ export interface InputProps {
   onEmptyArrow?(dir: -1 | 1): void;
   /** The `@` file picker's source (no picker without it); `hidden`: what read rules hide. */
   files?: { root: string; host: Pick<HostClient, "invoke">; hidden?(abs: string): boolean };
+  /** Settings `keybinds.submit` / `keybinds.newline` (default Enter / Ctrl+J). */
+  keybinds?: Pick<Keybinds, "submit" | "newline">;
 }
 
 /** What follows the `/` when the text is just `/` and a (partial) command name. */
@@ -159,7 +164,9 @@ function rows(ed: Editor, width: number, showCursor: boolean, g: Glyphs): { rows
   return { rows: out, cursorRow };
 }
 
-export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, onEmptyArrow, files }: InputProps) {
+const DEFAULT_KEYS = { submit: parseKey("enter")!, newline: parseKey("ctrl+j")! };
+
+export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, onEmptyArrow, files, keybinds }: InputProps) {
   const g = useGlyphs();
   const ed = useRef<Editor>({ text: "", cursor: 0 });
   const [, bump] = useReducer((x: number) => x + 1, 0);
@@ -167,6 +174,8 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
   const lastChunk = useRef(0);
   const submitRef = useRef(onSubmit);
   submitRef.current = onSubmit;
+  const keysRef = useRef(keybinds ?? DEFAULT_KEYS);
+  keysRef.current = keybinds ?? DEFAULT_KEYS;
   const emptyArrow = useRef(onEmptyArrow);
   emptyArrow.current = onEmptyArrow;
   /** Esc closed the palette; it stays closed until the text stops starting with `/`. */
@@ -244,22 +253,28 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
       const popup = pickerRef.current ? picker.current : palette.current;
       if (k.kind === "enter" && info.alone && !holdEnter() && popup?.enter()) return;
     }
+    // The submit key (Enter unless rebound) sends; the newline key, Ctrl+J, Alt+Enter and an Enter
+    // that isn't the submit key add a line.
+    const kb = keysRef.current;
+    const isSubmit = kb.submit.matches(k);
+    const isNewline = !isSubmit && (kb.newline.matches(k) || k.kind === "newline" || k.kind === "enter");
     if (k.kind === "text") {
       settle(true);
       ed.current = edit(ed.current, k);
       if (k.text.length > 1 || k.paste) lastChunk.current = now;
-    } else if (k.kind === "enter") {
+    } else if (isSubmit) {
       settle(true);
-      if (k.trailing || now - lastChunk.current < PASTE_MS) {
+      // Arrived with or right after a chunk of text: maybe a line break inside a paste, so wait.
+      if ((k.kind === "enter" && k.trailing) || now - lastChunk.current < PASTE_MS) {
         pending.current = setTimeout(() => {
           pending.current = undefined;
           submit();
           bump();
         }, PASTE_MS);
       } else submit();
-    } else if (k.kind === "newline" || k.kind === "backspace") {
+    } else if (isNewline || k.kind === "backspace") {
       settle(true);
-      ed.current = edit(ed.current, k);
+      ed.current = edit(ed.current, isNewline ? { kind: "newline" } : k);
     } else {
       settle(false);
       if ((k.kind === "up" || k.kind === "down") && ed.current.text === "" && emptyArrow.current) emptyArrow.current(k.kind === "up" ? -1 : 1);

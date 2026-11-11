@@ -6,6 +6,8 @@ import { loadSettings } from "../settings/load";
 import { maskSecrets } from "../settings/mask";
 import type { ZSettings } from "../settings/schema";
 import { effectiveSettings } from "../trust/apply";
+import { renderConfig } from "../ui/ConfigView";
+import { plain } from "../ui/lines";
 import { settingsOrigins, settingsProviders, type SettingsOrigins } from "./settingsProviders";
 
 /** Origins for hand-built settings: every key from FILE, written as `raw` says (else as substituted). */
@@ -168,11 +170,13 @@ describe("with the settings files", () => {
     }
     const masked = maskSecrets(`key sk-env-value-9876 and hdr-secret-5555 but not abc`, new Set(["sk-env-value-9876", "hdr-secret-5555", "abc"]));
     expect(masked).toBe("key •••• and •••• but not abc");
-    // The `/config` view (Task 12 `renderConfig`) is added to this test there; until then the
-    // effective settings as text, masked, stand in for it.
-    const view = maskSecrets(JSON.stringify(effectiveSettings(loaded)), origins.secrets);
+    // The `/config` view.
+    const view = renderConfig(effectiveSettings(loaded), loaded.sources, loaded.secretValues).map(plain).join("\n");
     expect(view).not.toContain("sk-env-value-9876");
     expect(view).not.toContain("hdr-secret-5555");
+    expect(view).toContain('"api_key": "••••"');
+    expect(view).toContain('"X-Auth": "••••"');
+    expect(view).toContain('"model": "Nowhere/••••"');
   });
 });
 
