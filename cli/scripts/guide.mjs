@@ -165,7 +165,7 @@ const CSS = `
 :root[data-theme="dark"] {
   --bg: #121216; --bg-soft: #1a1a20; --bg-side: #16161b; --text: #e8e8ee; --muted: #a8a8b5;
   --border: #2d2d36; --accent: #FF1744; --accent-text: #ff6b81; --code-bg: #1d1d24; --code-text: #e3e3ea;
-  --zebra: #17171c; --callout-bg: #251519; --mark-bg: #7a5a00; --mark-text: #ffffff; --mark-now: #b06a00;
+  --zebra: #17171c; --callout-bg: #251519; --mark-bg: #7a5a00; --mark-text: #ffffff; --mark-now: #945800;
   --shadow: 0 6px 24px rgba(0,0,0,.5);
   color-scheme: dark;
 }
@@ -173,7 +173,7 @@ const CSS = `
   :root:not([data-theme="light"]) {
     --bg: #121216; --bg-soft: #1a1a20; --bg-side: #16161b; --text: #e8e8ee; --muted: #a8a8b5;
     --border: #2d2d36; --accent: #FF1744; --accent-text: #ff6b81; --code-bg: #1d1d24; --code-text: #e3e3ea;
-    --zebra: #17171c; --callout-bg: #251519; --mark-bg: #7a5a00; --mark-text: #ffffff; --mark-now: #b06a00;
+    --zebra: #17171c; --callout-bg: #251519; --mark-bg: #7a5a00; --mark-text: #ffffff; --mark-now: #945800;
     --shadow: 0 6px 24px rgba(0,0,0,.5);
     color-scheme: dark;
   }

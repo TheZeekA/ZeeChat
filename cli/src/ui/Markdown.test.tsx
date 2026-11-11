@@ -51,8 +51,7 @@ describe("markdownLines", () => {
     const find = (row: number, text: string) => lines[row].find((s) => s.text === text);
     expect(find(0, "Title")).toMatchObject({ role: "accent", bold: true });
     expect(find(3, "Part")).toMatchObject({ bold: true, role: "accent" });
-    expect(find(5, "Small")).toMatchObject({ bold: true });
-    expect(find(5, "Small")?.role).toBeUndefined();
+    expect(find(5, "Small")).toMatchObject({ bold: true, role: "accent" });
     expect(find(7, "italic")?.italic).toBe(true);
     expect(find(7, "also")?.italic).toBe(true);
     expect(find(7, "both")).toMatchObject({ bold: true, italic: true });
@@ -64,6 +63,23 @@ describe("markdownLines", () => {
 
     const ascii = markdownLines("> q\n- [ ] a\n- [x] b", GLYPHS.ascii, { width: 80 });
     expect(ascii.map(plain)).toEqual(["| q", "", "[ ] a", "[x] b"]);
+  });
+
+  it("#### headings are bold only; an empty streaming heading draws nothing", () => {
+    const lines = markdownLines("#### Tiny\n\n# ", GLYPHS.fancy, { width: 80 });
+    expect(lines.map(plain)).toEqual(["Tiny"]);
+    expect(lines[0][0].role).toBeUndefined();
+    expect(markdownLines("text\n\n##", GLYPHS.fancy, { width: 80 }).map(plain)).toEqual(["text"]);
+  });
+
+  it("every wrapped row of a block quote keeps the bar", () => {
+    const lines = markdownLines("> " + "word ".repeat(20).trim(), GLYPHS.fancy, { width: 30, textWidth: 0 });
+    expect(lines.length).toBeGreaterThan(1);
+    for (const l of lines) {
+      expect(plain(l).startsWith("│ ")).toBe(true);
+      expect(l[0]).toMatchObject({ role: "muted", dim: true });
+      expect(textWidth(plain(l))).toBeLessThanOrEqual(30);
+    }
   });
 
   it("OSC 8 only in Windows Terminal", () => {
@@ -310,7 +326,7 @@ describe("readable answers", () => {
     // Quotes and headings wrap at it too.
     const q = markdownLines("> " + words, GLYPHS.fancy, { width: 200, textWidth: 50 });
     expect(Math.max(...q.map((l) => textWidth(plain(l))))).toBeLessThanOrEqual(50);
-    expect(q[1].map((s) => s.text).join("").startsWith("  word")).toBe(true);
+    expect(q[1].map((s) => s.text).join("").startsWith("│ word")).toBe(true);
   });
 
   it("exactly one blank line between blocks, none at either end", () => {

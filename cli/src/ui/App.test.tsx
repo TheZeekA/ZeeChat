@@ -531,6 +531,27 @@ describe("screen polish", () => {
     expect(lastFrame()).not.toContain("alpha-new");
   });
 
+  it("/config reload changes the diff style at once (tui.diff_style beats the start-up value)", async () => {
+    const reload = vi.fn(async () => ({ notices: ["Settings reloaded."], commands: builtinCommands(), tui: { diffStyle: "split" as const } }));
+    const config = { lines: () => [[seg("x")]], open: vi.fn(async () => ""), openFile: vi.fn(async () => true), reload };
+    const r = polishApp([editCall("c1", "a.ts", "alpha-old", "alpha-new")], { diffStyle: "unified", config });
+    Object.defineProperty(r.stdout, "columns", { value: 150 });
+    r.stdout.emit("resize");
+    const { stdin, lastFrame } = r;
+    await tick(10);
+    await type(stdin, "go");
+    stdin.write("\t");
+    await tick(30);
+    const row = (f: string | undefined) => (f ?? "").split("\n").find((l) => l.includes("alpha-old")) ?? "";
+    expect(row(lastFrame())).not.toContain("alpha-new");
+    await type(stdin, "/config");
+    stdin.write("r");
+    await tick(40);
+    stdin.write("\x1b");
+    await tick(30);
+    expect(row(lastFrame())).toContain("alpha-new");
+  });
+
   it("counts a running shell command's seconds, then shows the time it took", async () => {
     let finish: (() => void) | undefined;
     const shell = (status: "running" | "done"): Message => ({

@@ -353,7 +353,7 @@ The `>` marks the selected choice. It starts on **2. Use safe settings only**.
 
 **When it asks again:** if any of those parts is added or changed later (including the contents of a file inside the project that a `{file:}` placeholder reads), the screen comes back and lists only what changed, with a count of what you already trusted. Removing parts never asks again. Changing an environment variable's value never asks again.
 
-**What "safe settings only" skips:** allow rules (deny and ask rules still apply), MCP servers and `mcp.disabled`, `shell.program` and `shell.env`, `providers` and `disabled_providers`, the `agent` of custom commands, `plugins`, and `lsp`/`formatter` entries with a command. You see the notice *Using safe settings only from <file>: its allow rules, MCP servers, shell program and env, providers and command agents are skipped.*
+**What "safe settings only" skips:** allow rules (deny and ask rules still apply), MCP servers and `mcp.disabled`, `shell.program` and `shell.env`, `providers` and `disabled_providers`, the `agent` of custom commands, `plugins`, and `lsp`/`formatter` entries with a command. You see the notice *Using safe settings only from `<file>`: its allow rules, MCP servers, shell program and env, providers and command agents are skipped.*
 
 Your own settings file (the global one) never needs trust.
 
@@ -1355,7 +1355,7 @@ Each tool takes either:
 
 For every action:
 
-1. **A `deny` rule in any file** that matches: refused at once, no prompt. The agent is told *This action is not allowed by the user's settings (rule "<pattern>" in <file>).*
+1. **A `deny` rule in any file** that matches: refused at once, no prompt. The agent is told *This action is not allowed by the user's settings (rule "`<pattern>`" in `<file>`).*
 2. **An `ask` rule in any file** that matches: you are asked, **even if** a saved or session approval would have allowed it. In that prompt, the "session" and "always" choices are not offered.
 3. **An `allow` rule** (from your file or a trusted project), a **saved** approval, or a **session** approval: allowed without asking.
 4. **Auto-approve**, when it is on (trusted folders only): allowed without asking, except paths outside the folder.
@@ -1397,7 +1397,7 @@ Refused rules don't appear in `/permissions`.
 
 ### MCP patterns
 
-Matched against the tool's full name, with `*` and other wildcards, not case-sensitive. Tools from the settings file's servers are named `mcp__settings_<server>__<tool>`, and rules may also use the short form `mcp__<server>__<tool>` for them (`"mcp__github__*"` covers the settings server `github`); desktop servers' tools are `mcp__<server id>__<tool>`. The easiest way to find a name is to look at the prompt: it says *Use the MCP tool <name>*.
+Matched against the tool's full name, with `*` and other wildcards, not case-sensitive. Tools from the settings file's servers are named `mcp__settings_<server>__<tool>`, and rules may also use the short form `mcp__<server>__<tool>` for them (`"mcp__github__*"` covers the settings server `github`); desktop servers' tools are `mcp__<server id>__<tool>`. The easiest way to find a name is to look at the prompt: it says *Use the MCP tool `<name>`*.
 
 ```jsonc
 { "permissions": { "mcp": { "mcp__settings_github__get_*": "allow", "mcp__settings_github__delete_*": "deny" } } }

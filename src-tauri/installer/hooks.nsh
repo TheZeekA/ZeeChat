@@ -194,7 +194,8 @@ FunctionEnd
 ; "Run ZeeChat", MUI_FINISHPAGE_SHOWREADME for the desktop shortcut), and a MUI_PAGE_CUSTOMFUNCTION_*
 ; defined here is taken by the welcome page, not the finish page. So MUI2's MUI_PAGE_FUNCTION_CUSTOM
 ; (Contrib\Modern UI 2\Pages.nsh: call and undefine MUI_PAGE_CUSTOMFUNCTION_<TYPE>) is replaced by a
-; copy that does the same and, only while MUI2 expands the installer's finish page (the only time
+; copy (it replaces the macro for every page, installer and uninstaller alike) that does the same
+; and, only while MUI2 expands the installer's finish page (the only time
 ; MUI_FINISHPAGE_TITLE is defined), adds the third checkbox in SHOW (below the other two) and acts
 ; on it in LEAVE. If a later MUI2 renames that define, the checkbox just isn't there; the shortcut
 ; still is. The finish page never shows in silent (/S) or passive (/P, updates) installs, and the
@@ -213,31 +214,41 @@ Var ZeeGuideCheckbox
     !define /math ZEE_GUIDE_TOP ${MUI_FINISHPAGE_TEXT_BOTTOM_BUTTONS} + 5
   !endif
   StrCpy $ZeeGuideCheckbox ""
-  ${If} $UpdateMode <> 1
-  ${AndIf} ${FileExists} "$INSTDIR\${ZEE_GUIDE_FILE}"
-    ${NSD_CreateCheckbox} 120u ${ZEE_GUIDE_TOP}u 195u 10u "Open the ZeeChat terminal User Guide"
-    Pop $ZeeGuideCheckbox
-    SetCtlColors $ZeeGuideCheckbox "${MUI_TEXTCOLOR}" "${MUI_BGCOLOR}"
-    ${NSD_Check} $ZeeGuideCheckbox
-    ${If} ${IsHighContrastModeActive}
-      System::Call 'UXTHEME::SetWindowTheme(p$ZeeGuideCheckbox,w" ",w" ")'
+  ; When a reboot is pending MUI2 shows reboot radio buttons instead of the checkboxes: add nothing.
+  ${IfNot} ${RebootFlag}
+    ${If} $UpdateMode <> 1
+    ${AndIf} ${FileExists} "$INSTDIR\${ZEE_GUIDE_FILE}"
+      ${NSD_CreateCheckbox} 120u ${ZEE_GUIDE_TOP}u 195u 10u "Open the ZeeChat terminal User Guide"
+      Pop $ZeeGuideCheckbox
+      SetCtlColors $ZeeGuideCheckbox "${MUI_TEXTCOLOR}" "${MUI_BGCOLOR}"
+      ${NSD_Check} $ZeeGuideCheckbox
+      ${If} ${IsHighContrastModeActive}
+        System::Call 'UXTHEME::SetWindowTheme(p$ZeeGuideCheckbox,w" ",w" ")'
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   !undef ZEE_GUIDE_TOP
 !macroend
 
 !macro ZEE_FINISHPAGE_GUIDE_LEAVE
-  ${If} $ZeeGuideCheckbox != ""
-    Push $0
-    ${NSD_GetState} $ZeeGuideCheckbox $0
-    ${If} $0 = ${BST_CHECKED}
-      ; Expanded inside the finish page, after Tauri's !addplugindir for nsis_tauri_utils.
-      nsis_tauri_utils::RunAsUser "$WINDIR\explorer.exe" '"$INSTDIR\${ZEE_GUIDE_FILE}"'
+  ${IfNot} ${RebootFlag}
+    ${If} $ZeeGuideCheckbox != ""
+      Push $0
+      ${NSD_GetState} $ZeeGuideCheckbox $0
+      ${If} $0 = ${BST_CHECKED}
+        ; Expanded inside the finish page, after Tauri's !addplugindir for nsis_tauri_utils.
+        nsis_tauri_utils::RunAsUser "$WINDIR\explorer.exe" '"$INSTDIR\${ZEE_GUIDE_FILE}"'
+      ${EndIf}
+      Pop $0
     ${EndIf}
-    Pop $0
   ${EndIf}
 !macroend
 
+; Tripwire: this override replaces the macro for every page of the installer and the uninstaller
+; (not just the finish page), and was written against NSIS 3.13's Pages.nsh.
+!if "${NSIS_VERSION}" != "v3.13"
+  !warning "Re-verify the ZEE guide checkbox (MUI_PAGE_FUNCTION_CUSTOM override) for NSIS ${NSIS_VERSION}"
+!endif
 !macroundef MUI_PAGE_FUNCTION_CUSTOM
 !macro MUI_PAGE_FUNCTION_CUSTOM TYPE
   !ifdef MUI_PAGE_CUSTOMFUNCTION_${TYPE}
