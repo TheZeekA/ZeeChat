@@ -77,12 +77,23 @@ function fallback(cfg: LoadedConfig, state: CliState): ModelRef | undefined {
   return undefined;
 }
 
+/** max_tokens for agent turns on Anthropic models (streamed, so no HTTP timeout concern). */
+export const ANTHROPIC_AGENT_MAX_TOKENS = 64000;
+
 /**
- * Per-session params for the agent: Ollama Cloud gets the model's whole window (no local memory to
+ * Per-session params for the agent: Anthropic models get a reply cap with room for thinking; Ollama Cloud gets the model's whole window (no local memory to
  * protect) unless the user set a context length themselves; everything else keeps the desktop's
  * window (a different num_ctx would make a local server reload the model).
  */
 export function agentConvParams(p: ProviderConfig, modelId: string, settings: Settings): GenParams | undefined {
+  // Claude (Sonnet/Opus 5.x and later) always thinks, and the thinking counts against max_tokens; the
+  // adapter's 8192 default runs out on bigger jobs and leaves an empty reply (stop reason max_tokens).
+  // Streaming replies can take a larger cap. A max tokens the user set in the desktop app wins.
+  if (p.kind === "anthropic") {
+    const model = p.models.find((m) => m.id === modelId);
+    if (resolveParams({ modelId, model, settings }).maxTokens) return undefined;
+    return { maxTokens: ANTHROPIC_AGENT_MAX_TOKENS };
+  }
   if (!isOllamaCloud(p)) return undefined;
   const model = p.models.find((m) => m.id === modelId);
   if (!model?.contextLength || model.contextLength <= 0) return undefined;

@@ -4,6 +4,14 @@ This guide covers `zeechat`, the coding agent that comes with ZeeChat for Window
 
 Everything here describes the version in this repository. Features that are planned but not built yet are listed only in [Coming later](#16-coming-later).
 
+**Opening this guide.** ZeeChat installs it as a web page that works offline, with a contents sidebar, a search box and light and dark looks. To open it in your browser:
+
+- type `/guide` inside `zeechat`,
+- run `zeechat --guide` in any terminal (it also prints where the file is),
+- or open **ZeeChat Terminal Guide** from the Start menu (the installer's last page also offers to open it).
+
+The file is `zeechat-guide.html` in the `cli` folder of the ZeeChat install folder. When it can't be found, `/guide` opens this guide on GitHub instead.
+
 ---
 
 ## Contents
@@ -104,6 +112,7 @@ zeechat config path [--config <path>]
 | `--config <path>` | Uses this settings file instead of the project's own. A relative path is taken from the current folder. |
 | `-c`, `--continue` | Carries on the most recent session of this folder (see [Sessions](#sessions-carrying-on-later)). |
 | `--session <id>` | Carries on that session. The start of its id is enough (at least 6 characters, and only one session may match). Not together with `-c`. |
+| `--guide` | Opens this guide in your browser and prints where it is, then exits. Works without an interactive terminal. |
 | `-v`, `--version` | Prints the version and exits. |
 | `-h`, `--help` | Prints the usage and exits. |
 
@@ -202,7 +211,7 @@ From top to bottom the screen has four parts: the **header**, the **transcript**
   - git is found on the PATH,
   - the repository's own git settings contain only common, harmless sections (no filters, includes, partial-clone or unknown sections, which could make git run programs).
 
-  Otherwise the branch shows without a mark. This is on purpose: running git in a copied repository can run programs that repository brings with it. See [Troubleshooting](#the-git-mark--is-missing).
+  Otherwise the branch shows without a mark. This is on purpose: running git in a copied repository can run programs that repository brings with it. See [Troubleshooting](#the-git-mark----is-missing).
 - **`build`** is the name of the agent in use: `build`, `plan` (read-only), or one of your own (see [Agents](#agents-build-plan-and-your-own)). Each has its own colour.
 - The header is refreshed after every reply.
 
@@ -214,7 +223,7 @@ A new session starts with the ZeeChat logo (or just `◆ ZeeChat` in windows nar
 - **Instructions**: the project instruction files in use (see [Project instructions](#7-project-instructions-agentsmd)),
 - **MCP servers**: the MCP servers that started,
 - **Settings**: how many providers came from the settings file,
-- five tips: `/ commands`, `@ files`, `Shift+Tab plan mode`, `/theme looks`, `Ctrl+C twice to quit`.
+- six tips: `/ commands`, `@ files`, `Shift+Tab plan mode`, `/theme looks`, `/guide user guide`, `Ctrl+C twice to quit`.
 
 Any warnings from your settings files appear as notices just below.
 
@@ -257,6 +266,8 @@ With `"tui": { "diff_style": "split" }` and a window at least 140 columns wide, 
 ### Markdown in answers
 
 Answers are shown as formatted text: headings, **bold**, *italic*, `inline code`, links (underlined; clickable in Windows Terminal), quotes, bullet and numbered lists, task lists (☐ / ☑), tables with lined-up columns, and code blocks in a box with the language name. Code is coloured for TypeScript, JavaScript (and JSX/TSX), JSON, YAML, Python, Rust, Go, C#, PowerShell, shell scripts, SQL, HTML, CSS and Markdown. Other languages are shown plain.
+
+Answers are laid out to be scanned: they are indented two columns, level with your own messages, and prose wraps at 100 columns on wide windows (change it with `tui.text_width`). A list item that runs over several rows hangs under its own text, and a list with such an item gets a blank line between its items. Headings have a blank line above and below (a `#` heading also has a thin rule under it), and a line that is only a bold phrase, like `**Core features**`, is drawn as a heading. List markers are in the accent colour; code boxes and tables use the full width.
 
 ### The input box
 
@@ -342,7 +353,7 @@ The `>` marks the selected choice. It starts on **2. Use safe settings only**.
 
 **When it asks again:** if any of those parts is added or changed later (including the contents of a file inside the project that a `{file:}` placeholder reads), the screen comes back and lists only what changed, with a count of what you already trusted. Removing parts never asks again. Changing an environment variable's value never asks again.
 
-**What "safe settings only" skips:** allow rules (deny and ask rules still apply), MCP servers and `mcp.disabled`, `shell.program` and `shell.env`, `providers` and `disabled_providers`, the `agent` of custom commands, `plugins`, and `lsp`/`formatter` entries with a command. You see the notice *Using safe settings only from <file>: its allow rules, MCP servers, shell program and env, providers and command agents are skipped.*
+**What "safe settings only" skips:** allow rules (deny and ask rules still apply), MCP servers and `mcp.disabled`, `shell.program` and `shell.env`, `providers` and `disabled_providers`, the `agent` of custom commands, `plugins`, and `lsp`/`formatter` entries with a command. You see the notice *Using safe settings only from `<file>`: its allow rules, MCP servers, shell program and env, providers and command agents are skipped.*
 
 Your own settings file (the global one) never needs trust.
 
@@ -468,6 +479,7 @@ Type a command at the start of the message box and press Enter. Commands are not
 | `/config` | Shows the settings in effect and lets you open your settings files in your editor and reload them. See [/config](#the-config-view). |
 | `/config reload` | Rereads the settings files straight away (same as `r` in `/config`). |
 | `/help` | Lists the built-in commands, your custom commands, and the keys in effect. |
+| `/guide` | Opens this guide in your browser (the copy installed with ZeeChat, or the one on GitHub when that isn't found) and shows where it is. |
 | `/exit` (or `/quit`) | Quits. |
 
 Your own commands appear after these (see [Custom commands](#11-custom-commands)).
@@ -845,7 +857,7 @@ The editor is `%VISUAL%`, else `%EDITOR%`, else Notepad. After saving in the edi
 
 | Takes effect | What |
 |---|---|
-| **Straight away** | permission rules, agents (the agent you are in takes on its reloaded rules and tools; if it is gone you are moved to `build` with a notice), custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `ascii`). |
+| **Straight away** | permission rules, agents (the agent you are in takes on its reloaded rules and tools; if it is gone you are moved to `build` with a notice), custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `text_width`, `ascii`). |
 | **From the next `/new`** | providers and the model list, project instructions, `shell.env`, `shell.timeout`, `tool_output`. |
 | **Only after restarting `zeechat`** | `shell.program`, MCP servers (`mcp`). You get a notice when these changed. |
 
@@ -1148,6 +1160,7 @@ Details:
 | `show_thinking` | `"collapsed"`, `"expanded"`, `"hidden"` | `"collapsed"` | How the model's thinking starts out: folded, open, or not shown at all. |
 | `diff_style` | `"unified"`, `"split"` | `"unified"` | `split` shows diffs side by side in windows 140 columns or wider. |
 | `timestamps` | true/false | `false` | Show the time (`HH:MM`) before each of your messages. |
+| `text_width` | whole number ≥ 0 | `100` | Columns that answer text wraps at on wide windows. `0` uses the whole window width. Code boxes and tables always use the full width. |
 | `ascii` | true/false | automatic | Draw only plain ASCII symbols. Automatic means on in a classic console window and off in Windows Terminal. See [Symbols](#symbols-and-old-console-fonts). |
 
 ```jsonc
@@ -1342,7 +1355,7 @@ Each tool takes either:
 
 For every action:
 
-1. **A `deny` rule in any file** that matches: refused at once, no prompt. The agent is told *This action is not allowed by the user's settings (rule "<pattern>" in <file>).*
+1. **A `deny` rule in any file** that matches: refused at once, no prompt. The agent is told *This action is not allowed by the user's settings (rule "`<pattern>`" in `<file>`).*
 2. **An `ask` rule in any file** that matches: you are asked, **even if** a saved or session approval would have allowed it. In that prompt, the "session" and "always" choices are not offered.
 3. **An `allow` rule** (from your file or a trusted project), a **saved** approval, or a **session** approval: allowed without asking.
 4. **Auto-approve**, when it is on (trusted folders only): allowed without asking, except paths outside the folder.
@@ -1384,7 +1397,7 @@ Refused rules don't appear in `/permissions`.
 
 ### MCP patterns
 
-Matched against the tool's full name, with `*` and other wildcards, not case-sensitive. Tools from the settings file's servers are named `mcp__settings_<server>__<tool>`, and rules may also use the short form `mcp__<server>__<tool>` for them (`"mcp__github__*"` covers the settings server `github`); desktop servers' tools are `mcp__<server id>__<tool>`. The easiest way to find a name is to look at the prompt: it says *Use the MCP tool <name>*.
+Matched against the tool's full name, with `*` and other wildcards, not case-sensitive. Tools from the settings file's servers are named `mcp__settings_<server>__<tool>`, and rules may also use the short form `mcp__<server>__<tool>` for them (`"mcp__github__*"` covers the settings server `github`); desktop servers' tools are `mcp__<server id>__<tool>`. The easiest way to find a name is to look at the prompt: it says *Use the MCP tool `<name>`*.
 
 ```jsonc
 { "permissions": { "mcp": { "mcp__settings_github__get_*": "allow", "mcp__settings_github__delete_*": "deny" } } }
@@ -2069,6 +2082,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `zeechat --session <id>` | Carry on that session (6+ characters of its id). |
 | `zeechat config init [--project]` | Write a starter settings file (yours / this folder's). |
 | `zeechat config path` | Show which settings files are in effect. |
+| `zeechat --guide` | Open this guide in your browser. |
 | `zeechat --version` / `--help` | Version / usage. |
 
 ### Keys
@@ -2108,6 +2122,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `/config` | Settings in effect; `e` `p` edit, `r` reload |
 | `/config reload` | Reread the settings |
 | `/help` | Commands and keys |
+| `/guide` | This guide, in your browser |
 | `/exit`, `/quit` | Quit |
 
 ### Files
