@@ -589,6 +589,7 @@ export function App(props: AppProps) {
       ...(r.skipped.length ? [note(`Skipped (changed by hand): ${r.skipped.join(", ")}.`, "warn")] : []),
       ...(r.failed ?? []).map((f) => note(`Couldn't restore ${f.path}: ${f.reason}.`, "warn")),
       ...(r.commands.length ? [note(`${UNDO_COMMANDS_NOTE}: ${r.commands.join("; ")}`, "warn")] : []),
+      ...(r.saveError ? [note(`Couldn't save the session: ${r.saveError}`, "warn")] : []),
     ]);
     setTop(null);
     blockFocus.reset();

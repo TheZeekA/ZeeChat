@@ -28,6 +28,12 @@ export interface FileRecord {
   after?: string;
   /** sha256 of the file after the turn's last write ("" when it was not read back). */
   afterHash: string;
+  /**
+   * True only when the file was read back after the turn's write and did not exist. An afterHash
+   * of "" without it means the state after the turn is unknown (recording failed), so redo never
+   * deletes the file on its strength.
+   */
+  afterMissing?: true;
 }
 
 export interface TurnRecord {
@@ -147,9 +153,11 @@ export class Snapshots implements SnapshotRecorder {
       if (bytes) {
         rec.after = await this.putBlob(turn.turnId, bytes);
         rec.afterHash = sha256(bytes);
+        delete rec.afterMissing;
       } else {
         delete rec.after;
         rec.afterHash = "";
+        rec.afterMissing = true;
       }
       await this.saveIndex();
       // Only the latest "after" is needed; the superseded blob would just take room.

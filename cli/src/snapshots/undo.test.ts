@@ -40,7 +40,7 @@ const allow: PermissionGate = {
 const ui: SessionUi = { onAssistant: () => {}, onToolMessage: () => {}, onNotice: () => {} };
 
 /** What one scripted turn does: file changes (through the recorder, like the tools) and commands. */
-type Step = { write?: Record<string, string>; commands?: string[] };
+type Step = { write?: Record<string, string>; commands?: string[]; /** recording after the write failed */ noAfter?: boolean };
 
 /** A session whose turns run `steps` in order instead of a model. */
 function make(steps: Step[], snapshots = true) {
@@ -52,7 +52,7 @@ function make(steps: Step[], snapshots = true) {
       const abs = path.join(folder, rel);
       await s.snapshots?.before(abs);
       await fs.writeFile(abs, text);
-      await s.snapshots?.after(abs);
+      if (!step.noAfter) await s.snapshots?.after(abs);
     }
     for (const c of step.commands ?? []) s.snapshots?.command(c);
     await s.snapshots?.flush();
@@ -251,6 +251,59 @@ describe("undo / redo", () => {
     expect((s as unknown as { summary: unknown }).summary).toBeUndefined();
     await s.redo(asker().ask);
     expect((s as unknown as { summary: unknown }).summary).toMatchObject({ throughId: through });
+    await s.dispose();
+  });
+
+  it("redo never deletes a file whose state after the turn wasn't recorded", async () => {
+    await fs.writeFile(path.join(folder, "a.txt"), "a0");
+    const s = make([{ write: { "a.txt": "a1" }, noAfter: true }]);
+    await s.send("go", ui);
+    const rec = s.snapshots!.turns()[0].files[0];
+    expect(rec.afterHash).toBe("");
+    expect(rec.afterMissing).toBeUndefined();
+    // Unknown "after": undo asks before overwriting what is there.
+    const u = asker("restore");
+    expect(await s.undo(u.ask)).toMatchObject({ kind: "done", restored: ["a.txt"] });
+    expect(u.seen).toHaveLength(1);
+    expect(await read("a.txt")).toBe("a0");
+    const r = await s.redo(asker().ask);
+    if (r.kind !== "done") throw new Error(r.kind);
+    expect(r.restored).toEqual([]);
+    expect(r.failed).toEqual([{ path: "a.txt", reason: expect.stringMatching(/wasn't saved/) }]);
+    expect(await read("a.txt")).toBe("a0");
+    expect(userTexts(s)).toEqual(["go"]);
+    await s.dispose();
+  });
+
+  it("a file the turn left gone is recorded as such, and redo removes it again", async () => {
+    await fs.writeFile(path.join(folder, "a.txt"), "a0");
+    let s!: AgentSession;
+    s = make([{ write: { "a.txt": "a1" } }]);
+    await s.send("go", ui);
+    // As if the turn ended with the file gone (the recorder read it back missing).
+    await fs.rm(path.join(folder, "a.txt"));
+    await s.snapshots!.after(path.join(folder, "a.txt"));
+    expect(s.snapshots!.turns()[0].files[0]).toMatchObject({ afterHash: "", afterMissing: true });
+    expect(await s.undo(asker().ask)).toMatchObject({ kind: "done", restored: ["a.txt"] });
+    expect(await read("a.txt")).toBe("a0");
+    expect(await s.redo(asker().ask)).toMatchObject({ kind: "done", restored: ["a.txt"] });
+    expect(await exists("a.txt")).toBe(false);
+    await s.dispose();
+  });
+
+  it("a session file that can't be saved after undo or redo is reported", async () => {
+    await fs.writeFile(path.join(folder, "a.txt"), "a0");
+    const s = make([{ write: { "a.txt": "a1" } }]);
+    await s.send("go", ui);
+    const dir = path.join(dataDir, "cli", "sessions", (await fs.readdir(path.join(dataDir, "cli", "sessions")))[0]);
+    // A folder where the session file goes: every save fails.
+    await fs.rm(path.join(dir, `${s.id}.json`));
+    await fs.mkdir(path.join(dir, `${s.id}.json`));
+    await fs.writeFile(path.join(dir, `${s.id}.json`, "x"), "");
+    const r = await s.undo(asker().ask);
+    expect(r).toMatchObject({ kind: "done", restored: ["a.txt"], saveError: expect.any(String) });
+    expect(await s.redo(asker().ask)).toMatchObject({ kind: "done", saveError: expect.any(String) });
+    await fs.rm(path.join(dir, `${s.id}.json`), { recursive: true });
     await s.dispose();
   });
 

@@ -387,13 +387,14 @@ export class AgentSession {
       this.compacted = undefined;
     }
     this.redoStack.push(entry);
-    await this.saveQuietly();
+    const saveError = await this.saveQuietly();
     const first = removed[0].parts[0];
     return {
       kind: "done",
       ...this.shownResult(r),
       commands,
       ...(first?.type === "text" ? { userText: first.text } : {}),
+      ...(saveError ? { saveError } : {}),
     };
   }
 
@@ -406,21 +407,27 @@ export class AgentSession {
     await this.running;
     const entry = this.redoStack[this.redoStack.length - 1];
     if (!entry) return { kind: "nothing" };
-    const changes: FileChange[] = entry.turn.files
-      .filter((f) => entry.files.includes(f.path))
+    const files = entry.turn.files.filter((f) => entry.files.includes(f.path));
+    // The agent's version is known when it was saved (`after`) or when the file was read back as
+    // gone (`afterMissing`). Otherwise recording failed: deleting or guessing would destroy work,
+    // so the file is left as it is and reported.
+    const unknown = files.filter((f) => !f.after && !f.afterMissing);
+    const changes: FileChange[] = files
+      .filter((f) => !unknown.includes(f))
       .map((f) => ({
         path: f.path,
-        want: () => this.blob(entry.turn.turnId, f.afterHash ? f.after : undefined),
+        want: () => this.blob(entry.turn.turnId, f.after),
         expect: f.original === "absent" ? undefined : f.originalHash,
       }));
     const r = await applyChanges({ folder: this.opts.folder, changes, ask, mode: "redo", commands: [] });
     if (r.cancelled) return { kind: "cancelled" };
+    r.failed.push(...unknown.map((f) => ({ path: f.path, reason: "the agent's version of it wasn't saved, so it was left as it is" })));
     this.redoStack.pop();
     this.messages = [...this.messages, ...entry.messages];
     if (entry.summary) this.summary = entry.summary;
     if (entry.compacted) this.compacted = entry.compacted;
-    await this.saveQuietly();
-    return { kind: "done", ...this.shownResult(r), commands: [] };
+    const saveError = await this.saveQuietly();
+    return { kind: "done", ...this.shownResult(r), commands: [], ...(saveError ? { saveError } : {}) };
   }
 
   /** A snapshot blob's bytes; undefined for no blob (the file should not exist). */
@@ -440,12 +447,16 @@ export class AgentSession {
     };
   }
 
-  /** Saves after undo/redo; a failure is told by the next turn's save (the files are already back). */
-  private async saveQuietly(): Promise<void> {
+  /**
+   * Saves after undo/redo. Never throws (the files are already back); a failure comes back as the
+   * masked reason, for the screen to tell: the stored session would otherwise still hold the turn.
+   */
+  private async saveQuietly(): Promise<string | undefined> {
     try {
       await this.save();
-    } catch {
-      // See above.
+      return undefined;
+    } catch (e) {
+      return this.mask(e instanceof Error ? e.message : String(e));
     }
   }
 
