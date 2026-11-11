@@ -25,3 +25,20 @@ describe("buildAgentSystemPrompt", () => {
     expect(p).toMatch(/run the tests/i);
   });
 });
+
+describe("buildAgentSystemPrompt with project instructions", () => {
+  it("system prompt unchanged without instructions", () => {
+    expect(buildAgentSystemPrompt(env, "")).toBe(buildAgentSystemPrompt(env));
+    expect(buildAgentSystemPrompt(env, undefined)).toBe(buildAgentSystemPrompt(env));
+  });
+
+  it("appends the instructions after the environment", () => {
+    const p = buildAgentSystemPrompt(env, "## AGENTS.md\n\nUse tabs.");
+    expect(p.startsWith(buildAgentSystemPrompt(env))).toBe(true);
+    expect(p.endsWith("\n\nProject instructions:\n\n## AGENTS.md\n\nUse tabs.")).toBe(true);
+  });
+
+  it("prompt identical across two builds", () => {
+    expect(buildAgentSystemPrompt({ ...env }, "x")).toBe(buildAgentSystemPrompt({ ...env }, "x"));
+  });
+});

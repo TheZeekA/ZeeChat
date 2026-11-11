@@ -19,6 +19,7 @@ import { agentConvParams, pickModel } from "./config/model";
 import { settingsOrigins } from "./config/settingsProviders";
 import { CliState, type ModelRef } from "./config/state";
 import { HostClient, hostExePath, type HostError } from "./host/client";
+import { loadInstructionsSync } from "./instructions/load";
 import { Gate } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
 import { PermissionStore } from "./permissions/store";
@@ -308,8 +309,14 @@ async function main(argv: string[]): Promise<number> {
   // Only PowerShell commands can be allowed without asking (cmd and other shells always ask).
   const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shell.family });
 
+  // Project instructions are read once per session (the system prompt stays byte-stable); /new rereads.
+  const readInstructions = () => loadInstructionsSync({ folder, dataDir, settings, sources: loadedSettings.sources });
+  let firstInstructions: ReturnType<typeof readInstructions> | undefined = readInstructions();
+  notices.push(...firstInstructions.warnings.map(masked));
   const createSession = (model: ModelRef) => {
-    const s = new AgentSession({ folder, config, host, gate, shell, settings, model, dataDir, secrets: loadedSettings.secretValues });
+    const instructions = firstInstructions ?? readInstructions();
+    firstInstructions = undefined;
+    const s = new AgentSession({ folder, config, host, gate, shell, settings, model, dataDir, secrets: loadedSettings.secretValues, instructions });
     sessions.add(s);
     return s;
   };
