@@ -6,7 +6,7 @@ import type { Message } from "../../../src/engine/types";
 import { StyledLine, clean, seg, wrapLine, type Line } from "./lines";
 import { markdownLines } from "./Markdown";
 import { toolLines } from "./ToolLine";
-import { ACCENT, COLOR, GLYPH } from "./theme";
+import { GLYPHS, type Glyphs } from "./theme";
 
 export type Entry =
   | { kind: "user"; id: string; text: string; attachments?: string[] }
@@ -14,16 +14,16 @@ export type Entry =
   | { kind: "notice"; id: string; text: string; tone?: "info" | "warn" | "error" };
 
 /** The user's line, then one `📎 src/app.ts (312 lines)` line per `@file` attached to it. */
-function userLines(text: string, attachments: string[] = []): Line[] {
+function userLines(text: string, attachments: string[], g: Glyphs): Line[] {
   return [
-    ...text.split("\n").map((l, i) => [i === 0 ? seg(`${GLYPH.prompt} `, { color: ACCENT, bold: true }) : seg("  "), seg(clean(l), { bold: true })]),
-    ...attachments.map((a) => [seg(`  ${GLYPH.attachment} ${clean(a)}`, { dim: true })]),
+    ...text.split("\n").map((l, i) => [i === 0 ? seg(`${g.marker} `, { role: "accent", bold: true }) : seg("  "), seg(clean(l), { role: "user", bold: true })]),
+    ...attachments.map((a) => [seg(`  ${g.attachment} ${clean(a)}`, { dim: true })]),
   ];
 }
 
-function assistantLines(m: Message, width: number, details: boolean): Line[] {
+function assistantLines(m: Message, width: number, details: boolean, g: Glyphs): Line[] {
   const out: Line[] = [];
-  for (const n of m.meta?.notices ?? []) out.push([seg(n, { color: COLOR.warn })]);
+  for (const n of m.meta?.notices ?? []) out.push([seg(n, { role: "warning" })]);
   let prev: "text" | "tool" | undefined;
   const block = (kind: "text" | "tool") => {
     if (prev && prev !== kind) out.push([]);
@@ -33,42 +33,42 @@ function assistantLines(m: Message, width: number, details: boolean): Line[] {
     if (p.type === "reasoning") {
       if (!p.text.trim()) continue;
       block("text");
-      if (details) out.push(...p.text.trim().split("\n").map((l) => [seg(clean(l), { dim: true, italic: true })]));
-      else out.push([seg(`Thinking${GLYPH.ellipsis}`, { dim: true, italic: true })]);
+      if (details) out.push(...p.text.trim().split("\n").map((l) => [seg(clean(l), { role: "thinking", dim: true, italic: true })]));
+      else out.push([seg(`Thinking${g.ellipsis}`, { role: "thinking", dim: true, italic: true })]);
     } else if (p.type === "text") {
       if (!p.text.trim()) continue;
       block("text");
-      out.push(...markdownLines(p.text));
+      out.push(...markdownLines(p.text, g).map((l) => l.map((s) => (s.role || s.dim ? s : { ...s, role: "assistant" as const }))));
     } else if (p.type === "tool_call") {
       block("tool");
-      out.push(...toolLines(p, details, width));
+      out.push(...toolLines(p, details, width, g));
     }
   }
-  if (m.meta?.error) out.push([seg(`Error: ${m.meta.error}`, { color: COLOR.error })]);
+  if (m.meta?.error) out.push([seg(`Error: ${m.meta.error}`, { role: "error" })]);
   return out;
 }
 
-const TONE = { info: { dim: true }, warn: { color: COLOR.warn }, error: { color: COLOR.error } } as const;
+const TONE = { info: { dim: true }, warn: { role: "warning" }, error: { role: "error" } } as const;
 
-const cache = new WeakMap<Entry, { width: number; details: boolean; lines: Line[] }>();
+const cache = new WeakMap<Entry, { width: number; details: boolean; g: Glyphs; lines: Line[] }>();
 
 /** One entry's wrapped lines, followed by a blank line. */
-export function entryLines(e: Entry, width: number, details: boolean): Line[] {
+export function entryLines(e: Entry, width: number, details: boolean, g: Glyphs = GLYPHS.fancy): Line[] {
   const hit = cache.get(e);
-  if (hit && hit.width === width && hit.details === details) return hit.lines;
+  if (hit && hit.width === width && hit.details === details && hit.g === g) return hit.lines;
   const raw =
     e.kind === "user"
-      ? userLines(e.text, e.attachments)
+      ? userLines(e.text, e.attachments ?? [], g)
       : e.kind === "assistant"
-        ? assistantLines(e.msg, width, details)
+        ? assistantLines(e.msg, width, details, g)
         : e.text.split("\n").map((l) => [seg(clean(l), TONE[e.tone ?? "info"])]);
   const lines = raw.length ? [...raw.flatMap((l) => wrapLine(l, width, e.kind === "user" ? 2 : 0)), []] : [];
-  cache.set(e, { width, details, lines });
+  cache.set(e, { width, details, g, lines });
   return lines;
 }
 
-export function transcriptLines(entries: Entry[], width: number, details: boolean): Line[] {
-  return entries.flatMap((e) => entryLines(e, width, details));
+export function transcriptLines(entries: Entry[], width: number, details: boolean, g: Glyphs = GLYPHS.fancy): Line[] {
+  return entries.flatMap((e) => entryLines(e, width, details, g));
 }
 
 /** First row shown: `top` when scrolled up, else the bottom page. */

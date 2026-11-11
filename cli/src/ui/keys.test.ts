@@ -49,6 +49,30 @@ describe("key decoder", () => {
     expect(d.decode("\x03", 2)).toEqual([{ kind: "ctrlc" }]);
   });
 
+  it("drops a terminal's OSC reply (a late OSC 11 answer) instead of typing it", () => {
+    const d = createKeyDecoder();
+    // As Ink splits "ESC ] 11;rgb:… ESC \": "ESC ]", the text, then "ESC \".
+    expect(d.decode("\x1b]", 0)).toEqual([]);
+    expect(d.decode("11;rgb:0c0c/0c0c/0c0c", 1)).toEqual([]);
+    expect(d.decode("\x1b\\", 2)).toEqual([]);
+    expect(d.decode("a", 3)).toEqual([{ kind: "text", text: "a" }]);
+    // Ended by BEL, with a key after it in the same event.
+    expect(d.decode("\x1b]", 4)).toEqual([]);
+    expect(d.decode("11;rgb:ffff/ffff/ffff\x07b", 5)).toEqual([{ kind: "text", text: "b" }]);
+    // Split across events.
+    expect(d.decode("\x1b]", 6)).toEqual([]);
+    expect(d.decode("11;rgb:ff", 7)).toEqual([]);
+    expect(d.decode("ff/ffff/ffff", 8)).toEqual([]);
+    expect(d.decode("\x1b\\", 9)).toEqual([]);
+    // Alt+] then typing is not a reply: the typing is kept.
+    expect(d.decode("\x1b]", 10)).toEqual([]);
+    expect(d.decode("hey", 11)).toEqual([{ kind: "text", text: "hey" }]);
+    // One that never ends gives the keys back after a moment.
+    expect(d.decode("\x1b]", 20)).toEqual([]);
+    expect(d.decode("11;rgb:0", 21)).toEqual([]);
+    expect(d.decode("\x03", 2000)).toEqual([{ kind: "ctrlc" }]);
+  });
+
   it("handles backspace inside typed text", () => {
     expect(createKeyDecoder().decode("ab\x7fc")).toEqual([
       { kind: "text", text: "ab" },

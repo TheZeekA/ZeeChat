@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import type { CommandDef } from "../commands/registry";
 import { useKeys, type KeyInfo } from "./keys";
 import { StyledLine, clean, seg, textWidth, truncate, type Line } from "./lines";
-import { GLYPH } from "./theme";
+import { useGlyphs } from "./theme";
 
 /** Most commands listed at once. */
 export const PALETTE_ROWS = 8;
@@ -65,6 +65,7 @@ export interface PaletteControl {
 }
 
 export function CommandPalette({ query, commands, onPick, onCancel, onComplete, width = 80, active = true, control }: CommandPaletteProps) {
+  const g = useGlyphs();
   const shown = filterCommands(query, commands);
   const [sel, setSel] = useState({ at: 0, moved: false });
   useEffect(() => setSel({ at: 0, moved: false }), [query]);
@@ -102,7 +103,7 @@ export function CommandPalette({ query, commands, onPick, onCancel, onComplete, 
     const room = Math.max(0, width - nameWidth - 6);
     const desc = room > 3 ? truncate(clean(c.description).replace(/\s+/g, " "), room) : "";
     return [
-      seg(on ? `${GLYPH.prompt} ` : "  ", { bold: true }),
+      seg(on ? `${g.marker} ` : "  ", { bold: true }),
       seg(name + " ".repeat(Math.max(0, nameWidth - textWidth(name))), on ? { bold: true } : {}),
       ...(desc ? [seg(`  ${desc}`, { dim: true })] : []),
     ];

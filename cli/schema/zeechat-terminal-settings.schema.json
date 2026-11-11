@@ -494,6 +494,10 @@
         },
         "timestamps": {
           "type": "boolean"
+        },
+        "ascii": {
+          "description": "Draw only ASCII symbols (for console fonts without ◆ ● ✓ 📎 …). Default: on in legacy consoles.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

@@ -10,7 +10,7 @@ import type { HostClient } from "../host/client";
 import { rankPaths } from "./fuzzy";
 import { useKeys, type KeyInfo } from "./keys";
 import { StyledLine, clean, seg, truncate, type Line } from "./lines";
-import { GLYPH } from "./theme";
+import { useGlyphs } from "./theme";
 
 /** Most files listed at once. */
 export const PICKER_ROWS = 10;
@@ -103,6 +103,7 @@ export interface FilePickerProps {
 }
 
 export function FilePicker({ query, root, host, onPick, onCancel, hidden, width = 80, active = true, control, onMatches }: FilePickerProps) {
+  const g = useGlyphs();
   const [files, setFiles] = useState<FileList | undefined>(undefined);
   useEffect(() => {
     let live = true;
@@ -151,7 +152,7 @@ export function FilePicker({ query, root, host, onPick, onCancel, hidden, width 
   }, active);
 
   const lines: Line[] = shown.map((rel, i) => [
-    seg(i === at ? `${GLYPH.prompt} ` : "  ", { bold: true }),
+    seg(i === at ? `${g.marker} ` : "  ", { bold: true }),
     seg(truncate(clean(rel), Math.max(4, width - 2)), i === at ? { bold: true } : {}),
   ]);
   if (note) lines.push([seg(`  (list truncated at ${GLOB_LIMIT} files)`, { dim: true })]);

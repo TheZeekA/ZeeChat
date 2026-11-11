@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import type { ModelRef } from "../config/state";
 import { useKeys } from "./keys";
 import { StyledLine, seg, truncate, type Line } from "./lines";
-import { GLYPH } from "./theme";
+import { useGlyphs } from "./theme";
 
 export interface ModelChoice {
   ref: ModelRef;
@@ -34,6 +34,7 @@ export interface ModelPickerProps {
 }
 
 export function ModelPicker({ models, current, width, maxRows = 10, onPick, onCancel, onRows }: ModelPickerProps) {
+  const g = useGlyphs();
   const [filter, setFilter] = useState("");
   const [sel, setSel] = useState(() => Math.max(0, models.findIndex((m) => same(m.ref, current))));
   const q = filter.trim().toLowerCase();
@@ -77,7 +78,7 @@ export function ModelPicker({ models, current, width, maxRows = 10, onPick, onCa
   if (visible.length && "item" in visible[0] && visible[0].item !== at) visible[0] = rows[headOf[visible[0].item]];
   const lines: Line[] = [
     [seg("Choose a model", { bold: true }), seg("  type to filter · Enter pick · Esc cancel", { dim: true })],
-    [seg(`${GLYPH.prompt} `, { bold: true }), seg(filter), seg(" ", { inverse: true })],
+    [seg(`${g.marker} `, { bold: true }), seg(filter), seg(" ", { inverse: true })],
   ];
   if (shown.length === 0) lines.push([seg("  No model matches.", { dim: true })]);
   const room = Math.max(10, width - 14);
@@ -92,7 +93,7 @@ export function ModelPicker({ models, current, width, maxRows = 10, onPick, onCa
     const m = shown[r.item];
     const on = r.item === at;
     lines.push([
-      seg(on ? `${GLYPH.prompt} ` : "  ", { bold: true }),
+      seg(on ? `${g.marker} ` : "  ", { bold: true }),
       seg(truncate(m.label, room), on ? { bold: true } : {}),
       ...(same(m.ref, current) ? [seg("  (current)", { dim: true })] : []),
     ]);

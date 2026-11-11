@@ -70,6 +70,10 @@ export function createKeyDecoder() {
   let pasting = false;
   let buf = "";
   let pasteStart = 0;
+  // A terminal's OSC reply (main asks for the background colour with OSC 11; a late answer would
+  // otherwise be typed): "ESC ]" (as Ink splits it), "<digits>;<payload>", then BEL or "ESC \".
+  let osc: "none" | "opened" | "payload" = "none";
+  let oscStart = 0;
 
   function sequence(ev: string): Key[] {
     const simple = SEQUENCES[ev];
@@ -137,6 +141,26 @@ export function createKeyDecoder() {
         if (now - pasteStart > PASTE_MAX_MS) return [...endPaste(), ...api.decode(ev, now)];
         buf += ev;
         return buf.length > PASTE_MAX_CHARS ? endPaste() : [];
+      }
+      if (osc !== "none") {
+        const state = osc;
+        osc = "none";
+        if (now - oscStart <= PASTE_MAX_MS) {
+          if (state === "payload" && ev === "\x1b\\") return [];
+          const m = /^([0-9A-Za-z:;/]*)(\x07?)([\s\S]*)$/.exec(ev);
+          const fits = m && (state === "payload" || /^\d+;/.test(m[1]));
+          if (fits && m[2]) return m[3] ? api.decode(m[3], now) : [];
+          if (fits && !m[3]) {
+            osc = "payload";
+            return [];
+          }
+        }
+        // Not a reply after all (Alt+] then typing), or one that never ended: a key again.
+      }
+      if (ev === "\x1b]") {
+        osc = "opened";
+        oscStart = now;
+        return [];
       }
       if (ev === "\x1b[200~") {
         pasting = true;
