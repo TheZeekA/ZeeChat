@@ -183,6 +183,33 @@ describe("loadSettings", () => {
     expect([...r.secretValues].sort()).toEqual(["Bearer hdr-secret", "hdr-secret", "mcp-env-literal", "shell-env-literal", "sk-secret-123"].sort());
   });
 
+  it("permission tool names: any case is the tool; a misspelled one is warned about with a did-you-mean", async () => {
+    await write(
+      projectFile,
+      JSON.stringify({
+        permissions: { bash: { "rm *": "deny" }, Edit: "deny", READ: { "./.env": "deny" }, shel: { x: "deny" }, frobnicate: "ask" },
+        agents: { a: { permissions: { WebFetch: "deny", Shell: { "git push*": "deny" } } } },
+      }),
+    );
+    const r = await load();
+    const s = r.sources[0].settings;
+    expect(s.permissions).toEqual({ edit: "deny", read: { "./.env": "deny" } });
+    expect(s.agents?.a.permissions).toEqual({ shell: { "git push*": "deny" } });
+    expect(r.warnings).toEqual([
+      `${projectFile}: permissions: "bash" is not a tool (shell, edit, write, read, mcp, fetch_url, web_search); its rules are ignored. Did you mean "shell"?`,
+      `${projectFile}: permissions: "shel" is not a tool (shell, edit, write, read, mcp, fetch_url, web_search); its rules are ignored. Did you mean "shell"?`,
+      `${projectFile}: permissions: "frobnicate" is not a tool (shell, edit, write, read, mcp, fetch_url, web_search); its rules are ignored.`,
+      `${projectFile}: agents.a.permissions: "WebFetch" is not a tool (shell, edit, write, read, mcp, fetch_url, web_search); its rules are ignored. Did you mean "fetch_url"?`,
+    ]);
+  });
+
+  it("two keys for one permission tool: the first is kept, with a warning", async () => {
+    await write(projectFile, '{ "permissions": { "edit": { "src/**": "deny" }, "EDIT": "allow" } }');
+    const r = await load();
+    expect(r.sources[0].settings.permissions).toEqual({ edit: { "src/**": "deny" } });
+    expect(r.warnings).toEqual([`${projectFile}: permissions: "EDIT" and "edit" are the same tool; "EDIT" is ignored.`]);
+  });
+
   it("a substituted piece is a secret on its own, in any field (R20)", async () => {
     await write(path.join(folder, "tok.txt"), "file-token-xyz\n");
     await write(
