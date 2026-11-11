@@ -2,8 +2,10 @@
 // (spec "Themes"). The `theme` key is edited in place with jsonc-parser, so comments, formatting,
 // key order and line endings elsewhere stay exactly as the user wrote them. The new text replaces
 // the file atomically (a temp file in the same folder, then a rename), so an editor or a crash
-// never sees half a file. A linked file stays linked: a symbolic link is resolved first and its
-// target replaced; a hard-linked file (more than one name) is rewritten in place, not renamed over.
+// never sees half a file. A symbolic link is resolved first and its target replaced, so the link
+// stays intact. A hard-linked global settings file becomes a separate file once /theme saves (the
+// rename gives this name a new file; the other names keep the old content): never writing in place
+// matters more, since a crash mid-write would leave the user's settings empty or cut short.
 
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
@@ -49,9 +51,7 @@ export async function writeThemeSetting(globalFile: string, theme: string, schem
     await writeAtomic(file, fresh);
     return;
   }
-  // A hard link would be split by a rename: such a file is rewritten in place instead.
-  const linked = (await fs.stat(file)).nlink > 1;
-  const write = (t: string) => (linked ? fs.writeFile(file, t) : writeAtomic(file, t));
+  const write = (t: string) => writeAtomic(file, t);
   const bom = text.charCodeAt(0) === 0xfeff ? "﻿" : "";
   const body = bom ? text.slice(1) : text;
   if (body.trim() === "") {
@@ -64,9 +64,9 @@ export async function writeThemeSetting(globalFile: string, theme: string, schem
     const before = body.slice(0, errors[0].offset);
     const line = before.split("\n").length;
     const col = errors[0].offset - (before.lastIndexOf("\n") + 1) + 1;
-    throw new Error(`${globalFile}:${line}:${col}: ${printParseErrorCode(errors[0].error)}; fix the file, then pick the theme again`);
+    throw new Error(`${file}:${line}:${col}: ${printParseErrorCode(errors[0].error)}; fix the file, then pick the theme again`);
   }
-  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(`${globalFile}: the settings file must be a JSON object`);
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(`${file}: the settings file must be a JSON object`);
   const eol = body.includes("\r\n") ? "\r\n" : "\n";
   const edits = modify(body, ["theme"], theme, { formattingOptions: { ...indentOf(body), eol } });
   await write(bom + applyEdits(body, edits));
