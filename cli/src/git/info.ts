@@ -11,7 +11,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { clean } from "../ui/lines";
-import { SAFE_GIT_FLAGS, branchFromHead, findGitDir, mayRunFilters, runGitResult, type GitResult } from "../ui/gitStatus";
+import { SAFE_GIT_FLAGS, branchFromHead, findGitDir, gitConfigDirs, mayRunFilters, repoConfigTexts, runGitResult, type GitResult } from "../ui/gitStatus";
 
 /** Shown instead of the panel's rows when git may not run for this repository. */
 export const REFUSED_TEXT = "Git details aren't available for this repository's settings";
@@ -54,6 +54,8 @@ export type GitPanelInfo =
       /** null: no commits yet; undefined: unknown. */
       lastCommit?: { hash7: string; subject: string; age: string } | null;
       user?: GitUser;
+      /** Why push, pull and sign-in (git through the shell tool) are hidden; see shellGitRisk. */
+      shellRisk?: string;
     };
 
 /** Runs git with the hardened flags already in `args`; `extraEnv` over the hardened environment. */
@@ -91,21 +93,46 @@ export function ageText(thenMs: number, now: number): string {
  * taken out (the user info whole, and each part, as written and decoded). Other forms are kept.
  */
 export function maskRemoteUrl(url: string): { url: string; secrets: string[] } {
-  const m = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)@(.*)$/i.exec(url.trim());
-  if (!m) return { url: url.trim(), secrets: [] };
-  const info = m[2];
-  const parts = [info, ...info.split(":")];
+  let out = url.trim();
   const secrets = new Set<string>();
-  for (const p of parts) {
-    if (!p) continue;
-    secrets.add(p);
+  const keep = (v: string) => {
+    if (!v) return;
+    secrets.add(v);
     try {
-      secrets.add(decodeURIComponent(p));
+      secrets.add(decodeURIComponent(v));
     } catch {
       // not percent-encoded
     }
+  };
+  // Tokens in the query: `?private_token=…`, `access_token=…`, `token=…` go, with their values.
+  const q = out.indexOf("?");
+  if (q >= 0) {
+    const [query, hash = ""] = out.slice(q + 1).split(/#(.*)/s);
+    const params = query.split("&").filter((p) => {
+      const m = /^(private_token|access_token|token)=(.*)$/i.exec(p);
+      if (m) keep(m[2]);
+      return !m;
+    });
+    out = out.slice(0, q) + (params.length ? `?${params.join("&")}` : "") + (hash ? `#${hash}` : "");
   }
-  return { url: m[1] + m[3], secrets: [...secrets] };
+  const m = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)@(.*)$/i.exec(out);
+  if (!m) return { url: out, secrets: [...secrets] };
+  const info = m[2];
+  const colon = info.indexOf(":");
+  const user = colon < 0 ? info : info.slice(0, colon);
+  const password = colon < 0 ? "" : info.slice(colon + 1);
+  keep(password);
+  if (password) keep(info);
+  // A plain user name stays visible; one that looks like a token is hidden too.
+  const userIsToken = looksLikeToken(user);
+  if (userIsToken) keep(user);
+  const shownUser = user && !userIsToken ? `${user}@` : "";
+  return { url: m[1] + shownUser + m[3], secrets: [...secrets] };
+}
+
+/** A user-info part that is really a token: 20+ characters of `[A-Za-z0-9_-]`, or a known token prefix. */
+export function looksLikeToken(s: string): boolean {
+  return /^[A-Za-z0-9_-]{20,}$/.test(s) || /^(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-)/i.test(s);
 }
 
 /** The host of a remote URL (`https://host/…`, `ssh://user@host:22/…`, `git@host:path`), or undefined. */
@@ -285,6 +312,8 @@ export async function gitInfo(folder: string, opts: GitInfoOptions): Promise<Git
   } else if (noCommits) info.lastCommit = null;
 
   if (user) info.user = user;
+  const risk = await shellGitRisk(gitDir).catch(() => "this repository's settings can't be read in full");
+  if (risk) info.shellRisk = risk;
   return info;
 }
 
@@ -320,18 +349,33 @@ export function classifyConnection(remote: string, host: string | undefined, r: 
  */
 const TRANSPORT_RISKY = /sshcommand|gitproxy|askpass|uploadpack|receivepack|proxy|\bvcs\b|helper|\[\s*(credential|http)\b|extraheader|sslverify|cookiefile/i;
 
+/** Every config git reads from the repository (a linked worktree's common dir too) is free of TRANSPORT_RISKY keys. */
 async function transportSafe(gitDir: string): Promise<boolean> {
-  for (const f of ["config", "config.worktree"]) {
-    let text: string;
+  const texts = await repoConfigTexts(gitDir);
+  return texts !== null && !texts.some((t) => TRANSPORT_RISKY.test(t));
+}
+
+/**
+ * Why `p`, `l` and `s` (git run by the shell tool, without the panel's hardening) are hidden, or
+ * undefined: the repository's config (common dir too) sets something that runs programs or changes
+ * how git connects (a credential helper, an ssh command, fsmonitor, a hooks path), or a hook is
+ * installed (a file in `hooks` that isn't a `.sample`).
+ */
+export async function shellGitRisk(gitDir: string): Promise<string | undefined> {
+  const texts = await repoConfigTexts(gitDir);
+  const dirs = await gitConfigDirs(gitDir);
+  if (texts === null || !dirs) return "this repository's settings can't be read in full";
+  if (texts.some((t) => TRANSPORT_RISKY.test(t) || /fsmonitor|hookspath/i.test(t))) return "this repository's settings set a credential helper, an ssh command, fsmonitor or a hooks path";
+  for (const d of dirs) {
+    let names: string[] = [];
     try {
-      text = await fs.readFile(path.join(gitDir, f), "utf8");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") continue;
-      return false;
+      names = await fs.readdir(path.join(d, "hooks"));
+    } catch {
+      continue;
     }
-    if (TRANSPORT_RISKY.test(text)) return false;
+    if (names.some((n) => !n.toLowerCase().endsWith(".sample"))) return "this repository has git hooks installed";
   }
-  return true;
+  return undefined;
 }
 
 /** A remote's name git may be given as an argument. */
@@ -350,11 +394,15 @@ export async function checkConnection(folder: string, remote: GitRemote, opts: G
   if (!("top" in repo)) return { kind: "unavailable", text: REFUSED_TEXT };
   if (!(await transportSafe(repo.gitDir))) return { kind: "unavailable", text: "This repository's config changes how git connects; check the connection with your own git tool." };
   const git = runnerFor(repo.top, pinnedEnv(opts.env ?? process.env, repo.top, repo.gitDir), opts);
+  // Defence in depth: unless the user set their own, ssh runs plainly (GIT_SSH_COMMAND beats any
+  // core.sshCommand) and in batch mode (never asks for a passphrase or a host key).
+  const base = opts.env ?? process.env;
+  const ssh: Record<string, string> = base.GIT_SSH_COMMAND || base.GIT_SSH ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
   let r: GitResult;
   try {
     r = await git(["-c", "protocol.ext.allow=never", "-c", "credential.interactive=never", "ls-remote", "--heads", remote.name], {
       timeoutMs: opts.timeoutMs ?? 15_000,
-      extraEnv: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GCM_GUI_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" },
+      extraEnv: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GCM_GUI_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", ...ssh },
     });
   } catch {
     return { kind: "unavailable", text: "git isn't available." };

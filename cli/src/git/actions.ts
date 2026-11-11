@@ -2,6 +2,7 @@
 // about like the agent's own), the prompts they send, and the checks on what the user types. No
 // credential is ever put on a command line, printed or kept.
 
+import type { ShellFamily } from "../permissions/gate";
 import { remoteHost, remoteKind, safeRemoteName, type GitPanelInfo, type GitRemote } from "./info";
 
 /** Said for an action while a reply is running (as the screen says it). */
@@ -37,6 +38,25 @@ export function psQuote(s: string): string {
   return `'${s.replace(new RegExp(`['${String.fromCharCode(0x2018, 0x2019, 0x201a, 0x201b)}]`, "g"), (q) => q + q)}'`;
 }
 
+/** Characters cmd.exe gives a meaning to even inside double quotes (or that end them). */
+const CMD_UNSAFE = /["%&|^<>!]/;
+
+/**
+ * `s` as one argument for the session's shell: PowerShell single quotes (`'` doubled); cmd.exe
+ * double quotes, refusing what cmd would still expand inside them; a POSIX shell's single quotes
+ * (each `'` closes the quotes, adds a double-quoted `'` and reopens them). Undefined when it can't be quoted safely for that shell.
+ */
+export function shellQuote(family: ShellFamily, s: string): string | undefined {
+  if (family === "powershell") return psQuote(s);
+  if (family === "cmd") return CMD_UNSAFE.test(s) ? undefined : `"${s}"`;
+  return `'${s.replace(/'/g, `'"'"'`)}'`;
+}
+
+/** Why `s` can't go to this shell, or undefined. */
+export function quoteProblem(family: ShellFamily, s: string): string | undefined {
+  return shellQuote(family, s.trim()) === undefined ? `Your shell is cmd.exe, which can't take " % & | ^ < > or ! here; leave them out, or switch shell.program to PowerShell.` : undefined;
+}
+
 const CONTROL = new RegExp(`[\x00-\x1f\x7f-\x9f${String.fromCharCode(0x2028, 0x2029)}]`);
 
 /** A repository URL the user typed: undefined when fine, else what is wrong. */
@@ -45,6 +65,7 @@ export function validateRemoteUrl(raw: string): string | undefined {
   if (!url) return "Type the repository's URL.";
   if (CONTROL.test(url) || /[\s"'`‘’“”]/.test(url)) return "The URL can't have spaces, quotes or control characters.";
   if (url.startsWith("-")) return "The URL can't start with -.";
+  if (/[&|^%<>!]/.test(url)) return "The URL can't have & | ^ % < > or !.";
   if (/^https:\/\/[^/?#]+\/\S+/i.test(url) || /^ssh:\/\/[^/?#]+\/\S+/i.test(url)) {
     if (/^https:\/\/[^/?#]*@/i.test(url)) return "Leave the user name and password out of the URL; git asks for them when it needs them.";
     return undefined;
@@ -60,6 +81,7 @@ export function validateUserField(which: "name" | "email", raw: string): string 
   if (CONTROL.test(v)) return "No control characters, please.";
   if (v.length > 200) return "That's too long.";
   if (which === "email" && !/^[^\s<>@]+@[^\s<>@]+$/.test(v)) return "That doesn't look like an email address.";
+  if (v.includes('"')) return 'No double quotes ("), please.';
   if (which === "name" && /[<>]/.test(v)) return "The name can't have < or >.";
   return undefined;
 }
@@ -78,13 +100,15 @@ export function pickRemote(info: GitPanelInfo): GitRemote | undefined {
 const SAFE_BRANCH = /^[\w./-]+$/;
 
 /** `p`: the push command, or why there is none. */
-export function pushCommand(info: GitPanelInfo): { command: string } | { error: string } {
+export function pushCommand(info: GitPanelInfo, family: ShellFamily = "powershell"): { command: string } | { error: string } {
   if (info.kind !== "repo") return { error: "This folder isn't a repository." };
   if (info.upstream) return { command: "git push" };
   const origin = info.remotes?.find((r) => r.name === "origin");
   if (!origin) return { error: "Nothing to push to: no upstream branch and no origin (press r to connect a repository)." };
   if (!info.branch || info.detached || !SAFE_BRANCH.test(info.branch) || info.branch.startsWith("-")) return { error: "Switch to a branch first: there's no branch to push." };
-  return { command: `git push -u origin ${psQuote(info.branch)}` };
+  const b = shellQuote(family, info.branch);
+  if (b === undefined) return { error: "This branch's name can't be passed to your shell; push it with your git tool." };
+  return { command: `git push -u origin ${b}` };
 }
 
 /** `l`: the pull command, or why there is none. */
@@ -95,15 +119,20 @@ export function pullCommand(info: GitPanelInfo): { command: string } | { error: 
 }
 
 /** `r`: `git remote add origin <url>`, or `set-url` when origin exists. */
-export function connectCommand(info: GitPanelInfo, url: string): { command: string; replaces: boolean } {
+export function connectCommand(info: GitPanelInfo, url: string, family: ShellFamily = "powershell"): { command: string; replaces: boolean } | { error: string } {
   const replaces = info.kind === "repo" && !!info.remotes?.some((r) => r.name === "origin");
-  return { command: `git remote ${replaces ? "set-url" : "add"} origin ${psQuote(url.trim())}`, replaces };
+  const q = shellQuote(family, url.trim());
+  if (q === undefined) return { error: quoteProblem(family, url)! };
+  return { command: `git remote ${replaces ? "set-url" : "add"} origin ${q}`, replaces };
 }
 
 /** `u`: the two `git config` commands. */
-export function userCommands(name: string, email: string, global: boolean): string[] {
+export function userCommands(name: string, email: string, global: boolean, family: ShellFamily = "powershell"): { commands: string[] } | { error: string } {
   const scope = global ? "--global " : "";
-  return [`git config ${scope}user.name ${psQuote(name.trim())}`, `git config ${scope}user.email ${psQuote(email.trim())}`];
+  const n = shellQuote(family, name.trim());
+  const e = shellQuote(family, email.trim());
+  if (n === undefined || e === undefined) return { error: quoteProblem(family, n === undefined ? name : email)! };
+  return { commands: [`git config ${scope}user.name ${n}`, `git config ${scope}user.email ${e}`] };
 }
 
 /** `s`: how to sign in again for this remote. */

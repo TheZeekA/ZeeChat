@@ -745,6 +745,7 @@ async function main(argv: string[]): Promise<number> {
     info: () => gitInfo(folder, { trusted: gitTrusted, onSecret }),
     check: (remote: { name: string; url: string }) => checkConnection(folder, remote, { trusted: gitTrusted, onSecret }),
     hasCredentialManager: () => findCredentialManager().then((p) => p !== undefined),
+    shellFamily: shell.family,
   };
 
   // ---- the screen ----
