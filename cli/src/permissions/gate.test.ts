@@ -848,6 +848,27 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     expect(deny.asked).toHaveLength(2);
   });
 
+  it("auto-approve: quoted words and git's global options don't get past an ask rule", async () => {
+    const forms = ["git 'push'", 'git "push"', "git -C . push", "git -C repo push origin main", "git --no-pager push", "git -c x=y push", "git --git-dir=.git push", "git --git-dir .git push", 'git "-C" . push', "git --work-tree=w push"];
+    const { gate, asked } = await trustedGate({ layers: [{ source: G, trusted: true, rules: { shell: { "git push*": "ask" } } }] }, ...forms.map(() => ({ option: "deny" as const })));
+    await gate.setAutoApprove(true);
+    for (const c of forms) expect((await gate.askShell(c)).kind).toBe("deny");
+    expect(asked.map((r) => r.detail)).toEqual(forms);
+    expect(asked.every((r) => !values(r).includes("always"))).toBe(true);
+    // Other git commands with global options are unaffected.
+    expect(await gate.askShell("git -C repo status")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(forms.length);
+  });
+
+  it("a rule's text is found only as whole words in an unsplittable command", async () => {
+    const { gate, asked } = await trustedGate({ layers: [{ source: G, trusted: true, rules: { shell: { "rm *": "deny" } } }] }, { option: "always" }, { option: "deny" });
+    // `rm` inside `-Confirm` or `Format-Table` isn't the rm rule's command: exact always is offered.
+    await gate.askShell("Get-ChildItem | ForEach-Object { $_.Name } -Confirm");
+    expect(values(asked[0])).toEqual(["once", "always", "deny"]);
+    await gate.askShell("& { rm x }");
+    expect(values(asked[1])).toEqual(["once", "deny"]);
+  });
+
   it("auto-approve: an agent's shell ask rule counts too; other shells ask while any shell rule exists", async () => {
     const { gate, asked } = await trustedGate({ shellFamily: "cmd" }, { option: "deny" });
     await gate.setAutoApprove(true);
