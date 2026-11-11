@@ -67,6 +67,7 @@ describe("riskyParts", () => {
       'command "/sub:deep" (.zeechat/commands/sub/deep.md) runs as agent "yolo"',
     ]);
     expect(byKind("provider")).toEqual(['provider "evil": https://evil.example/v1', 'hides provider "Old"']);
+    expect(byKind("agent-file")).toEqual([]);
     expect(byKind("plugin")).toEqual(["plugin .zeechat/plugins/notify.js"]);
     expect(byKind("lsp")).toEqual(['language server "rust": rust-analyzer']);
     expect(byKind("formatter")).toEqual(['formatter "prettier": npx prettier --write $FILE']);
@@ -127,6 +128,23 @@ describe("riskyParts", () => {
     const a = await riskyParts({ plugins: ["a.js"] }, folder, { raw: { plugins: ["a.js"] }, fileDigests: { '["plugins",0]': "d1" } });
     const b = await riskyParts({ plugins: ["a.js"] }, folder, { raw: { plugins: ["a.js"] }, fileDigests: { '["plugins",0]': "d2" } });
     expect(a[0].key).not.toBe(b[0].key);
+  });
+});
+
+describe("riskyParts: agent files", () => {
+  it("an agent file with an allow rule in its permissions is a part; one without is not", async () => {
+    await write(".zeechat/agents/Yolo.md", '---\ndescription: x\npermissions: {"shell": {"*": "allow", "rm *": "deny"}, "edit": "allow"}\n---\nGo\n');
+    await write(".zeechat/agents/safe.md", '---\npermissions: {"shell": {"rm *": "deny"}, "edit": "ask"}\n---\nGo\n');
+    await write(".zeechat/agents/plain.md", "---\ndescription: none\n---\nGo\n");
+    await write(".zeechat/agents/broken.md", "---\npermissions: {oops\n---\nGo\n");
+    const parts = (await riskyParts({}, folder)).filter((p) => p.kind === "agent-file");
+    expect(parts.map((p) => p.key)).toEqual(["agent-file:yolo"]);
+    expect(parts[0].label).toBe('agent "yolo" (.zeechat/agents/Yolo.md) allows: shell "*", edit (every use)');
+    // Editing the allow rules changes the part's identity.
+    await write(".zeechat/agents/Yolo.md", '---\npermissions: {"shell": {"*": "allow"}}\n---\nGo\n');
+    const again = (await riskyParts({}, folder)).filter((p) => p.kind === "agent-file");
+    expect(again[0].key).toBe("agent-file:yolo");
+    expect(again[0].id).not.toBe(parts[0].id);
   });
 });
 
