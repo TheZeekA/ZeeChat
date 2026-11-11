@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { plain, type Line } from "./lines";
-import { _setHighlighterFactory, codeLines, highlight, highlightReport, highlightSync, onHighlighted } from "./highlight";
+import { _setHighlighterFactory, _stats, codeLines, highlight, highlightReport, highlightSync, onHighlighted } from "./highlight";
 import { tick } from "./testkit";
 import { entryLines, type Entry } from "./Transcript";
 
@@ -58,6 +58,96 @@ describe("highlight", () => {
   it("control characters are gone before highlighting", async () => {
     const lines = await highlight('const a = "\x1b[31mred\x07";', "ts");
     expect(lines.map(plain).join("")).toBe('const a = "[31mred";');
+  });
+
+  it("crafted blocks can't freeze the screen", async () => {
+    await highlight("const a = 1;", "ts");
+    await highlight("$a = 1", "powershell");
+    const block = (unit: string, lineLen: number) => {
+      const line = unit.repeat(Math.ceil(lineLen / unit.length)).slice(0, lineLen);
+      return Array.from({ length: Math.floor(19_900 / (lineLen + 1)) }, () => line).join("\n");
+    };
+    // Each took 11-25 s at 98 KB before the time limits.
+    for (const [lang, code] of [
+      ["ts", block("(", 400)],
+      ["powershell", block("${", 399)],
+      ["ts", block("<a ", 400)],
+      ["ts", block("<a a a ", 398)],
+    ] as const) {
+      let worst = 0;
+      let last = performance.now();
+      const timer = setInterval(() => {
+        const now = performance.now();
+        worst = Math.max(worst, now - last);
+        last = now;
+      }, 1);
+      const t = performance.now();
+      const lines = await highlight(code, lang);
+      const wall = performance.now() - t;
+      clearInterval(timer);
+      worst = Math.max(worst, performance.now() - last);
+      expect(wall, lang).toBeLessThan(500);
+      // The screen gets the event loop back well before a key press would feel lost.
+      expect(worst, lang).toBeLessThan(250);
+      expect(lines.map(plain).join("\n")).toBe(code);
+    }
+  });
+
+  it("blocks over 20 KB or 500 lines stay plain", async () => {
+    for (const code of ["const x = 1;\n".repeat(501).trimEnd(), "// " + "x".repeat(20_001)]) {
+      const lines = await highlight(code, "ts");
+      expect(lines.flat().every((s) => s.role === undefined)).toBe(true);
+      expect(lines.map(plain).join("\n")).toBe(code);
+      expect(codeLines(code, "ts").pending).toBe(false);
+    }
+  });
+
+  it("a failed highlight is kept as plain lines, not retried", async () => {
+    _setHighlighterFactory(() => Promise.reject(new Error("no engine")));
+    expect(highlightSync("let y = 1;", "ts")).toBeUndefined();
+    for (let i = 0; i < 50 && !highlightSync("let y = 1;", "ts"); i++) await tick(10);
+    const runs = _stats().runs;
+    expect(highlightSync("let y = 1;", "ts")!.map(plain)).toEqual(["let y = 1;"]);
+    await tick(30);
+    expect(_stats().runs).toBe(runs);
+  });
+
+  it("a block streaming in is highlighted at most every 250 ms and not kept with finished blocks", async () => {
+    await highlight("let warm = 1;", "ts");
+    _setHighlighterFactory(undefined);
+    const full = Array.from({ length: 40 }, (_, i) => `const v${i} = ${i};`).join("\n");
+    const start = performance.now();
+    let pending = true;
+    // A new piece every 10 ms for 400 ms.
+    for (let n = 1; n <= 40; n++) {
+      pending = codeLines(full.slice(0, Math.ceil((full.length * n) / 40)), "ts", true).pending;
+      await tick(10);
+    }
+    const elapsed = performance.now() - start;
+    expect(_stats().runs).toBeLessThanOrEqual(Math.ceil(elapsed / 250) + 1);
+    expect(_stats().cache).toBe(0);
+    expect(_stats().stream).toBeLessThanOrEqual(8);
+    // Once the closing fence arrives it is a finished block.
+    for (let i = 0; i < 100 && pending; i++) {
+      pending = codeLines(full, "ts", false).pending;
+      if (pending) await tick(20);
+    }
+    expect(pending).toBe(false);
+    expect(_stats().cache).toBe(1);
+    expect(codeLines(full, "ts", false).lines[0].find((s) => s.text === "const")?.role).toBe("code_keyword");
+  });
+
+  it("an unclosed block that stops growing ends up highlighted, and stays put", async () => {
+    const code = "let open = 1;";
+    expect(codeLines(code, "ts", true).pending).toBe(true);
+    for (let i = 0; i < 50 && codeLines(code, "ts", true).pending; i++) await tick(20);
+    const runs = _stats().runs;
+    const r = codeLines(code, "ts", true);
+    expect(r.pending).toBe(false);
+    expect(r.lines[0].find((s) => s.text === "let")?.role).toBe("code_keyword");
+    await tick(300);
+    expect(codeLines(code, "ts", true).pending).toBe(false);
+    expect(_stats().runs).toBe(runs);
   });
 
   it("the build check report names roles per language", async () => {

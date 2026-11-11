@@ -5,7 +5,7 @@
 //   ──────┼──────┼─────────
 //   a.ts  │   12 │ src/a.ts
 
-import { charWidth, clean, seg, textWidth, truncate, type Line } from "./lines";
+import { clean, graphemes, graphemeWidth, seg, textWidth, truncate, type Line } from "./lines";
 import { GLYPHS, type Glyphs } from "../theme/glyphs";
 
 export type Align = "left" | "right" | "center";
@@ -15,7 +15,8 @@ const GAP = 3;
 
 /**
  * Splits `s` into rows of at most `w` columns, breaking after spaces where it can and inside a
- * word where it must. A character wider than `w` (only when `w` is 1) becomes `?`.
+ * word where it must, never inside a grapheme (an emoji ZWJ sequence stays whole). A grapheme
+ * wider than `w` (only when `w` is 1) becomes `?`.
  */
 export function wrapText(s: string, w: number): string[] {
   const width = Math.max(1, w);
@@ -23,10 +24,10 @@ export function wrapText(s: string, w: number): string[] {
   let row = "";
   let used = 0;
   let lastSpace = -1;
-  const chars = [...s];
+  const chars = graphemes(s);
   for (let i = 0; i < chars.length; i++) {
     let ch = chars[i];
-    let cw = charWidth(ch.codePointAt(0)!);
+    let cw = graphemeWidth(ch);
     if (cw > width) {
       ch = "?";
       cw = 1;
@@ -95,7 +96,7 @@ export function renderTable(rows: string[][], align: Align[], width: number, g: 
   if (cols === 0) return [];
   const cells = rows.map((r) => Array.from({ length: cols }, (_, i) => clean(r[i] ?? "").trim()));
   const natural = Array.from({ length: cols }, (_, i) => Math.max(1, ...cells.map((r) => textWidth(r[i]))));
-  const min = Array.from({ length: cols }, (_, i) => Math.max(1, ...cells.map((r) => Math.max(0, ...[...r[i]].map((ch) => charWidth(ch.codePointAt(0)!))))));
+  const min = Array.from({ length: cols }, (_, i) => Math.max(1, ...cells.map((r) => Math.max(0, ...graphemes(r[i]).map(graphemeWidth)))));
   const w = fitColumns(natural, min, width);
   const bar = { text: ` ${g.vbar} `, style: { role: "border", dim: true } as const };
   const out: Line[] = [];
