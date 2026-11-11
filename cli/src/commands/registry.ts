@@ -25,6 +25,8 @@ export interface CommandCtx {
   showPermissions(): void;
   /** `/theme`: the theme picker. */
   openThemePicker(): void;
+  /** `/sessions`: the earlier sessions in this folder. */
+  openSessionPicker(): void;
   /** `/config`: the settings in effect; `reload` reloads them first. */
   showConfig(reload?: boolean): void;
   /** Sends `text` as a user turn, shown in the transcript as `shown`. */
@@ -41,9 +43,10 @@ export interface HelpKeys {
   newline: string;
   stop: string;
   details: string;
+  sessions?: string;
 }
 
-const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab" };
+const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab", sessions: "Ctrl+R" };
 
 export interface CommandDef {
   /** Without the slash; `folder:name` for a file in a sub-folder. */
@@ -84,6 +87,7 @@ export function builtinCommands(): CommandDef[] {
   return [
     b("model", "choose the model", (_a, ctx) => ctx.openModelPicker()),
     b("new", "start a fresh session in this folder", (_a, ctx) => ctx.newSession()),
+    b("sessions", "list earlier sessions in this folder; Enter resumes", (_a, ctx) => ctx.openSessionPicker()),
     b("init", "write an AGENTS.md for this project", (_a, ctx) => ctx.sendPrompt(INIT_PROMPT, "/init"), { idle: true }),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
     b("theme", "choose the colour theme (previews as you move)", (_a, ctx) => ctx.openThemePicker()),
@@ -101,7 +105,7 @@ const keysHelp = (k: HelpKeys) => [
   "Keys:",
   `  ${k.submit} send · ${k.newline} or a trailing \\ adds a line · ${k.stop} stops the reply`,
   `  / lists the commands · PgUp/PgDn or the mouse wheel scroll · ${k.details} shows thinking and diffs`,
-  "  Ctrl+C twice quits · hold Shift to select text with the mouse",
+  `  ${k.sessions ?? "Ctrl+R"} opens earlier sessions · Ctrl+C twice quits · hold Shift to select text with the mouse`,
 ];
 
 /** /help: the built-ins, then the custom commands, each with its description, then the keys in effect. */

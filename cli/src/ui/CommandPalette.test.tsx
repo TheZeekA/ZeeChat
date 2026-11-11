@@ -118,7 +118,7 @@ describe("the palette in the app", () => {
     await tick(30);
     expect(lastFrame()).toContain("/model");
     // (Eight rows: the built-ins fill them; custom commands follow below.)
-    expect(lastFrame()).toContain("/exit");
+    expect(lastFrame()).toContain("/sessions");
     stdin.write("he");
     await tick(30);
     expect(lastFrame()).toContain("/help");
