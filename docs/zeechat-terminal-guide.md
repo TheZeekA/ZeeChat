@@ -1,6 +1,6 @@
 # ZeeChat in the terminal: the complete guide
 
-This guide covers `zeechat`, the coding agent that comes with ZeeChat for Windows. It explains how to start it, what you see on screen, every key and command, the settings file option by option, permissions, providers, custom commands, themes and MCP servers. It ends with troubleshooting and a one-page quick reference.
+This guide covers `zeechat`, the coding agent that comes with ZeeChat for Windows. It explains how to start it, what you see on screen, every key and command, saved sessions, undo, agents and compaction, the settings file option by option, permissions, providers, custom commands, themes and MCP servers. It ends with troubleshooting and a one-page quick reference.
 
 Everything here describes the version in this repository. Features that are planned but not built yet are listed only in [Coming later](#16-coming-later).
 
@@ -13,7 +13,7 @@ Everything here describes the version in this repository. Features that are plan
 3. [The screen](#3-the-screen)
 4. [Keys](#4-keys)
 5. [Slash commands and the command palette](#5-slash-commands-and-the-command-palette)
-6. [Talking to the agent](#6-talking-to-the-agent)
+6. [Talking to the agent](#6-talking-to-the-agent): including [sessions](#sessions-carrying-on-later), [undo and redo](#undo-and-redo), [agents](#agents-build-plan-and-your-own) and [compaction](#compaction)
 7. [Project instructions (AGENTS.md)](#7-project-instructions-agentsmd)
 8. [The settings file](#8-the-settings-file)
 9. [Permissions in depth](#9-permissions-in-depth)
@@ -102,6 +102,8 @@ zeechat config path [--config <path>]
 | `--model <provider>/<model>` | Starts with this model. `<provider>` is the provider's name or id as the desktop app shows it, or the key of a provider in the settings file. `<model>` is the model id. |
 | `--theme <name>` | Uses this colour theme for this run only. It is not saved. |
 | `--config <path>` | Uses this settings file instead of the project's own. A relative path is taken from the current folder. |
+| `-c`, `--continue` | Carries on the most recent session of this folder (see [Sessions](#sessions-carrying-on-later)). |
+| `--session <id>` | Carries on that session. The start of its id is enough (at least 6 characters, and only one session may match). Not together with `-c`. |
 | `-v`, `--version` | Prints the version and exits. |
 | `-h`, `--help` | Prints the usage and exits. |
 
@@ -112,6 +114,8 @@ zeechat --model "My Ollama/qwen3:8b"
 zeechat --model=OpenRouter/qwen/qwen3-coder
 zeechat --theme paper
 zeechat --config .\test-settings.json
+zeechat -c
+zeechat --session 3f9a1c
 ```
 
 Put the model in quotes when the provider name has spaces. A model id may contain `/` itself (as in `qwen/qwen3-coder`); ZeeChat tries every split.
@@ -155,7 +159,7 @@ When a file doesn't exist it says so, for example `global   (none; zeechat confi
 | Code | Meaning |
 |---|---|
 | 0 | Normal exit (`/exit`, or Ctrl+C twice), or you answered *No* to the first-visit question (`zeechat: not trusted; nothing was done in <folder>.`). |
-| 1 | Something failed: the backend couldn't start, the shell couldn't be found, no models were found, and so on. |
+| 1 | Something failed: the backend couldn't start, the shell couldn't be found, no models were found, `--session` named no session (or several), a session file couldn't be read, and so on. |
 | 2 | A command-line mistake, `--model` named an unknown model, or the terminal isn't interactive. |
 | 130 | You pressed Ctrl+C at the trust screen, or the program was interrupted from outside. |
 
@@ -181,7 +185,7 @@ From top to bottom the screen has four parts: the **header**, the **transcript**
 ───────────────────────────────────────────────────────────────────────────────
  > Ask anything, or type /help
 ───────────────────────────────────────────────────────────────────────────────
- / commands · @ files · Esc stop                             18% · 23.4k tokens
+ Shift+Tab plan · / commands · @ files · Esc stop           18% · 23.4k tokens
 ```
 
 (This sketch is simplified. Colours and symbols depend on your theme and console.)
@@ -199,7 +203,7 @@ From top to bottom the screen has four parts: the **header**, the **transcript**
   - the repository's own git settings contain only common, harmless sections (no filters, includes, partial-clone or unknown sections, which could make git run programs).
 
   Otherwise the branch shows without a mark. This is on purpose: running git in a copied repository can run programs that repository brings with it. See [Troubleshooting](#the-git-mark--is-missing).
-- **`build`** is the name of the agent. There is only one agent in this version.
+- **`build`** is the name of the agent in use: `build`, `plan` (read-only), or one of your own (see [Agents](#agents-build-plan-and-your-own)). Each has its own colour.
 - The header is refreshed after every reply.
 
 ### The welcome view
@@ -210,7 +214,7 @@ A new session starts with the ZeeChat logo (or just `◆ ZeeChat` in windows nar
 - **Instructions**: the project instruction files in use (see [Project instructions](#7-project-instructions-agentsmd)),
 - **MCP servers**: the MCP servers that started,
 - **Settings**: how many providers came from the settings file,
-- four tips: `/ commands`, `@ files`, `/theme looks`, `Ctrl+C twice to quit`.
+- five tips: `/ commands`, `@ files`, `Shift+Tab plan mode`, `/theme looks`, `Ctrl+C twice to quit`.
 
 Any warnings from your settings files appear as notices just below.
 
@@ -265,7 +269,7 @@ Where you type. It starts with `>` and shows `Ask anything, or type /help` when 
 
 ### The footer
 
-On the left: `/ commands · @ files · Esc stop`, or a passing hint such as `Press Ctrl+C again to exit`. On the right, once the first reply has come back: how much of the model's context window is in use, like `18% · 23.4k tokens` (or just `23.4k tokens` when the window size isn't known). ZeeChat never shows a cost.
+On the left: `Shift+Tab plan · / commands · @ files · Esc stop` (the first part names the agent Shift+Tab switches to next), or a passing hint such as `Press Ctrl+C again to exit`. On the right, once the first reply has come back: how much of the model's context window is in use, like `18% · 23.4k tokens` (or just `23.4k tokens` when the window size isn't known). ZeeChat never shows a cost.
 
 The footer names your stop key: change `keybinds.stop` and it says, for example, `Ctrl+Q stop`. `/help` shows all your keys.
 
@@ -332,6 +336,7 @@ The `>` marks the selected choice. It starts on **2. Use safe settings only**.
 - `shell.program` or `shell.env`,
 - a provider, or hiding one of the desktop's providers (`disabled_providers`),
 - a custom command that names an `agent` (in the settings file or in a `.zeechat\commands\*.md` file's front matter),
+- a custom agent with an `allow` rule in its `permissions` (in the settings file or in a `.zeechat\agents\*.md` file's front matter),
 - an `{env:NAME}` placeholder anywhere, or a `{file:path}` placeholder pointing outside the project folder,
 - `plugins`, and `lsp` / `formatter` entries that name a command (these do nothing yet, but they still need trust).
 
@@ -366,6 +371,9 @@ To forget that you trusted a folder, close `zeechat` and remove that folder's en
 | **Mouse wheel** | Scroll the transcript (`tui.scroll_speed` lines per step). |
 | **Shift + drag** | Select text with the mouse (while mouse scrolling is on, plain dragging doesn't select). |
 | **Ctrl+C** | Press twice within 2 seconds to quit. The first press shows *Press Ctrl+C again to exit*. |
+| **Ctrl+R** | Open the list of earlier sessions (`/sessions`). *(change with `keybinds.sessions`)* |
+| **Ctrl+Z** | With an **empty** box: undo the agent's last file changes (`/undo`). *(change with `keybinds.undo`)* |
+| **Shift+Tab** | Switch to the next agent: build, plan, your own. *(change with `keybinds.agent_cycle`)* |
 | **/** | At the start of the box: opens the command palette. |
 | **@** | At the start of a word: opens the file picker. |
 
@@ -392,13 +400,15 @@ To forget that you trusted a folder, close `zeechat` and remove that folder's en
 
 These keys are fixed. Changing `keybinds.submit` doesn't change them, so they work the same everywhere.
 
-### In /model, /permissions, /theme and /config
+### In /model, /permissions, /theme, /config and /sessions
 
 | View | Keys |
 |---|---|
 | `/model` | Type to filter, Backspace, Up/Down/Tab, PgUp/PgDn, Enter picks, Esc cancels. |
 | `/permissions` | Up/Down/Tab, PgUp/PgDn, `d` removes a saved rule (on `auto-approve (saved)`: turns auto-approve off), Esc closes. |
 | `/theme` | Up/Down/Tab (and PgUp/PgDn) preview, Enter keeps, Esc goes back to the theme you had. |
+| `/sessions` | Up/Down/Tab, PgUp/PgDn move, Enter opens, `/` filters by title, `d` deletes (then `y`/`n`), Esc closes. |
+| Undo question | Up/Down/Tab, Enter answers *Restore anyway*, *Skip this file* or *Cancel*; Esc is *Cancel*. |
 | `/config` | Up/Down/PgUp/PgDn scroll, `e` edit your file, `p` edit the project file, `r` reload, Esc closes. |
 
 ### Changing keys
@@ -420,14 +430,14 @@ With this example, Enter adds a new line and Ctrl+S sends.
 
 **Keys you can use:** `enter`, `escape` (or `esc`), `tab`, `shift+tab`, `ctrl+<letter>`, `alt+enter`, `pageup`, `pagedown`, `up`, `down`. Case and spaces don't matter (`Ctrl + S` works). `return` means `enter`.
 
-**What can be changed now:** `submit`, `newline`, `stop`, `details`. The settings `sessions` (default `ctrl+r`), `undo` (default `ctrl+z`) and `agent_cycle` (default `shift+tab`) are checked and kept for features that come later; they do nothing yet, and until then their default keys are free for the other actions (for example `"stop": "ctrl+z"` works).
+**What can be changed:** `submit`, `newline`, `stop`, `details`, `sessions` (default `ctrl+r`), `undo` (default `ctrl+z`, used in an empty box) and `agent_cycle` (default `shift+tab`).
 
 **Refused keys** (each gives one warning, and that action keeps its default):
 
 - `ctrl+c`: it always stops and quits.
 - `ctrl+a`, `ctrl+e`, `ctrl+h`, `ctrl+u`: editing keys in the message box.
 - `up`, `down`, `pageup`, `pagedown` for `submit`, `newline` or `details`: they move the cursor or scroll.
-- A key another action already has (its default, or a key you gave it). The defaults of the not-yet-built actions (`sessions`, `undo`, `agent_cycle`) don't count unless you set those actions yourself. Of two actions you gave the same key, the one earlier in the list `submit`, `newline`, `stop`, `details`, `sessions`, `undo`, `agent_cycle` keeps it.
+- A key another action already has (its default, or a key you gave it). Of two actions you gave the same key, the one earlier in the list `submit`, `newline`, `stop`, `details`, `sessions`, `undo`, `agent_cycle` keeps it.
 - Anything not in the list above.
 
 Note: `ctrl+i` is the same key as Tab and `ctrl+m` the same as Enter.
@@ -444,6 +454,13 @@ Type a command at the start of the message box and press Enter. Commands are not
 |---|---|
 | `/model` | Opens the model picker. Every enabled provider's models, grouped by provider; providers from the settings file are marked `(settings)`. Your pick applies from the next message, is remembered for the next start, and is shown as a notice (`Model: …`). |
 | `/new` | Starts a fresh session in the same folder: empty conversation, project instructions read again, and approvals given "for this session" forgotten. Saved "Always allow" rules stay. |
+| `/sessions` | Lists this folder's earlier sessions; Enter opens one. Same as **Ctrl+R**. See [Sessions](#sessions-carrying-on-later). |
+| `/undo` | Puts back the files the agent changed in its last turn and removes that turn from the conversation. Same as **Ctrl+Z** in an empty box. Only when no reply is running. See [Undo and redo](#undo-and-redo). |
+| `/redo` | Re-applies what `/undo` took back. Only when no reply is running. |
+| `/export` | Saves this session as a Markdown file in the folder (it asks like an edit). Only when no reply is running. |
+| `/compact` | Summarises the older part of the conversation to free up context. Only when no reply is running. See [Compaction](#compaction). |
+| `/plan`, `/build` | Switch to the read-only plan agent, or back to the build agent. |
+| `/agent` | Lists the agents and which one is in use; `/agent <name>` switches. Same as **Shift+Tab** (which goes to the next one). See [Agents](#agents-build-plan-and-your-own). |
 | `/init` | Asks the agent to study the project and write a concise `AGENTS.md` in the project root (or improve the one that's there). It's an ordinary request: you approve the file change as usual. Only when no reply is running. |
 | `/permissions` | Lists every permission rule in effect and where it comes from; removes rules saved with "Always allow". See [The /permissions view](#the-permissions-view). |
 | `/auto`, `/auto on`, `/auto off` | Shows, turns on or turns off auto-approve for this project (trusted folders only): actions run without asking, except paths outside the folder and what your settings' `deny` and `ask` rules cover. Read [Auto-approve mode](#auto-approve-mode) and its risks first. |
@@ -457,7 +474,7 @@ Your own commands appear after these (see [Custom commands](#11-custom-commands)
 
 **Text that only looks like a command.** A message like `/foo bar`, where `foo` isn't a command, isn't sent. You see *Unknown command /foo. Type /help for the list.* Text such as `/src/app.ts is broken` (a slash followed by a path) is not a command, so it is sent to the model as usual.
 
-**While a reply is running**, `/init` and custom commands (which send a message) aren't run. You see *A reply is still running: wait for it, or press Esc to stop it.* and your text stays in the box. The other commands work at any time.
+**While a reply is running**, `/init`, `/undo`, `/redo`, `/export`, `/compact` and custom commands (which send a message) aren't run. You see *A reply is still running: wait for it, or press Esc to stop it.* and your text stays in the box. The other commands work at any time.
 
 ### The command palette
 
@@ -494,7 +511,7 @@ The agent has these tools. It decides which to use; you see each use as a tool l
 
 Shell output keeps its start and end when it is long (about 30,000 characters; `tool_output.max_bytes` changes this). If a command times out or you press Esc, ZeeChat stops the command and every program it started.
 
-When the conversation becomes too long for the model's context window, earlier messages are summarised automatically and you see *Earlier messages were summarised to make room in the context window.*
+When the conversation becomes too long for the model's context window, earlier messages are summarised automatically (see [Compaction](#compaction)); if a request still doesn't fit you see *Earlier messages were summarised to make room in the context window.* The [plan agent](#agents-build-plan-and-your-own) has only the read-only tools.
 
 ### Approvals (permission prompts)
 
@@ -586,6 +603,136 @@ There is no other way to attach files in the terminal.
 ### Stopping a reply
 
 Press **Esc** (or your `keybinds.stop` key). This stops the model, any command that is running (and everything it started), and any open permission prompt (which counts as a denial). The transcript shows `⊘ Stopped`. Your next message continues the same conversation.
+
+### Sessions: carrying on later
+
+Every conversation is saved as a **session** as soon as you send the first message, one JSON file per session, kept per project folder in `%APPDATA%\com.zeechat.app\cli\sessions\`. A session holds the messages, the model and the agent you were using. Nothing in it is a secret: keys and header values are masked before anything is written.
+
+**Starting where you left off:**
+
+| How | What happens |
+|---|---|
+| `zeechat -c` (or `--continue`) | Opens the most recently used session of this folder. With none, you see *No earlier session in this folder to continue; starting a new one.* and a new session starts. |
+| `zeechat --session <id>` | Opens that session. The start of the id is enough when it is at least 6 characters and only one session of this folder starts with it. |
+| `/sessions` or **Ctrl+R** | Opens the list of this folder's sessions inside the running screen. |
+
+`-c` and `--session` can't be used together. A `--session` id that matches nothing stops with `zeechat: no session "<id>" in this folder`; one that matches several stops with `zeechat: "<id>" matches more than one session in this folder; give more of the id.` Both exit with code 1. A session's id is its file name without `.json`.
+
+A resumed session shows its transcript, then the notice `Resumed "<title>" (N messages).` It uses the model it was left on (an explicit `--model` wins). If that model is no longer set up you get *The model … from that session isn't available; using …*. It also goes back to the agent it was left in.
+
+**The `/sessions` list** shows the newest first: the title, how long ago it was used, the model, the number of messages, and `open` for the one in this window.
+
+| Key | Action |
+|---|---|
+| Up / Down, Tab, PgUp / PgDn | Move. |
+| Enter | Open the session (not while a reply is running). The one you were in is closed, as with `/new`. |
+| `/` | Filter by title: type, Backspace edits, Esc clears the filter. |
+| `d` | Delete the highlighted session, after `Delete "<title>"? y/n`. Its undo history goes with it. The session open in this window can't be deleted (*That session is open; start a /new one first.*). |
+| Esc | Close the list. |
+
+**Titles.** After the first reply, ZeeChat asks the model for a title of at most six words, in the background: `small_model` if you set one, else the model of the session. If that fails, the first line you typed is used.
+
+**`/export`** writes the session as a Markdown file in the folder, named `zeechat-<date>-<title words>.md` (never over an earlier export: `-2`, `-3` … are added). It is an ordinary file write, so it asks like an edit does, shows the text as a diff and follows your permission rules. You see `Exported to <name>.`, `Export cancelled.` or, with nothing said yet, `Nothing to export yet.`
+
+**Clearing out.** Sessions that haven't been used for `sessions.keep_days` days (default 90) are deleted when `zeechat` starts, for the folder you start in; the notice is `Removed N sessions older than D days.` A session you are resuming is never removed.
+
+### Undo and redo
+
+Before the agent changes a file, ZeeChat keeps a copy of how it was. `/undo` (or **Ctrl+Z** with an empty message box) puts those files back. `/redo` brings the agent's version back.
+
+- **What's covered:** files the agent changed with its own edit and write tools, including files it created (undo removes them).
+- **What isn't:** what shell commands did (a build, `git checkout`, a script that rewrites files), changes made by MCP tools, and your own edits. If the turn ran commands, you see *This turn also ran commands; their effects are not undone: …* with the commands listed.
+- **What `/undo` does:** it takes the most recent turn that changed files, puts those files back, and removes that turn (and any later ones, which changed nothing) from the conversation, so the model no longer remembers them. Your message from that turn is put back in the message box so you can change it and send it again. Repeat `/undo` to go back another turn. The notice names the files: `Undid: src/a.ts, src/b.ts.`
+- **What `/redo` does:** it re-applies the last undo: the files and the removed messages. Sending a new message ends that chance (the history is different now).
+- **Only when no reply is running.** Otherwise: *A reply is still running: wait for it, or press Esc to stop it.*
+
+**If you changed a file by hand.** ZeeChat never overwrites your own edits unasked. If a file no longer holds what the agent left, a prompt shows the difference and asks, for each such file, *`<file>` was changed by hand after the agent's edit. Put back the version from before the turn?*
+
+| Choice | Effect |
+|---|---|
+| Restore anyway | Put the old version back, replacing your edit. |
+| Skip this file | Leave that file as it is (`Skipped (changed by hand): …`). |
+| Cancel (or Esc) | Change nothing at all: no file, and the conversation stays as it was. |
+
+Every file is asked about **before anything is written**, so Cancel really does nothing. A file you deleted by hand since is not brought back; it is reported with the reason. A file that can't be written (it became a folder, say) is reported as `Couldn't restore <file>: <why>.` and the others are still put back.
+
+**Turning it off and storage.** `"snapshots": false` stops the recording; then `/undo` says *Undo is off ("snapshots": false in the settings).* The copies are kept in `%APPDATA%\com.zeechat.app\cli\snapshots\`, per folder and session. Each project folder may use up to **500 MB**; when it goes over, the undo history of the oldest sessions is removed first, with one notice (*Snapshot storage over 500 MB: removed undo history of older sessions.*). Deleting a session removes its history too.
+
+### Agents: build, plan and your own
+
+An **agent** decides which tools the model has and what it is told to do. The header shows the one in use (`build · <model>`).
+
+- **build** is the usual agent: it reads, edits files and runs commands, asking as described in [Approvals](#approvals-permission-prompts).
+- **plan** is read-only. It investigates and writes a numbered plan and **cannot change anything**: it has no edit or write tool, no MCP tools, and its shell runs only these read-only commands: `git status`, `git diff`, `git log`, `dir`, `Get-ChildItem` and `Get-Content`. Even those run only when every part of the command starts with one of them **and** one of your `allow` rules (or a saved first-words *Always allow* approval) already allows it. It never prompts, and an exact-command approval or auto-approve doesn't count. Anything else is refused, and the model is told to ask you to switch to build. A plan ends by asking you to *Switch to build (Shift+Tab) when you're happy*.
+
+**Switching.** The switch applies from your next message (a running reply keeps its agent).
+
+| How | Effect |
+|---|---|
+| **Shift+Tab** *(change with `keybinds.agent_cycle`)* | The next agent: build, plan, then your own, then round again. The footer shows what it will switch to. |
+| `/plan`, `/build` | Switch to that agent. |
+| `/agent` | Lists the agents and which one is in use. |
+| `/agent <name>` | Switches to that agent. |
+
+The header shows the agent's name in its own colour (the theme roles `agent_build` and `agent_plan`; your own agents use the accent colour). A new session starts in `build`, or in the agent named by `default_agent` in your settings (an unknown name gives *default_agent "x" isn't an agent here; using build.*). A resumed session goes back to its own agent, and `/new` keeps the agent you are in.
+
+**Your own agents.** Describe one in the settings file under `agents`, or as a Markdown file:
+
+| Where | Whose |
+|---|---|
+| `agents` in your settings file | Yours, for every folder. |
+| `%APPDATA%\com.zeechat.app\cli\agents\<name>.md` | Yours, for every folder. |
+| `agents` in the project's settings file | The project's. |
+| `.zeechat\agents\<name>.md` in the project folder | The project's. |
+
+The file name without `.md` is the agent's name (lower case; letters, digits, `.`, `-`, `_`). Later rows win over earlier ones, as for commands. `build` and `plan` can't be replaced, and `explore` and `general` are kept for sub-agents (a clash gives a warning and the agent is skipped). A project agent with the same name as one of **yours** replaces it only when the folder is trusted (with a notice); otherwise yours stays.
+
+A file starts with a front matter block of `key: value` lines between two `---` lines, then the prompt:
+
+```markdown
+---
+description: Reviews changes without touching them
+mode: primary
+model: My Ollama/qwen3:8b
+temperature: 0.2
+max_steps: 20
+tools: {"edit": false, "write": false}
+permissions: {"shell": {"git diff*": "allow", "git log*": "allow"}}
+---
+You are a careful reviewer. Read the code that changed, point out bugs and risks,
+and suggest fixes. Don't change any files yourself.
+```
+
+| Key | Meaning |
+|---|---|
+| `description` | Shown by `/agent`. |
+| `mode` | `primary` or `all` (the default): Shift+Tab and `/agent` can switch to it. `subagent` is for the sub-agents that come later: it can't be switched to now. |
+| `model` | `<provider>/<model>` this agent uses. If it isn't available, a notice appears once and the session's model is used. |
+| `temperature` | A number from 0 to 2 for this agent's requests. |
+| `max_steps` | How many tool rounds (a round is one set of tool calls) the agent may use before it must answer. Default 200. |
+| `tools` | JSON on **one line**, tool name to `true`/`false`. `false` takes a tool away from this agent. A name may use `*` (`"mcp__*": false` switches every MCP tool off). It can only take tools away: it can't give plan an edit tool. |
+| `permissions` | JSON on **one line**, the same shape as the [`permissions`](#permissions) setting. The rules apply while this agent is in use, together with your other rules; `deny` still wins. |
+| *(the text after the second `---`)* | The agent's instructions, added after ZeeChat's own and the project's `AGENTS.md`. |
+
+A file with a wrong value is skipped with a warning that names the key. In the settings file the same fields go in an object (see [`agents`](#agents)). An agent file or entry is picked up at the next `/new` or start.
+
+**Trust.** A project's agents load even when the folder isn't trusted, but their `allow` rules are dropped until you trust it. The trust screen lists a project agent file or entry that has allow rules (see [The trust screen](#the-trust-screen)). A custom command's `agent` makes that one command run as that agent for its turn only, while the screen's own agent stays as it was.
+
+### Compaction
+
+A long conversation eventually fills the model's context window. ZeeChat then **summarises the older messages** and keeps the recent ones word for word, so the agent still knows what happened. Your transcript on screen doesn't change, and the summary is saved with the session.
+
+- **Automatically:** before a message is sent, if the conversation plus tools plus your message would come within the buffer of the window (by default 15%), the older part is summarised first. You see *Compacted N earlier messages into a summary.* If the summary can't be made you see *Couldn't summarise the earlier messages (…); carrying on without.* and the message is sent anyway.
+- **By hand:** `/compact` does it now (only when no reply is running; Esc stops it). With nothing old enough you see *Nothing to compact yet.*
+- **What is kept:** whole turns from the end, at least `keep_tokens` worth (default 15000, and always the last turn). The summary is written by `small_model` if you set one, else the session's model.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `compaction.auto` | `true` | `false` turns off summarising; a full window then just drops the oldest messages. `/compact` still works. |
+| `compaction.keep_tokens` | `15000` | How much of the most recent conversation is kept as it is. |
+| `compaction.buffer` | `"15%"` | How much room to keep free: a percentage of the window or a number of tokens. |
+
+If a summary covered a turn that `/undo` removes, the summary goes with it, and `/redo` brings it back.
 
 ---
 
@@ -730,7 +877,7 @@ Rules for `{file:path}`:
 
 Several placeholders and normal text can be mixed: `"Bearer {env:TOKEN}"`.
 
-Placeholders are filled in everywhere except under `agents`, `lsp`, `formatter` and `plugins` (those sections aren't used yet).
+Placeholders are filled in everywhere except under `agents`, `lsp`, `formatter` and `plugins`: text there is used as written, so don't put `{env:}` or `{file:}` in an agent's `prompt` (put the prompt in an agent's Markdown file instead).
 
 **In a project that isn't trusted:**
 
@@ -744,7 +891,7 @@ Every value that came from a placeholder (4 characters or longer) is treated as 
 
 Every option is optional. Durations are written `"250ms"`, `"30s"`, `"2m"`, `"1h"` (decimals allowed, e.g. `"1.5s"`), or as a number of milliseconds; zero isn't allowed.
 
-Options marked **not used yet** are accepted (so a file written for a later version still loads) but do nothing in this version.
+Options marked **not used yet** (`lsp`, `formatter`, `plugins` and the MCP server `timeout`) are accepted, so a file written for a later version still loads, but do nothing in this version.
 
 #### `$schema`
 
@@ -760,11 +907,19 @@ Options marked **not used yet** are accepted (so a file written for a later vers
 
 #### `small_model`
 
-*Text.* **Not used yet** (planned for summaries and session titles).
+*Text, `<provider name or id>/<model id>`. Default: none.* The model for summaries (`/compact` and automatic compaction) and for session titles. Without it, or when it isn't available, the session's own model does these jobs. Sub-agents will use it too, later.
+
+```jsonc
+{ "small_model": "My Ollama/qwen3:1.7b" }
+```
 
 #### `default_agent`
 
-*Text.* **Not used yet.** The agent is always `build` in this version.
+*Text. Default: `build`.* The agent a new session starts in: `build`, `plan` or the name of one of your own agents that can be switched to. An unknown name gives a warning and `build`. See [Agents](#agents-build-plan-and-your-own).
+
+```jsonc
+{ "default_agent": "plan" }
+```
 
 #### `disabled_providers`
 
@@ -837,7 +992,7 @@ Options marked **not used yet** are accepted (so a file written for a later vers
 | `template` | **required**: text | The message to send. |
 | `description` | text | Shown in the palette and `/help`. Default: the template's first line. |
 | `model` | text | `<provider>/<model>` for this command's message only. |
-| `agent` | text | Stored for later versions; not used yet. In a project file it needs trust. |
+| `agent` | text | The agent that runs this command's message (this turn only; the agent you are in doesn't change). In a project file it needs trust. |
 
 ```jsonc
 {
@@ -849,7 +1004,36 @@ Options marked **not used yet** are accepted (so a file written for a later vers
 
 #### `agents`
 
-*Object.* **Not used yet** (custom agents come later). `allow` rules inside an agent's `permissions` still need trust in a project file.
+*Object of named agents.* Your own agents (see [Agents](#agents-build-plan-and-your-own)). The name is the key; `build`, `plan`, `explore` and `general` can't be used.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `description` | text | Shown by `/agent`. |
+| `mode` | `"primary"`, `"subagent"`, `"all"` | Default `"all"`. `primary` and `all` can be switched to; `subagent` is for sub-agents, which come later. |
+| `model` | text | `<provider>/<model>` this agent uses. |
+| `prompt` | text | Instructions added after ZeeChat's own and the project's. |
+| `tools` | object of true/false | `false` takes a tool away (`"edit": false`, `"mcp__*": false`). |
+| `permissions` | object | Rules while this agent is in use; same shape as [`permissions`](#permissions). |
+| `temperature` | number 0 to 2 | The model's temperature for this agent. |
+| `max_steps` | whole number ≥ 1 | Tool rounds before the agent must answer. Default 200. |
+
+```jsonc
+{
+  "agents": {
+    "reviewer": {
+      "description": "Reviews changes without touching them",
+      "mode": "primary",
+      "temperature": 0.2,
+      "max_steps": 20,
+      "tools": { "edit": false, "write": false },
+      "permissions": { "shell": { "git diff*": "allow" } },
+      "prompt": "You are a careful reviewer. Point out bugs and risks; don't change files."
+    }
+  }
+}
+```
+
+In a project file, `allow` rules inside an agent's `permissions` need trust (the agent still loads without them). Agents can also be Markdown files.
 
 #### `shell`
 
@@ -910,7 +1094,11 @@ Details:
 
 #### `compaction`
 
-*Object: `auto` (true/false), `keep_tokens` (whole number), `buffer` (number or `"15%"`).* **Not used yet.** Earlier messages are always summarised automatically when the context window fills up.
+*Object: `auto` (true/false), `keep_tokens` (whole number), `buffer` (number or `"15%"`).* When and how earlier messages are summarised. Defaults: `auto` `true`, `keep_tokens` `15000`, `buffer` `"15%"`. See [Compaction](#compaction).
+
+```jsonc
+{ "compaction": { "auto": true, "keep_tokens": 20000, "buffer": "10%" } }
+```
 
 #### `tool_output`
 
@@ -927,7 +1115,19 @@ Details:
 
 #### `snapshots`
 
-*true/false.* **Not used yet** (undo comes later).
+*true/false. Default: `true`.* `false` stops ZeeChat keeping copies of the files the agent changes, so `/undo` and `/redo` don't work. See [Undo and redo](#undo-and-redo).
+
+```jsonc
+{ "snapshots": false }
+```
+
+#### `sessions`
+
+*Object: `keep_days` (whole number ≥ 1). Default: 90.* Sessions of a folder not used for this many days are deleted when `zeechat` starts there. See [Sessions](#sessions-carrying-on-later).
+
+```jsonc
+{ "sessions": { "keep_days": 30 } }
+```
 
 #### `theme`
 
@@ -958,7 +1158,7 @@ Details:
 
 #### `keybinds`
 
-*Object of key names.* `submit` (default `enter`), `newline` (`ctrl+j`), `stop` (`escape`), `details` (`tab`). `sessions` (`ctrl+r`), `undo` (`ctrl+z`) and `agent_cycle` (`shift+tab`) are reserved for later. See [Changing keys](#changing-keys).
+*Object of key names.* `submit` (default `enter`), `newline` (`ctrl+j`), `stop` (`escape`), `details` (`tab`). `sessions` (`ctrl+r`), `undo` (`ctrl+z`, in an empty box) and `agent_cycle` (`shift+tab`). See [Changing keys](#changing-keys).
 
 ```jsonc
 { "keybinds": { "submit": "ctrl+s", "newline": "enter" } }
@@ -1050,6 +1250,28 @@ This is a realistic global settings file. Copy what you need. (API keys come fro
     "disabled": ["Filesystem"]
   },
 
+  // A small model for summaries and session titles; the agent a new session starts in.
+  "small_model": "My Ollama/qwen3:1.7b",
+  "default_agent": "build",
+
+  // A read-only reviewer you can switch to with Shift+Tab.
+  "agents": {
+    "reviewer": {
+      "description": "Reviews changes without touching them",
+      "temperature": 0.2,
+      "max_steps": 20,
+      "tools": { "edit": false, "write": false },
+      "prompt": "You are a careful reviewer. Point out bugs and risks; don't change files."
+    }
+  },
+
+  // Summarise older messages at 85% of the window, keeping the latest 15000 tokens.
+  "compaction": { "auto": true, "keep_tokens": 15000, "buffer": "15%" },
+
+  // Undo copies on; delete sessions not used for 90 days.
+  "snapshots": true,
+  "sessions": { "keep_days": 90 },
+
   // How much of a file or command output the model sees.
   "tool_output": { "max_lines": 2000, "max_bytes": 262144 },
 
@@ -1064,7 +1286,7 @@ This is a realistic global settings file. Copy what you need. (API keys come fro
   },
 
   // Keys.
-  "keybinds": { "submit": "enter", "newline": "ctrl+j", "stop": "escape", "details": "tab" }
+  "keybinds": { "submit": "enter", "newline": "ctrl+j", "stop": "escape", "details": "tab", "sessions": "ctrl+r", "undo": "ctrl+z", "agent_cycle": "shift+tab" }
 }
 ```
 
@@ -1410,7 +1632,7 @@ Front matter keys:
 
 - `description`: shown in the command palette and `/help`. Without it, the template's first line is used (cut to 60 characters).
 - `model`: `<provider>/<model>` for this command's message only; the session's model doesn't change. If it isn't available you get a notice and the current model is used.
-- `agent`: stored for later versions; not used yet. In a project's command file it needs trust (and is dropped without it).
+- `agent`: the agent that runs this command's message (this turn only). In a project's command file it needs trust (and is dropped without it).
 
 Values may be in quotes.
 
@@ -1567,7 +1789,7 @@ A project's themes are only colours, so they load whether or not the folder is t
   | `diff_add`, `diff_remove`, `diff_add_bg`, `diff_remove_bg` | Diff text and backgrounds. |
   | `code_keyword`, `code_string`, `code_comment`, `code_number`, `code_function` | Code colouring. |
   | `selection` | Selected items. |
-  | `agent_build`, `agent_plan` | The agent name in the header (`agent_plan` is for later). |
+  | `agent_build`, `agent_plan` | The agent name in the header (build, plan). Your own agents use `accent`. |
 
 - Each role is one of:
   - a hex colour: `"#FF1744"`,
@@ -1647,7 +1869,9 @@ MCP changes in a settings file apply only after restarting `zeechat`. All server
   | `trust.json` | Folders you trusted (the first-visit *Yes* too), and what you trusted in them. |
   | `permissions.json` | Your "Always allow" approvals, per folder. |
   | `state.json` | The model you used last, and which one-time tips were shown. |
-  | `sessions\` | Each terminal conversation, saved as a JSON file (there is no way to reopen one yet). |
+  | `sessions\` | Each terminal conversation, saved as a JSON file per folder; `-c`, `--session` and `/sessions` reopen them. |
+  | `snapshots\` | Copies of files before the agent changed them, for `/undo` (at most 500 MB per folder). |
+  | `agents\` | Your custom agents (`*.md`). |
 
   Delete any of them to reset that part.
 - **A new folder is asked about once.** `zeechat` does nothing in a folder until you answer *Yes* to the first-visit trust question. That answer covers the folder and its subfolders, except in your user folder or a drive root, where it covers only that folder.
@@ -1755,6 +1979,22 @@ The branch is shown, but the clean/dirty mark needs all of this:
 
 If you chose *Use safe settings only*, the mark is off for that session.
 
+### `zeechat: no session "…" in this folder`
+
+Sessions belong to the folder you start in. Start `zeechat` in the project the session was made in, and check the id against `/sessions`, or against the file names in `%APPDATA%\com.zeechat.app\cli\sessions\`. An id must be at least 6 characters (unless it is the whole id) and must pick only one session. A session not used for `sessions.keep_days` days (default 90) has been deleted.
+
+### `/undo` says "Nothing to undo", or doesn't put a file back
+
+`/undo` covers only files the agent changed with its edit and write tools, in the turns still in this conversation. It says *Undo is off* when `"snapshots"` is `false`. A file you changed by hand after the agent asks you first, and a file you deleted by hand is reported but not brought back. What a command did (for example `git checkout`, or a script that wrote files) is never undone; the notice lists those commands. If the project's snapshot storage went over 500 MB, the oldest sessions' history was removed.
+
+### The plan agent refuses a command
+
+Plan runs only `git status`, `git diff`, `git log`, `dir`, `Get-ChildItem` and `Get-Content`, and only when an `allow` rule in your settings (for example `"Get-Content*": "allow"`) or a saved first-words *Always allow* already allows it. It never asks. Switch to build (Shift+Tab) for anything else.
+
+### `Thinking passed the model's reasoning budget; press Esc to stop it.`
+
+Some models think for a very long time. When the thinking passes the model's reasoning budget, a model run by llama-server is told to stop thinking and answer, with no notice. For other servers there is nothing ZeeChat can do but show this notice (once per reply): press Esc if you don't want to wait.
+
 ### Settings errors
 
 Notices at the top of the transcript name the file, the line and column, and the problem (see [Mistakes in the file](#mistakes-in-the-file)). Common ones:
@@ -1774,7 +2014,8 @@ To see what's in effect, use `/config`. Outside `zeechat`, `zeechat config path`
 - Is it in a project file that isn't trusted? Allow rules, providers, MCP servers and shell settings are skipped there.
 - Is it overridden? A project file beats your file; `--model` and `--theme` beat both. Lists are replaced, not added to.
 - Does it apply only after `/new` or a restart? See [Reloading](#reloading).
-- Is it one of the options that aren't used yet (`small_model`, `default_agent`, `agents`, `lsp`, `formatter`, `plugins`, `compaction`, `snapshots`, `mcp.servers.*.timeout`)?
+- Is it one of the options that aren't used yet (`lsp`, `formatter`, `plugins`, `mcp.servers.*.timeout`)?
+- Agents (`agents`, `default_agent`) apply at the next `/new` or start.
 
 ### The agent keeps asking about the same command
 
@@ -1800,17 +2041,13 @@ The model must support images (set up in the desktop app, or `"vision": true` on
 
 ## 16. Coming later
 
-These are planned but **not built yet**. The settings for some of them are already accepted (and ignored) so files written for a later version keep working.
+These are planned but **not built yet**. The settings for some of them are already accepted (and ignored) so files written for a later version keep working. Sessions, undo and redo, agents and compaction are no longer on this list: they are in [Talking to the agent](#6-talking-to-the-agent).
 
-- **Sessions and resume**: listing and reopening earlier conversations (`/sessions`, `Ctrl+R`). Conversations are already saved, but can't be reopened yet.
-- **Undo and redo** of the agent's file changes (`/undo`, `/redo`, `Ctrl+Z`, the `snapshots` setting).
-- **Agents**: a read-only *plan* agent next to *build*, switching with `Shift+Tab`, `/plan`, `/build`, `/agent`, custom agents (`agents`, `default_agent`, a command's `agent`).
-- **Sub-agents** the main agent can hand work to, and `small_model`.
+- **Sub-agents** the main agent can hand work to (an agent with `mode: "subagent"` is accepted but can't be used yet).
 - **Language servers** for code intelligence (`lsp`, `/lsp`).
 - **Formatters** run after edits (`formatter`).
 - **Plugins** (`plugins`, `/plugins`).
-- **Compaction controls**: `/compact` and the `compaction` settings.
-- `/export`, `/mcp`; instruction files from web addresses; MCP server start timeouts.
+- `/mcp`; instruction files from web addresses; MCP server start timeouts.
 
 ---
 
@@ -1824,6 +2061,8 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `zeechat --model "<provider>/<model>"` | Start with a model. |
 | `zeechat --theme <name>` | Use a theme for this run. |
 | `zeechat --config <file>` | Use this settings file instead of the project's. |
+| `zeechat -c` / `--continue` | Carry on this folder's last session. |
+| `zeechat --session <id>` | Carry on that session (6+ characters of its id). |
 | `zeechat config init [--project]` | Write a starter settings file (yours / this folder's). |
 | `zeechat config path` | Show which settings files are in effect. |
 | `zeechat --version` / `--help` | Version / usage. |
@@ -1840,6 +2079,9 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | PgUp/PgDn, mouse wheel | Scroll |
 | Shift + drag | Select text |
 | Ctrl+C twice | Quit |
+| Ctrl+R | Earlier sessions *(keybinds.sessions)* |
+| Ctrl+Z (empty box) | Undo the agent's last file changes *(keybinds.undo)* |
+| Shift+Tab | Next agent: build, plan, yours *(keybinds.agent_cycle)* |
 | `/` | Command palette |
 | `@` | File picker |
 | In prompts: Up/Down, Enter | Choose, answer |
@@ -1850,6 +2092,11 @@ These are planned but **not built yet**. The settings for some of them are alrea
 |---|---|
 | `/model` | Pick the model |
 | `/new` | Fresh session |
+| `/sessions` | Earlier sessions; Enter opens, `/` filters, `d` deletes |
+| `/undo`, `/redo` | Put back / re-apply the agent's last file changes |
+| `/compact` | Summarise older messages to free up context |
+| `/export` | Save the session as a Markdown file |
+| `/plan`, `/build`, `/agent [name]` | Switch agent (plan is read-only) |
 | `/init` | Write `AGENTS.md` |
 | `/permissions` | Rules in effect; `d` removes saved ones |
 | `/auto on`, `/auto off` | Auto-approve for this project (trusted folders) |
@@ -1868,6 +2115,8 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `%APPDATA%\com.zeechat.app\cli\AGENTS.md` | Your instructions |
 | `AGENTS.md`, `ZEECHAT.md` (`CLAUDE.md`) | Project instructions |
 | `…\cli\commands\*.md`, `.zeechat\commands\*.md` | Custom commands |
+| `…\cli\agents\*.md`, `.zeechat\agents\*.md` | Custom agents |
+| `…\cli\sessions\`, `…\cli\snapshots\` | Saved sessions, undo copies |
 | `…\cli\themes\*.json`, `.zeechat\themes\*.json` | Custom themes |
 | `…\cli\trust.json`, `…\cli\permissions.json` | Trusted folders, saved approvals |
 
@@ -1897,3 +2146,9 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `tui.show_thinking` / `diff_style` | `collapsed` / `unified` |
 | `tui.timestamps` / `ascii` | `false` / automatic |
 | `keybinds` submit / newline / stop / details | `enter` / `ctrl+j` / `escape` / `tab` |
+| `keybinds` sessions / undo / agent_cycle | `ctrl+r` / `ctrl+z` / `shift+tab` |
+| `default_agent` | `build` |
+| `compaction` auto / keep_tokens / buffer | `true` / `15000` / `"15%"` |
+| `snapshots` | `true` (undo on; 500 MB per folder) |
+| `sessions.keep_days` | `90` |
+| agent `max_steps` | `200` |
