@@ -27,6 +27,8 @@ export interface CommandCtx {
   openThemePicker(): void;
   /** `/sessions`: the earlier sessions in this folder. */
   openSessionPicker(): void;
+  /** `/export`: writes the session as Markdown into the folder (asks like an edit); shows the result as a notice. */
+  exportSession(): Promise<string>;
   /** `/config`: the settings in effect; `reload` reloads them first. */
   showConfig(reload?: boolean): void;
   /** Sends `text` as a user turn, shown in the transcript as `shown`. */
@@ -89,6 +91,7 @@ export function builtinCommands(): CommandDef[] {
     b("new", "start a fresh session in this folder", (_a, ctx) => ctx.newSession()),
     b("sessions", "list earlier sessions in this folder; Enter resumes", (_a, ctx) => ctx.openSessionPicker()),
     b("init", "write an AGENTS.md for this project", (_a, ctx) => ctx.sendPrompt(INIT_PROMPT, "/init"), { idle: true }),
+    b("export", "save this session as a Markdown file in the folder", async (_a, ctx) => ctx.notice(await ctx.exportSession()), { idle: true }),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
     b("theme", "choose the colour theme (previews as you move)", (_a, ctx) => ctx.openThemePicker()),
     b("config", "show the settings in effect; /config reload rereads the files", (a, ctx) => {

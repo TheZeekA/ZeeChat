@@ -431,7 +431,7 @@ describe("screen polish", () => {
     await type(stdin, "go");
     stdin.write("/");
     await tick(40);
-    expect(lastFrame()).toContain("/help");
+    expect(lastFrame()).toContain("/model"); // the palette lists only the first few commands
     stdin.write("\x1b[A");
     await tick(20);
     stdin.write("\x1b[A");
