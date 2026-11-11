@@ -167,6 +167,8 @@ describe("command lines", () => {
   it("finds commands by name, /quit as /exit", () => {
     const cmds = builtinCommands();
     expect(findCommand(cmds, "quit")?.name).toBe("exit");
+    expect(findCommand(cmds, "clear")?.name).toBe("new");
+    expect(findCommand(cmds, "CLEAR")?.name).toBe("new");
     expect(findCommand(cmds, "nope")).toBeUndefined();
   });
 

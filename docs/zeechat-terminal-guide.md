@@ -464,7 +464,7 @@ Type a command at the start of the message box and press Enter. Commands are not
 | Command | What it does |
 |---|---|
 | `/model` | Opens the model picker. Every enabled provider's models, grouped by provider; providers from the settings file are marked `(settings)`. Your pick applies from the next message, is remembered for the next start, and is shown as a notice (`Model: …`). |
-| `/new` | Starts a fresh session in the same folder: empty conversation, project instructions read again, and approvals given "for this session" forgotten. Saved "Always allow" rules stay. |
+| `/new` (or `/clear`) | Starts a fresh session in the same folder, ready for the next job: the screen is cleared, the model starts with an empty context, project instructions are read again, and approvals given "for this session" are forgotten. The model, agent and saved "Always allow" rules stay. The previous session is kept: reopen it with `/sessions` or `zeechat -c`. |
 | `/sessions` | Lists this folder's earlier sessions; Enter opens one. Same as **Ctrl+R**. See [Sessions](#sessions-carrying-on-later). |
 | `/undo` | Puts back the files the agent changed in its last turn and removes that turn from the conversation. Same as **Ctrl+Z** in an empty box. Only when no reply is running. See [Undo and redo](#undo-and-redo). |
 | `/redo` | Re-applies what `/undo` took back. Only when no reply is running. |
