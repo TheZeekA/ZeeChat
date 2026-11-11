@@ -6,7 +6,7 @@ import type { LoadedConfig } from "../config/load";
 import { pickModel } from "../config/model";
 import { CliState } from "../config/state";
 import { loadSettings } from "../settings/load";
-import { checkTrust, effectiveSettings, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./apply";
+import { checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./apply";
 import { TrustStore } from "./store";
 
 let root: string;
@@ -349,5 +349,17 @@ describe("resolveSettings", () => {
     expect(r.file).toBe(path.join(folder, ".zeechat", "commands"));
     await write(projectFile(), '{ "shell": { "program": "cmd" } }');
     expect((await checkTrust(await load(), folder, store)).file).toBe(projectFile());
+  });
+});
+
+describe("gitTrustedFor", () => {
+  const check = (f: string) => ({ folder: f }) as TrustCheck;
+  const storeOf = (...trusted: string[]) => ({ has: (f: string) => trusted.includes(f) });
+
+  it("trusted now or before runs git status; safe settings or never trusted do not", () => {
+    expect(gitTrustedFor({ outcome: "trusted", check: check("C:/p") }, storeOf(), "C:/p")).toBe(true);
+    expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf("C:/p"), "C:/p/sub")).toBe(true);
+    expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf(), "C:/p")).toBe(false);
+    expect(gitTrustedFor({ outcome: "safe", check: check("C:/p") }, storeOf("C:/p"), "C:/p")).toBe(false);
   });
 });

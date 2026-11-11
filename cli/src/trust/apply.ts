@@ -123,3 +123,13 @@ function sameParts(a: RiskyPart[], b: RiskyPart[]): boolean {
   const ids = (x: RiskyPart[]) => x.map(partId).sort().join("\n\n");
   return ids(a) === ids(b);
 }
+
+/**
+ * Whether the header may run `git status` (for the dirty mark) in `folder` (ruling R14): the user
+ * trusted the folder (now, or saved from before) and did not choose safe settings. Worked out again
+ * on every `/config reload`, since a reload can change the answer.
+ */
+export function gitTrustedFor(resolved: Pick<ResolvedSettings, "outcome" | "check">, store: Pick<TrustStore, "has">, folder: string): boolean {
+  if (resolved.outcome === "safe") return false;
+  return resolved.outcome === "trusted" || store.has(resolved.check.folder) || store.has(folder);
+}
