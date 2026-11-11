@@ -190,8 +190,9 @@ async function checkSettings(folder: string): Promise<number> {
 }
 
 async function main(argv: string[]): Promise<number> {
-  // Hidden, for checking a build: proves the bundled highlighter works inside the SEA.
-  if (argv[0] === "--dev-highlight") {
+  // Hidden, for checking a build (only with ZEECHAT_DEV=1): proves the bundled highlighter works
+  // inside the SEA.
+  if (argv[0] === "--dev-highlight" && process.env.ZEECHAT_DEV === "1") {
     process.stdout.write(await highlightReport());
     return 0;
   }

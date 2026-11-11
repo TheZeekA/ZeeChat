@@ -56,13 +56,16 @@ const plainInline = (text: string) =>
     .map((s) => s.text)
     .join("");
 
-/** A fenced code block: `┌ lang ───`, `│ ` before each (wrapped) line, `└───`; indented two. */
-function codeBox(code: string, lang: string | undefined, width: number, g: Glyphs, opts: MarkdownOptions): Line[] {
+/**
+ * A fenced code block: `┌ lang ───`, `│ ` before each (wrapped) line, `└───`; indented two.
+ * `open`: no closing fence yet (still streaming in), so it is highlighted less often.
+ */
+function codeBox(code: string, lang: string | undefined, width: number, g: Glyphs, opts: MarkdownOptions, open: boolean): Line[] {
   const border = { role: "border", dim: true } as const;
   const label = lang ? truncate(lang, Math.max(1, width - 8), g.ellipsis) : "";
   const head = label ? ` ${label} ` : "";
   const out: Line[] = [[seg(`  ${g.boxTop}`, border), ...(head ? [seg(head, { dim: true })] : []), seg(g.rule.repeat(Math.max(0, width - 3 - textWidth(head))), border)]];
-  const { lines, pending } = codeLines(code, lang);
+  const { lines, pending } = codeLines(code, lang, open);
   if (pending && opts.pending) opts.pending.value = true;
   for (const l of lines) for (const row of wrapLine(l, width - 4)) out.push([seg(`  ${g.vbar} `, border), ...row]);
   out.push([seg(`  ${g.boxBottom}${g.rule.repeat(Math.max(0, width - 3))}`, border)]);
@@ -85,7 +88,7 @@ export function markdownLines(md: string, g: Glyphs = GLYPHS.fancy, opts: Markdo
       const close = new RegExp(`^\\s*${f[1][0] === "`" ? "`" : "~"}{${f[1].length},}\\s*$`);
       const body: string[] = [];
       for (i++; i < src.length && !close.test(src[i]); i++) body.push(src[i]);
-      out.push(...codeBox(body.join("\n"), f[2] || undefined, width, g, opts));
+      out.push(...codeBox(body.join("\n"), f[2] || undefined, width, g, opts, i >= src.length));
       continue;
     }
     const aligns = line.includes("|") && i + 1 < src.length ? alignRow(src[i + 1]) : undefined;

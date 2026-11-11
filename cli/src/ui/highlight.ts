@@ -8,6 +8,7 @@
 // highlighted ones when they're ready (`codeLines`, `onHighlighted`).
 
 import type { HighlighterCore, LanguageRegistration, ThemeRegistrationRaw } from "shiki/core";
+import { EncodedTokenMetadata, INITIAL, type StateStack } from "shiki/textmate";
 import { clean, seg, type Line } from "./lines";
 import type { Role } from "../theme/roles";
 
@@ -174,40 +175,123 @@ export function _setHighlighterFactory(f: Factory | undefined): void {
   factory = f;
   created = undefined;
   cache.clear();
+  streamCache.clear();
   recent.length = 0;
   queue.clear();
+  if (streamTimer) clearTimeout(streamTimer);
+  streamTimer = undefined;
+  lastStream = 0;
+  runs = 0;
 }
 
-/** Above this, a block is shown plain: highlighting it would hold up the screen. */
-const MAX_CODE = 100_000;
+// Tokenizing runs on the main thread, and a crafted block can make TextMate regexes crawl (measured
+// before this limit: 98 KB of `<a a a` in TypeScript took 24 s in one call, keys dead meanwhile).
+// So a block is tokenized line by line, carrying the grammar state: each line has a time limit,
+// the work gives way to the event loop every CHUNK_MS, and after TOTAL_MS the remaining lines stay
+// plain. Bigger blocks aren't highlighted at all.
+/** Above either of these, a block is shown plain. */
+export const MAX_CODE = 20_000;
+export const MAX_CODE_LINES = 500;
+/** The longest the screen waits on tokenizing at a time. */
+export const CHUNK_MS = 50;
+/** One block's total tokenizing time; the lines after it stay plain. */
+export const TOTAL_MS = 250;
+/** TextMate's limit for one line (checked between regex matches). */
+const LINE_LIMIT_MS = 20;
+/** The same in a grammar's first block, while its regexes are being compiled. */
+const COLD_LINE_LIMIT_MS = 100;
+/** Lines longer than this are shown plain. */
+const MAX_LINE = 400;
 
 const cleanCode = (code: string) => code.replace(/\r\n?/g, "\n").split("\n").map(clean).join("\n");
 const plainLines = (code: string): Line[] => code.split("\n").map((l) => [seg(l)]);
+const tooBig = (text: string) => text.length > MAX_CODE || text.split("\n", MAX_CODE_LINES + 1).length > MAX_CODE_LINES;
 
-function tokenize(h: HighlighterCore, code: string, lang: Grammar): Line[] {
-  const tokens = h.codeToTokensBase(code, { lang, theme: ROLE_THEME.name!, tokenizeMaxLineLength: 2000, tokenizeTimeLimit: 500 });
-  const lines = tokens.map((line) => {
-    const out: Line = [];
-    for (const t of line) {
-      const role = ROLE_OF.get((t.color ?? "").toLowerCase());
-      const last = out[out.length - 1];
-      if (last && last.role === role) last.text += t.content;
-      else out.push(role ? seg(t.content, { role }) : seg(t.content));
-    }
-    return out.length ? out : [seg("")];
-  });
-  // shiki keeps every line, but be safe: never lose or invent text.
-  return lines.map((l) => l.map((s) => s.text).join("")).join("\n") === code ? lines : plainLines(code);
+/** One line's TextMate tokens (start offset, metadata pairs) as segments with roles. */
+function toLine(line: string, tokens: Uint32Array, colorMap: string[]): Line {
+  const out: Line = [];
+  for (let j = 0; j < tokens.length; j += 2) {
+    const text = line.slice(tokens[j], j + 2 < tokens.length ? tokens[j + 2] : line.length);
+    if (!text) continue;
+    const role = ROLE_OF.get((colorMap[EncodedTokenMetadata.getForeground(tokens[j + 1])] ?? "").toLowerCase());
+    const last = out[out.length - 1];
+    if (last && last.role === role) last.text += text;
+    else out.push(role ? seg(text, { role }) : seg(text));
+  }
+  // Be safe: never lose or invent text.
+  return out.map((s) => s.text).join("") === line ? out : [seg(line)];
 }
+
+const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
+
+async function tokenize(h: HighlighterCore, code: string, lang: Grammar): Promise<Line[]> {
+  const { colorMap } = h.setTheme(ROLE_THEME.name!);
+  const grammar = h.getLanguage(lang);
+  const src = code.split("\n");
+  const out: Line[] = [];
+  let state: StateStack = INITIAL;
+  let spent = 0;
+  let chunkStart = performance.now();
+  for (let i = 0; i < src.length; i++) {
+    const line = src[i];
+    let now = performance.now();
+    if (spent + (now - chunkStart) > TOTAL_MS) {
+      out.push(...src.slice(i).map((l) => [seg(l)]));
+      break;
+    }
+    if (now - chunkStart > CHUNK_MS) {
+      spent += now - chunkStart;
+      await yieldToLoop();
+      now = chunkStart = performance.now();
+    }
+    if (line === "" || line.length > MAX_LINE) {
+      out.push([seg(line)]);
+      continue;
+    }
+    // A grammar's regexes are compiled on first use, which eats into a line's limit: a grammar's
+    // first block gets a longer limit, and one more try.
+    const cold = !warmed.get(h)?.has(lang);
+    const limit = cold ? COLD_LINE_LIMIT_MS : LINE_LIMIT_MS;
+    let r = grammar.tokenizeLine2(line, state, limit);
+    if (r.stoppedEarly && cold) r = grammar.tokenizeLine2(line, state, limit);
+    state = r.ruleStack;
+    out.push(r.stoppedEarly ? [seg(line)] : toLine(line, r.tokens, colorMap));
+  }
+  if (!warmed.has(h)) warmed.set(h, new Set());
+  warmed.get(h)!.add(lang);
+  return out;
+}
+
+/** Grammars that have tokenized a block (their common regexes are compiled). */
+const warmed = new WeakMap<HighlighterCore, Set<Grammar>>();
 
 // ---- results, for the screen ----
 
+/** Finished (closed) blocks, least recently used first. */
 const cache = new Map<string, Line[]>();
 const CACHE_MAX = 300;
+/** Blocks still streaming in (no closing fence yet): only their latest few texts. */
+const streamCache = new Map<string, Line[]>();
+const STREAM_CACHE_MAX = 8;
 /** The latest results, to show a block that is still growing (streaming) without flicker. */
 const recent: Array<{ lang: Grammar; code: string; lines: Line[] }> = [];
 const RECENT_MAX = 16;
 const keyOf = (code: string, lang: Grammar) => `${lang}\0${code}`;
+
+function cacheGet(map: Map<string, Line[]>, key: string): Line[] | undefined {
+  const hit = map.get(key);
+  if (hit) {
+    map.delete(key);
+    map.set(key, hit);
+  }
+  return hit;
+}
+
+function cachePut(map: Map<string, Line[]>, key: string, lines: Line[], max: number): void {
+  map.delete(key);
+  map.set(key, lines);
+  if (map.size > max) map.delete(map.keys().next().value!);
+}
 
 let version = 0;
 const listeners = new Set<() => void>();
@@ -221,13 +305,13 @@ export function onHighlighted(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
-function store(code: string, lang: Grammar, lines: Line[]): void {
-  const key = keyOf(code, lang);
-  if (cache.has(key)) return;
-  cache.set(key, lines);
-  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
-  recent.unshift({ lang, code, lines });
-  if (recent.length > RECENT_MAX) recent.pop();
+/** Keeps a result (a failure's plain lines too, so it isn't tried again) and tells the screen. */
+function store(code: string, lang: Grammar, lines: Line[], streaming: boolean): void {
+  cachePut(streaming ? streamCache : cache, keyOf(code, lang), lines, streaming ? STREAM_CACHE_MAX : CACHE_MAX);
+  if (lines.some((l) => l.some((s) => s.role))) {
+    recent.unshift({ lang, code, lines });
+    if (recent.length > RECENT_MAX) recent.pop();
+  }
   version++;
   for (const fn of listeners) {
     try {
@@ -238,43 +322,79 @@ function store(code: string, lang: Grammar, lines: Line[]): void {
   }
 }
 
-/**
- * The code (cleaned of control characters, tabs as spaces) as lines with roles. Unknown language,
- * oversized code or any failure: plain lines. Never throws.
- */
-export async function highlight(code: string, lang: string | undefined): Promise<Line[]> {
-  const text = cleanCode(code);
-  const g = grammarFor(lang);
-  if (!g || text.length > MAX_CODE) return plainLines(text);
-  const hit = cache.get(keyOf(text, g));
-  if (hit) return hit;
+let runs = 0;
+/** Tests: how many blocks were tokenized, and how many results each cache holds. */
+export const _stats = () => ({ runs, cache: cache.size, stream: streamCache.size });
+
+/** Tokenizes (within the budget); any failure gives plain lines. */
+async function compute(text: string, g: Grammar): Promise<Line[]> {
+  runs++;
   try {
     const h = await highlighter();
-    if (!h) return plainLines(text);
-    const lines = tokenize(h, text, g);
-    store(text, g, lines);
-    return lines;
+    return h ? await tokenize(h, text, g) : plainLines(text);
   } catch {
     return plainLines(text);
   }
 }
 
-const queue = new Map<string, { code: string; lang: Grammar }>();
-let draining = false;
+/**
+ * The code (cleaned of control characters, tabs as spaces) as lines with roles. Unknown language,
+ * oversized code or any failure: plain lines; past the time budget, the rest of the lines plain.
+ * Never throws.
+ */
+export async function highlight(code: string, lang: string | undefined): Promise<Line[]> {
+  const text = cleanCode(code);
+  const g = grammarFor(lang);
+  if (!g || tooBig(text)) return plainLines(text);
+  const key = keyOf(text, g);
+  const hit = cacheGet(cache, key);
+  if (hit) return hit;
+  const lines = await compute(text, g);
+  if (!cache.has(key)) store(text, g, lines, false);
+  return lines;
+}
 
-/** Highlights queued blocks one per turn of the event loop, newest first, skipping superseded ones. */
+interface Job {
+  code: string;
+  lang: Grammar;
+  streaming: boolean;
+}
+const queue = new Map<string, Job>();
+let draining = false;
+/** When streaming blocks were last highlighted; they're done at most every STREAM_EVERY_MS. */
+let lastStream = 0;
+let streamTimer: NodeJS.Timeout | undefined;
+export const STREAM_EVERY_MS = 250;
+
+/**
+ * Highlights queued blocks one per turn of the event loop, newest first. A streaming block waits
+ * until STREAM_EVERY_MS have passed since the last one, and only its latest text is done (the
+ * shorter versions it replaced are dropped).
+ */
 function drain(): void {
   if (draining) return;
+  const jobs = [...queue.entries()];
+  const ready = jobs.filter(([, j]) => !j.streaming);
+  const wait = lastStream + STREAM_EVERY_MS - performance.now();
+  if (ready.length === 0 && jobs.length > 0 && wait > 0) {
+    streamTimer ??= setTimeout(() => {
+      streamTimer = undefined;
+      drain();
+    }, wait);
+    streamTimer.unref?.();
+    return;
+  }
+  const pick = ready.length ? ready[ready.length - 1] : jobs[jobs.length - 1];
+  if (!pick) return;
   draining = true;
   setImmediate(async () => {
     try {
-      const jobs = [...queue.entries()];
-      const [key, job] = jobs[jobs.length - 1] ?? [];
-      if (key === undefined || !job) return;
+      const [key, job] = pick;
       queue.delete(key);
-      // A block that grew while it waited: only its latest text is worth highlighting.
-      for (const [k, j] of jobs) if (j.lang === job.lang && j.code.length < job.code.length && job.code.startsWith(j.code)) queue.delete(k);
-      await highlight(job.code, job.lang);
+      for (const [k, j] of queue) if (j.lang === job.lang && j.code.length < job.code.length && job.code.startsWith(j.code)) queue.delete(k);
+      if (job.streaming) lastStream = performance.now();
+      const map = job.streaming ? streamCache : cache;
+      if (!map.has(key)) store(job.code, job.lang, await compute(job.code, job.lang), job.streaming);
     } finally {
       draining = false;
       if (queue.size) drain();
@@ -282,18 +402,24 @@ function drain(): void {
   });
 }
 
+function request(code: string, lang: Grammar, streaming: boolean): void {
+  const key = keyOf(code, lang);
+  if (queue.has(key)) return;
+  // A streaming block replaces its own earlier, shorter text in the queue.
+  if (streaming) for (const [k, j] of queue) if (j.streaming && j.lang === lang && code.startsWith(j.code)) queue.delete(k);
+  queue.set(key, { code, lang, streaming });
+  drain();
+}
+
 /** The highlighted lines if ready; else undefined, and highlighting starts. Unknown language: plain lines. */
 export function highlightSync(code: string, lang: string | undefined): Line[] | undefined {
   const text = cleanCode(code);
   const g = grammarFor(lang);
-  if (!g || text.length > MAX_CODE) return plainLines(text);
+  if (!g || tooBig(text)) return plainLines(text);
   const key = keyOf(text, g);
-  const hit = cache.get(key);
+  const hit = cacheGet(cache, key);
   if (hit) return hit;
-  if (!queue.has(key)) {
-    queue.set(key, { code: text, lang: g });
-    drain();
-  }
+  request(text, g, false);
   return undefined;
 }
 
@@ -320,17 +446,27 @@ export async function highlightReport(): Promise<string> {
 /**
  * Lines to draw for a code block now: highlighted when ready; while not, the highlighted lines of an
  * earlier, shorter version of the same block (a block still streaming in) for the lines that are
- * already complete, the rest plain. `pending`: a better result is on its way.
+ * already complete, the rest plain. `pending`: a better result is on its way. `streaming`: the
+ * block has no closing fence yet; it is highlighted at most every STREAM_EVERY_MS and its
+ * results aren't kept with the finished blocks'.
  */
-export function codeLines(code: string, lang: string | undefined): { lines: Line[]; pending: boolean } {
-  const ready = highlightSync(code, lang);
-  if (ready) return { lines: ready, pending: false };
+export function codeLines(code: string, lang: string | undefined, streaming = false): { lines: Line[]; pending: boolean } {
   const text = cleanCode(code);
   const g = grammarFor(lang);
+  if (!g || tooBig(text)) return { lines: plainLines(text), pending: false };
+  const key = keyOf(text, g);
+  const done = cacheGet(cache, key) ?? (streaming ? cacheGet(streamCache, key) : undefined);
+  if (done) return { lines: done, pending: false };
+  request(text, g, streaming);
+  return { lines: partial(text, g), pending: true };
+}
+
+/** The highlighted lines of the longest earlier version of `text` for its finished lines, the rest plain. */
+function partial(text: string, g: Grammar): Line[] {
   const all = plainLines(text);
   let best: (typeof recent)[number] | undefined;
   for (const r of recent) if (r.lang === g && text.startsWith(r.code) && (!best || r.code.length > best.code.length)) best = r;
-  if (!best) return { lines: all, pending: true };
+  if (!best) return all;
   const done = Math.max(0, best.lines.length - 1);
-  return { lines: [...best.lines.slice(0, done), ...all.slice(done)], pending: true };
+  return [...best.lines.slice(0, done), ...all.slice(done)];
 }

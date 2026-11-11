@@ -1,6 +1,6 @@
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
-import { StyledLines, clean, plain, wrapLine, seg, textWidth } from "./lines";
+import { StyledLines, clean, graphemes, plain, wrapLine, seg, textWidth } from "./lines";
 import { DEFAULT_THEME } from "../theme/builtin";
 import { themeColors } from "../theme/context";
 import { GLYPHS } from "../theme/glyphs";
@@ -114,7 +114,7 @@ describe("markdownLines", () => {
 function barColumns(line: string, bar: string): number[] {
   const out: number[] = [];
   let col = 0;
-  for (const ch of line) {
+  for (const ch of graphemes(line)) {
     if (ch === bar) out.push(col);
     col += textWidth(ch);
   }
@@ -146,6 +146,37 @@ describe("tables", () => {
     }
     // At 120 columns nothing needs to wrap: one row per table row plus the rule.
     expect(renderTable(rows, [...align], 140)).toHaveLength(rows.length + 1);
+  });
+
+  it("emoji sequences count as one two-column character and are never split", () => {
+    const family = "👨‍👩‍👧‍👦";
+    const flag = "🇳🇿";
+    expect(textWidth(family)).toBe(2);
+    expect(textWidth(flag)).toBe(2);
+    expect(textWidth("é")).toBe(1); // e + combining acute
+    const rows = [
+      ["who", "flag"],
+      [`${family}${family}${family} family`, flag],
+      ["plain", "x"],
+    ];
+    for (const width of [9, 12, 40]) {
+      const text = renderTable(rows, ["left", "center"], width).map(plain);
+      for (const l of text) expect(textWidth(l), `${width}: ${l}`).toBeLessThanOrEqual(width);
+      const bars = text.filter((l) => l.includes("│")).map((l) => barColumns(l, "│"));
+      for (const b of bars) expect(b, String(width)).toEqual(bars[0]);
+      // Each family stays whole.
+      const all = text.join("\n");
+      expect(all.split(family).length - 1, String(width)).toBe(3);
+      expect(all).toContain(flag);
+    }
+    expect(renderTable(rows, ["left", "center"], 40).map(plain)[2]).toBe(`${family}${family}${family} family │  ${flag} `);
+  });
+
+  it("ragged rows: missing cells are empty, extra cells add columns", () => {
+    const text = renderTable([["a", "b"], ["1"], ["x", "y", "zz"]], ["left", "right"], 40).map(plain);
+    expect(text).toEqual(["a │ b │   ", "──┼───┼───", "1 │   │   ", "x │ y │ zz"]);
+    const md = markdownLines("| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 | 4 |", GLYPHS.fancy, { width: 40 }).map(plain);
+    expect(md).toEqual(["a │ b │ c │  ", "──┼───┼───┼──", "1 │   │   │  ", "1 │ 2 │ 3 │ 4"]);
   });
 
   it("aligns cells left, right and centre", () => {
