@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ZSettings } from "../settings/schema";
 import { BUILD_PROMPT, PLAN_PROMPT } from "./prompts";
-import { loadAgents, primaryAgents } from "./registry";
+import { builtinAgents, checkDefaultAgent, loadAgents, primaryAgents } from "./registry";
 
 let tmp: string;
 let folder: string;
@@ -143,5 +143,18 @@ describe("loadAgents", () => {
     await put(path.join(globalDir(), "c.md"), "C\n"); // no mode: all
     const { agents } = await load();
     expect(primaryAgents(agents).map((a) => a.name)).toEqual(["build", "plan", "b", "c"]);
+  });
+});
+
+describe("checkDefaultAgent", () => {
+  const agents = [...builtinAgents(), { name: "helper", source: "settings", mode: "subagent", trusted: true } as never];
+  it("accepts unset and primary agents, case-insensitively", () => {
+    expect(checkDefaultAgent(agents, undefined)).toEqual({});
+    expect(checkDefaultAgent(agents, "Plan")).toEqual({});
+  });
+  it("an unknown or sub-agent name warns and means build", () => {
+    const want = { agent: "build", warning: 'default_agent "nope" isn\'t an agent here; using build.' };
+    expect(checkDefaultAgent(agents, "nope")).toEqual(want);
+    expect(checkDefaultAgent(agents, "helper").agent).toBe("build");
   });
 });

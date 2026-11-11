@@ -19,6 +19,8 @@ export interface WelcomeProps {
   model: string;
   folder: string;
   extras: WelcomeExtras;
+  /** The agent-cycle key as shown (default Shift+Tab). */
+  agentKey?: string;
 }
 
 /** Block letters for Z E E C H A T, 5 rows of 6 columns each. */
@@ -43,21 +45,21 @@ function logo(g: Glyphs): Line[] {
   });
 }
 
-const TIPS: Array<[key: string, what: string]> = [
+const tips = (agentKey: string): Array<[key: string, what: string]> => [
   ["/", "commands"],
   ["@", "files"],
-  ["Shift+Tab", "plan mode"],
+  [agentKey, "plan mode"],
   ["/theme", "looks"],
   ["Ctrl+C", "twice to quit"],
 ];
 
 /** The tips, packed into as few rows as fit `width` (one per row when narrow). */
-function tipLines(width: number): Line[] {
+function tipLines(width: number, agentKey: string): Line[] {
   const sep = "  ·  ";
   const rows: Line[] = [];
   let row: Line = [];
   let used = 0;
-  for (const [key, what] of TIPS) {
+  for (const [key, what] of tips(agentKey)) {
     const w = textWidth(`${key} ${what}`);
     if (row.length && 2 + used + sep.length + w > width) {
       rows.push(row);
@@ -76,7 +78,7 @@ function tipLines(width: number): Line[] {
   return rows;
 }
 
-export function welcomeLines({ width, model, folder, extras }: WelcomeProps, g: Glyphs): Line[] {
+export function welcomeLines({ width, model, folder, extras, agentKey = "Shift+Tab" }: WelcomeProps, g: Glyphs): Line[] {
   const out: Line[] = [[]];
   if (width >= LOGO_MIN_WIDTH) out.push(...logo(g));
   else out.push([seg("  "), seg(`${g.brand} ZeeChat`, { role: "accent", bold: true })]);
@@ -94,7 +96,7 @@ export function welcomeLines({ width, model, folder, extras }: WelcomeProps, g: 
     const shown = label === "Folder" ? middleTruncate(value, room, g.ellipsis) : truncate(value, room, g.ellipsis);
     out.push([seg(`  ${label.padEnd(labelW)}  `, { dim: true }), seg(shown, { role: "text" })]);
   }
-  out.push([], ...tipLines(width));
+  out.push([], ...tipLines(width, agentKey));
   return out;
 }
 
