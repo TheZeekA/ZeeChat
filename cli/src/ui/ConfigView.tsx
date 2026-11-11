@@ -39,7 +39,8 @@ const label = (s: SettingsSource) => `${s.scope}: ${s.path}`;
 
 /**
  * The merged settings as lines: each top-level key as `"key": <JSON>`, headed by a `// <scope>:
- * <file>` comment naming every file that sets it (or `built-in default`), then each file's own
+ * <file>` comment line per file it comes from (every file for a merged object, the last one for
+ * anything else; `built-in default` for none), then each file's own
  * `permissions` (never merged). An untrusted project counts only for what it applies (its safe
  * settings).
  */
@@ -48,8 +49,11 @@ export function renderConfig(settings: ZSettings, sources: SettingsSource[], sec
   const entries: Array<{ head: string; key: string; value: unknown }> = [];
   for (const [key, value] of Object.entries(settings as Record<string, unknown>)) {
     if (key === "$schema" || key === "permissions" || value === undefined) continue;
-    const from = applied.filter((a) => present(a.settings[key])).map((a) => label(a.src));
-    entries.push({ head: from.length ? from.join(" + ") : "built-in default", key, value });
+    let from = applied.filter((a) => present(a.settings[key])).map((a) => label(a.src));
+    // Only objects merge; a scalar or an array comes from the last file that sets it.
+    if (!isPlainObject(value)) from = from.slice(-1);
+    // One file per line, so a long path never hides the file after it.
+    entries.push({ head: from.length ? from.join("\n") : "built-in default", key, value });
   }
   for (const a of applied) {
     if (present(a.settings.permissions)) entries.push({ head: label(a.src), key: "permissions", value: a.settings.permissions });
@@ -57,9 +61,9 @@ export function renderConfig(settings: ZSettings, sources: SettingsSource[], sec
   const out: Line[] = [];
   let last: string | undefined;
   entries.forEach((e, i) => {
-    const head = maskSecrets(clean(e.head), secrets);
-    if (head !== last) out.push([seg(`// ${head}`, { dim: true })]);
-    last = head;
+    const head = e.head.split("\n").map((h) => maskSecrets(clean(h), secrets));
+    if (head.join("\n") !== last) for (const h of head) out.push([seg(`// ${h}`, { dim: true })]);
+    last = head.join("\n");
     const json = JSON.stringify(masked(e.value, secrets, e.key), null, 2).split("\n");
     json[0] = `${JSON.stringify(maskSecrets(e.key, secrets))}: ${json[0]}`;
     if (i < entries.length - 1) json[json.length - 1] += ",";

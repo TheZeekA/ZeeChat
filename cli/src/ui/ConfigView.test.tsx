@@ -46,11 +46,20 @@ describe("renderConfig", () => {
     const text = lines.join("\n");
     expect(text).toContain('// global: C:\\g.json\n"theme": "ocean",');
     expect(text).toContain("// project: C:\\p\\zeechat-terminal-settings.json\n\"model\": \"a/b\",");
-    // An object merged from several files names each.
-    expect(text).toContain("// global: C:\\g.json + project: C:\\p\\zeechat-terminal-settings.json\n\"tui\": {");
+    // An object merged from several files names each, one per line (a long path never hides the next).
+    expect(text).toContain("// global: C:\\g.json\n// project: C:\\p\\zeechat-terminal-settings.json\n\"tui\": {");
     expect(text).toContain('// built-in default\n"snapshots": true,');
     // Permissions are listed per file (they are never merged).
     expect(text).toContain('// project: C:\\p\\zeechat-terminal-settings.json\n"model": "a/b",\n"permissions": {\n  "shell": {\n    "npm test": "allow"\n  }\n}');
+  });
+
+  it("a value set in both files names only the file it comes from", () => {
+    const global = src("global", "C:\\g.json", { theme: "forest", instructions: ["a.md"] });
+    const project = src("project", "C:\\p\\zeechat-terminal-settings.json", { theme: "ocean", instructions: ["b.md"] });
+    const settings = mergeSettings([DEFAULTS, global.settings, project.settings]);
+    const text = renderConfig(settings, [global, project], new Set()).map((l) => plain(l).trimEnd()).join("\n");
+    expect(text).toContain('// project: C:\\p\\zeechat-terminal-settings.json\n"theme": "ocean",');
+    expect(text).not.toContain("// global: C:\\g.json\n");
   });
 });
 
