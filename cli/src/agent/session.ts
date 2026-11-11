@@ -13,6 +13,7 @@ import { contextLimitFor, requestParams } from "../../../src/engine/params";
 import { getAdapter, isLocalProvider } from "../../../src/engine/providers";
 import { runTurn, type LiveState, type RunnerDeps } from "../../../src/engine/runner";
 import { summarizeMessages } from "../../../src/engine/summarize";
+import { cleanTitle, fallbackTitle, generateTitle } from "../../../src/engine/title";
 import { enabledTools } from "../../../src/engine/tools/registry";
 import type { Tool } from "../../../src/engine/tools/types";
 import type { ContextSummary, Conversation, Message, Part, ProviderAdapter, ProviderKind } from "../../../src/engine/types";
@@ -23,7 +24,7 @@ import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
 import { resolveMentions, type ResolvedMentions } from "../mentions/resolve";
 import { maskSecrets } from "../settings/mask";
-import { SESSION_SCHEMA_VERSION } from "../sessions/store";
+import { SESSION_SCHEMA_VERSION, type StoredSession } from "../sessions/store";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import type { ZSettings } from "../settings/schema";
 import { outputCaps, type OutputCaps } from "../tools/common";
@@ -36,6 +37,8 @@ export interface SessionUi {
   onToolMessage(m: Message): void;
   onLive?(l: LiveState): void;
   onNotice(text: string): void;
+  /** Called once with the session's title (already masked) when it has been generated. */
+  onTitle?(title: string): void;
 }
 
 export interface SendOptions {
@@ -58,7 +61,13 @@ export interface AgentSessionOptions {
    */
   settings?: ZSettings;
   model: ModelRef;
+  /** Model for the title (settings `small_model`); the turn's model when unset or unavailable. */
+  smallModel?: ModelRef;
+  /** A stored session to carry on: keeps its id (and so its file), messages, title, summary and agent. */
+  resume?: StoredSession;
   dataDir: string;
+  /** Tests: a stand-in for the engine's generateTitle. */
+  titleFn?: typeof generateTitle;
   /** Tests: a stand-in for the engine's runTurn. */
   runTurn?: (deps: RunnerDeps) => Promise<Message>;
   /** Tests: adapters by provider kind (default: the engine's). */
@@ -116,7 +125,7 @@ function localDate(d: Date): string {
 }
 
 export class AgentSession {
-  readonly id = randomUUID();
+  readonly id: string;
   messages: Message[] = [];
   /** Output limits from settings `tool_output` (the tools use them; `@file` mentions will too). */
   readonly caps: OutputCaps;
@@ -134,9 +143,12 @@ export class AgentSession {
   private model: ModelRef;
   private summary: ContextSummary | undefined;
   /** Filled by later features (title after the first reply, the active agent, /compact); saved when set. */
-  private title: string | undefined;
+  private _title: string | undefined;
   private agent: string | undefined;
   private compacted: ContextSummary | undefined;
+  /** The title request in flight (dispose waits for it) and its abort. */
+  private titling: Promise<void> | undefined;
+  private titleAbort: AbortController | undefined;
   private abort: AbortController | undefined;
   private running: Promise<unknown> = Promise.resolve();
   private writing: Promise<unknown> = Promise.resolve();
@@ -158,7 +170,16 @@ export class AgentSession {
       for (const v of Object.values(p.cfg.headers ?? {})) if (v) this.secrets.add(v);
     }
     this.now = opts.now ?? Date.now;
-    this.createdAt = this.now();
+    const resume = opts.resume;
+    this.id = resume?.id ?? randomUUID();
+    this.createdAt = resume?.createdAt ?? this.now();
+    if (resume) {
+      this.messages = [...resume.messages];
+      this._title = resume.title;
+      this.summary = resume.summary;
+      this.compacted = resume.compacted;
+      this.agent = resume.agent;
+    }
     this.model = { ...opts.model };
     this.systemPrompt = buildAgentSystemPrompt({
       folder: opts.folder,
@@ -187,6 +208,11 @@ export class AgentSession {
       }),
     ];
     this.file = path.join(sessionDir(opts.dataDir, opts.folder), `${this.id}.json`);
+  }
+
+  /** The session's title (undefined until generated after the first reply). */
+  get title(): string | undefined {
+    return this._title;
   }
 
   get currentModel(): ModelRef {
@@ -285,6 +311,7 @@ export class AgentSession {
       onToolMessage: (m) => ui.onToolMessage(this.masked(m)),
       ...(ui.onLive ? { onLive: ui.onLive } : {}),
       onNotice: (t) => ui.onNotice(this.mask(t)),
+      ...(ui.onTitle ? { onTitle: (t: string) => ui.onTitle!(this.mask(t)) } : {}),
     };
   }
 
@@ -310,10 +337,50 @@ export class AgentSession {
       timer.unref?.();
     });
     try {
-      await Promise.race([this.running.then(() => this.writing), limit]);
+      await Promise.race([this.running.then(() => this.titling).then(() => this.writing), limit]);
     } finally {
       clearTimeout(timer);
+      // A title request that outlived the wait must not write after exit.
+      this.titleAbort?.abort();
     }
+  }
+
+  /**
+   * After the first reply: asks the small model (else the turn's) for a title in the background,
+   * so send() never waits for it. Falls back to the first user line. Masked before it is kept.
+   */
+  private startTitle(ui: SessionUi, model: ModelRef, conv: Conversation): void {
+    if (this._title || this.titling || !this.messages.some((m) => m.role === "assistant")) return;
+    const { config } = this.opts;
+    const entry =
+      (this.opts.smallModel && config.providers.find((p) => p.cfg.id === this.opts.smallModel!.providerId && p.cfg.models.some((x) => x.id === this.opts.smallModel!.modelId))) ||
+      config.providers.find((p) => p.cfg.id === model.providerId);
+    const modelId = entry && entry.cfg.id === this.opts.smallModel?.providerId ? this.opts.smallModel.modelId : model.modelId;
+    if (!entry) return;
+    const first = this.messages.find((m) => m.role === "user");
+    const text = first?.parts.map((p) => (p.type === "text" ? p.text : "")).join("").trim() ?? "";
+    const abort = new AbortController();
+    this.titleAbort = abort;
+    const { cfg, apiKey } = entry;
+    const run = async (): Promise<void> => {
+      let title = "";
+      try {
+        const { numCtx, keepAlive, reasoning } = requestParams(cfg, modelId, config.settings, conv);
+        const adapter = (this.opts.adapterFor ?? getAdapter)(cfg.kind);
+        title = cleanTitle(await (this.opts.titleFn ?? generateTitle)(adapter, cfg, apiKey, modelId, text, abort.signal, { numCtx, keepAlive, reasoning }));
+      } catch {
+        title = "";
+      }
+      if (!title) title = fallbackTitle(text);
+      title = this.mask(title);
+      if (this._title || abort.signal.aborted) return;
+      this._title = title;
+      ui.onTitle?.(title);
+      await this.trySave(ui);
+    };
+    this.titling = run().finally(() => {
+      if (this.titleAbort === abort) this.titleAbort = undefined;
+    });
   }
 
   private async turn(text: string, ui: SessionUi, opts: SendOptions): Promise<void> {
@@ -415,6 +482,7 @@ export class AgentSession {
     } finally {
       await this.trySave(ui);
     }
+    this.startTitle(ui, model, conv);
   }
 
   /**
@@ -523,7 +591,7 @@ export class AgentSession {
         providerId: this.model.providerId,
         modelId: this.model.modelId,
         ...(this.agent ? { agent: this.agent } : {}),
-        ...(this.title ? { title: this.title } : {}),
+        ...(this._title ? { title: this._title } : {}),
         ...(this.summary ? { summary: this.summary } : {}),
         ...(this.compacted ? { compacted: this.compacted } : {}),
         tokens: { input, output },
