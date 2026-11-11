@@ -51,9 +51,33 @@ export function charWidth(cp: number): number {
   return 1;
 }
 
+const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : undefined;
+
+/**
+ * The user-perceived characters of `s` (grapheme clusters: an emoji ZWJ sequence, a flag, a letter
+ * with its combining marks, each one), so none is split across rows or cells.
+ */
+export function graphemes(s: string): string[] {
+  if (/^[\x20-\x7e]*$/.test(s) || !segmenter) return [...s];
+  return Array.from(segmenter.segment(s), (x) => x.segment);
+}
+
+/**
+ * Terminal columns of one grapheme: as its widest code point, but 2 for an emoji sequence (joined
+ * with ZWJ, with VS16 or a skin tone, a keycap, a flag), as terminals and Ink draw them.
+ */
+export function graphemeWidth(g: string): number {
+  const cps = [...g].map((c) => c.codePointAt(0)!);
+  if (cps.length === 1) return charWidth(cps[0]);
+  if (cps.some((c) => c === 0x200d || c === 0xfe0f || c === 0x20e3 || (c >= 0x1f3fb && c <= 0x1f3ff))) return 2;
+  if (cps.filter((c) => c >= 0x1f1e6 && c <= 0x1f1ff).length >= 2) return 2;
+  return Math.max(0, ...cps.map(charWidth));
+}
+
 export function textWidth(s: string): number {
+  if (/^[\x20-\x7e]*$/.test(s)) return s.length;
   let w = 0;
-  for (const ch of s) w += charWidth(ch.codePointAt(0)!);
+  for (const g of graphemes(s)) w += graphemeWidth(g);
   return w;
 }
 
@@ -62,8 +86,8 @@ export function truncate(s: string, width: number, ellipsis = "…"): string {
   if (textWidth(s) <= width) return s;
   let out = "";
   let w = 0;
-  for (const ch of s) {
-    const cw = charWidth(ch.codePointAt(0)!);
+  for (const ch of graphemes(s)) {
+    const cw = graphemeWidth(ch);
     if (w + cw > width - textWidth(ellipsis)) break;
     out += ch;
     w += cw;
@@ -81,7 +105,7 @@ export const clean = (s: string) => s.replace(/\t/g, "  ").replace(/[\x00-\x08\x
 export function wrapLine(line: Line, width: number, indent = 0): Line[] {
   const w = Math.max(4, width);
   const cells: Array<{ ch: string; w: number; s: Seg }> = [];
-  for (const s of line) for (const ch of clean(s.text)) cells.push({ ch, w: charWidth(ch.codePointAt(0)!), s });
+  for (const s of line) for (const ch of graphemes(clean(s.text))) cells.push({ ch, w: graphemeWidth(ch), s });
   const rows: Line[] = [];
   let start = 0;
   let first = true;
