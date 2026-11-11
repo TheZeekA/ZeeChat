@@ -105,8 +105,16 @@ export class Gate implements PermissionGate {
     return [...new Set(this.savedFolders.flatMap((f) => this.store.mcpRules(f)))];
   }
 
+  /** The active agent's `permissions` (spec "Agents"), evaluated with the settings layers. */
+  private agentLayer: RuleLayer | undefined;
+
+  /** The settings layers and the agent's: deny anywhere wins, allow only from a trusted layer. */
+  private get allLayers(): RuleLayer[] {
+    return this.agentLayer ? [...this.layers, this.agentLayer] : this.layers;
+  }
+
   private check(tool: RuleTool, subject: string): RuleHit {
-    return evaluate(tool, subject, this.layers, this.powershell);
+    return evaluate(tool, subject, this.allLayers, this.powershell);
   }
 
   /** The settings files' rules changed (`/config reload`): they apply from the next check on. */
@@ -114,10 +122,34 @@ export class Gate implements PermissionGate {
     this.layers = layers;
   }
 
-  /** Every active rule: the settings files' (allow rules only from trusted files), then the saved ones. */
+  /**
+   * The active agent's rules (undefined: none). They merge with the settings rules: a deny from
+   * either side still wins, and an untrusted agent's allow rules never count.
+   */
+  setAgentLayer(layer: RuleLayer | undefined): void {
+    this.agentLayer = layer;
+  }
+
+  /**
+   * Whether `command` would run without a prompt: PowerShell only, no deny or ask rule matches,
+   * and every part is allowed by a settings (or agent) allow rule or a saved approval. Session
+   * approvals don't exist for shell commands. Never prompts; false when the command can't be split.
+   */
+  wouldAllowShell(command: string): boolean {
+    if (!this.powershell) return false;
+    const hit = this.check("shell", command);
+    if (hit.effect === "deny" || hit.effect === "ask") return false;
+    const parts = splitCommand(command);
+    if (!parts || parts.length === 0) return false;
+    if (hit.effect === "allow") return true;
+    const saved = this.savedShell();
+    return parts.every((p) => isAllowed(p, saved) || this.check("shell", p).effect === "allow");
+  }
+
+  /** Every active rule: the settings files' and the agent's (allow rules only from trusted ones), then the saved ones. */
   listRules(): ListedRule[] {
     const out: ListedRule[] = [];
-    for (const layer of this.layers) {
+    for (const layer of this.allLayers) {
       for (const e of ruleEntries(layer)) {
         if (e.effect === "allow" && (!layer.trusted || isRefusedAllow(e))) continue;
         out.push({ tool: e.tool, pattern: e.pattern, effect: e.effect, source: layer.source, saved: false });
@@ -270,7 +302,7 @@ export class Gate implements PermissionGate {
    * It depends only on the rules, never on what a search found (that would reveal hidden files).
    */
   hasReadLimits(): boolean {
-    return this.layers.some((l) => ruleEntries(l).some((e) => e.tool === "read" && e.effect !== "allow"));
+    return this.allLayers.some((l) => ruleEntries(l).some((e) => e.tool === "read" && e.effect !== "allow"));
   }
 
   /** Allows without queueing unless a rule denies (refused) or asks (prompts, once or deny). */
