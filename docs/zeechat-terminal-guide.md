@@ -71,7 +71,7 @@ zeechat --version
    zeechat
    ```
 
-3. If the project has a ZeeChat settings file that can run programs, you see the **trust screen** first (see [The trust screen](#the-trust-screen)). Most folders don't have one, so you go straight to the main screen.
+3. The first time you start `zeechat` in a folder, it asks **Do you trust the files in this folder?** (see [The trust screen](#the-trust-screen)). If the folder has a ZeeChat settings file that can run programs, you see the longer trust screen instead. After you answer *Yes*, you go straight to the main screen every time you start in that folder or any folder under it.
 4. The main screen shows the ZeeChat logo, the folder, the model, and a few tips. Type a request and press **Enter**:
 
    ```
@@ -154,7 +154,7 @@ When a file doesn't exist it says so, for example `global   (none; zeechat confi
 
 | Code | Meaning |
 |---|---|
-| 0 | Normal exit (`/exit`, or Ctrl+C twice). |
+| 0 | Normal exit (`/exit`, or Ctrl+C twice), or you answered *No* to the first-visit question (`zeechat: not trusted; nothing was done in <folder>.`). |
 | 1 | Something failed: the backend couldn't start, the shell couldn't be found, no models were found, and so on. |
 | 2 | A command-line mistake, `--model` named an unknown model, or the terminal isn't interactive. |
 | 130 | You pressed Ctrl+C at the trust screen, or the program was interrupted from outside. |
@@ -271,7 +271,25 @@ The footer names your stop key: change `keybinds.stop` and it says, for example,
 
 ### The trust screen
 
-A project's settings file can contain things that **run programs or send your prompts somewhere new**. Before using any of them, `zeechat` asks you. This happens at start (before the main screen), and again on `/config reload` if needed.
+**The first time in a folder.** The first time you start `zeechat` in a folder (one that neither it nor a folder above it has an answer for), it asks before doing anything:
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ Do you trust the files in this folder?                               │
+│                                                                      │
+│ C:\Projects\my-app                                                   │
+│                                                                      │
+│ ZeeChat will read files here, and can edit them and run commands     │
+│ after asking you.                                                    │
+│                                                                      │
+│   1. Yes, trust this folder                                          │
+│ > 2. No, exit                                                        │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+*Yes* is remembered (in `trust.json`), and it covers the folder's subfolders, so you are asked once per project. *No* (or Esc) quits with `zeechat: not trusted; nothing was done in <folder>.` and exit code 0; nothing is loaded. The default is *No*, and the keys work as on the screen below (a digit only moves the selection; Enter answers). If you start in your user folder or the root of a drive, *Yes* covers only that exact folder, so trusting it doesn't trust every project under it. A folder whose settings can run programs shows the fuller screen below instead, and choosing *Trust* there also counts as this first visit.
+
+**Settings that can run programs.** A project's settings file can contain things that **run programs or send your prompts somewhere new**. Before using any of them, `zeechat` asks you. This happens at start (before the main screen), and again on `/config reload` if needed.
 
 It looks like this:
 
@@ -1575,12 +1593,13 @@ MCP changes in a settings file apply only after restarting `zeechat`. All server
   | `zeechat-terminal-settings.json` | Your settings. |
   | `AGENTS.md` | Your own instructions for every project. |
   | `commands\`, `themes\` | Your custom commands and themes. |
-  | `trust.json` | Folders you trusted, and what you trusted in them. |
+  | `trust.json` | Folders you trusted (the first-visit *Yes* too), and what you trusted in them. |
   | `permissions.json` | Your "Always allow" approvals, per folder. |
   | `state.json` | The model you used last, and which one-time tips were shown. |
   | `sessions\` | Each terminal conversation, saved as a JSON file (there is no way to reopen one yet). |
 
   Delete any of them to reset that part.
+- **A new folder is asked about once.** `zeechat` does nothing in a folder until you answer *Yes* to the first-visit trust question. That answer covers the folder and its subfolders, except in your user folder or a drive root, where it covers only that folder.
 - **Your prompts and files go only to the model's provider.** With a local provider (Ollama, llama.cpp), they stay on your machine. With a hosted provider they go to that provider, as in the desktop app. ZeeChat has no telemetry.
 
 ### Secrets are masked

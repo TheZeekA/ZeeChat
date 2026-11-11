@@ -24,6 +24,8 @@ export interface TrustCheck {
   status: TrustStatus;
   /** For "changed": only the new or different parts. */
   changed: RiskyPart[];
+  /** Nothing risky here and neither this folder nor one above it has been answered for: ask once. */
+  firstVisit?: boolean;
 }
 
 const samePath = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
@@ -49,6 +51,7 @@ export async function checkTrust(loaded: LoadedSettings, folder: string, store: 
     parts,
     status,
     changed: status === "changed" ? store.changedSince(root, parts) : [],
+    ...(parts.length === 0 && !store.knows(root) ? { firstVisit: true } : {}),
   };
 }
 
@@ -93,7 +96,20 @@ export async function resolveSettings(
   for (let round = 0; round < 3; round++) {
     const restricted = await loadSettings({ ...opts, trustProject: false });
     const check = await checkTrust(restricted, opts.folder, store);
-    if (check.parts.length === 0) return { loaded: restricted, check, outcome: "none", notices };
+    if (check.parts.length === 0 && !check.firstVisit) return { loaded: restricted, check, outcome: "none", notices };
+    if (check.firstVisit) {
+      // A new folder with nothing that can run programs: only "work here?". No safe-settings choice.
+      if ((await ask(check)) !== "trust") return undefined;
+      try {
+        await store.trust(check.folder, []);
+      } catch (e) {
+        notices.push(`Couldn't save the trust for this folder (${e instanceof Error ? e.message : String(e)}); it applies this session only.`);
+      }
+      const whole = await loadSettings({ ...opts, trustProject: true });
+      const again = await checkTrust(whole, opts.folder, store);
+      if (again.parts.length === 0) return { loaded: whole, check: again, outcome: "trusted", notices };
+      continue; // the file gained risky parts meanwhile: the full screen
+    }
     if (check.status !== "trusted") {
       const answer = await ask(check);
       if (answer === "cancel") return undefined;

@@ -158,6 +158,7 @@ function askTrust(check: TrustCheck, look: Look, onMount: (screen: Instance | un
         <TrustScreen
           parts={check.parts}
           changed={check.status === "changed" ? check.changed : undefined}
+          firstVisit={check.firstVisit}
           file={check.file}
           width={Math.max(40, process.stdout.columns || 80)}
           maxRows={Math.max(12, process.stdout.rows || 24)}
@@ -356,14 +357,19 @@ async function main(argv: string[]): Promise<number> {
     ...(args.config ? { configPath: args.config } : {}),
     flags: { model: args.model, theme: args.theme },
   };
+  let declinedFolder: string | undefined;
   const resolved = await resolveSettings(settingsOpts, trustStore, async (check) => {
     await yogaReady;
     if (exiting) return "cancel";
     enterScreen();
     muteConsole();
-    return askTrust(check, look, (i) => (app = i));
+    const answer = await askTrust(check, look, (i) => (app = i));
+    if (answer === "cancel" && check.firstVisit) declinedFolder = check.folder;
+    return answer;
   });
   if (exiting) return exiting;
+  // The first-visit No is an answer, not an interruption: exit code 0.
+  if (!resolved && declinedFolder !== undefined) return quit(0, `zeechat: not trusted; nothing was done in ${declinedFolder}.`);
   if (!resolved) return quit(130, "zeechat: stopped at the trust screen; nothing from the folder's settings was used.");
   trustNotices.push(...resolved.notices);
   const safeNotice = (file: string) =>
