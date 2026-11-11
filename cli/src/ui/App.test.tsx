@@ -371,6 +371,40 @@ describe("@file mentions", () => {
     expect(frame).toContain("@x.bin is not a text file; not attached");
   });
 
+  it("Esc during a mention prompt sends nothing", async () => {
+    let release: (() => void) | undefined;
+    const sessions: ReturnType<typeof mentionSession>[] = [];
+    const r = render(
+      <App
+        folder="C:\\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => {
+          const s = mentionSession();
+          s.attach = (paths: string[]) => {
+            s.attached.push(paths);
+            return new Promise((res) => (release = () => res({ parts: [], notices: [], labels: [] })));
+          };
+          s.stop.mockImplementation(() => release?.());
+          sessions.push(s);
+          return s;
+        }}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+      />,
+    );
+    await tick(10);
+    await type(r.stdin, "look at @..\\secret.txt");
+    expect(sessions[0].attached).toEqual([["..\\secret.txt"]]);
+    expect(r.lastFrame()).toContain("Esc to stop");
+    r.stdin.write("\x1b");
+    await tick(60);
+    expect(sessions[0].stop).toHaveBeenCalled();
+    expect(sessions[0].sent).toEqual([]);
+    expect(r.lastFrame()).not.toContain("Esc to stop");
+  });
+
   it("a template's @path resolves through attach; its expanded text is not scanned again", async () => {
     const { stdin, sessions } = mentionApp();
     await tick(10);

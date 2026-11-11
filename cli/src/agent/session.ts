@@ -214,14 +214,23 @@ export class AgentSession {
    */
   async attach(paths: string[], model: ModelRef = this.model): Promise<ResolvedMentions> {
     const info = this.opts.config.providers.find((p) => p.cfg.id === model.providerId)?.cfg.models.find((m) => m.id === model.modelId);
-    const r = await resolveMentions(paths, {
-      root: this.opts.folder,
-      host: this.opts.host,
-      gate: this.gate,
-      vision: info?.vision === true,
-      toolOutput: { max_lines: this.caps.maxLines, max_bytes: this.caps.maxBytes },
-    });
-    return { ...r, notices: r.notices.map((n) => this.mask(n)) };
+    await this.running;
+    // stop() aborts this like a turn: the open prompt is denied and no further mention is asked about.
+    const abort = new AbortController();
+    this.abort = abort;
+    try {
+      const r = await resolveMentions(paths, {
+        root: this.opts.folder,
+        host: this.opts.host,
+        gate: this.gate,
+        vision: info?.vision === true,
+        toolOutput: { max_lines: this.caps.maxLines, max_bytes: this.caps.maxBytes },
+        signal: abort.signal,
+      });
+      return { ...r, notices: r.notices.map((n) => this.mask(n)) };
+    } finally {
+      if (this.abort === abort) this.abort = undefined;
+    }
   }
 
   /**

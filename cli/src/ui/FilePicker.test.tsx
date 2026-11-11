@@ -55,6 +55,16 @@ describe("FilePicker", () => {
   });
 });
 
+describe("a truncated file list", () => {
+  it("says so under the matches", async () => {
+    const host = { invoke: async <T,>(): Promise<T> => ({ files: ["src/app.ts"], truncated: true }) as T };
+    const r = render(<FilePicker query="app" root={"C:\\trunc"} host={host} onPick={() => {}} onCancel={() => {}} />);
+    await tick(30);
+    expect(r.lastFrame()).toContain("src/app.ts");
+    expect(r.lastFrame()).toContain("(list truncated at 5000 files)");
+  });
+});
+
 describe("the picker in the input", () => {
   function setup() {
     const onSubmit = vi.fn();
