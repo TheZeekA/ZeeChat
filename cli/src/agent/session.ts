@@ -645,7 +645,7 @@ export class AgentSession {
       }
     } catch (e) {
       if (signal.aborted) return;
-      ui.onNotice(`Couldn't summarise the earlier messages (${e instanceof Error ? e.message : String(e)}); carrying on without.`);
+      ui.onNotice(this.mask(`Couldn't summarise the earlier messages (${e instanceof Error ? e.message : String(e)}); carrying on without.`));
     }
   }
 
