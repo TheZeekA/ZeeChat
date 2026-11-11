@@ -1,8 +1,15 @@
 import { render } from "ink-testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PromptRequest } from "../permissions/types";
+import { forgetEnters, useKeys } from "./keys";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { tick } from "./testkit";
+
+/** Stands in for the app's own key listener, which sees keys before a prompt appears. */
+function Listener() {
+  useKeys(() => {});
+  return null;
+}
 
 const shell = (always: boolean): PromptRequest => ({
   kind: "shell",
@@ -16,6 +23,8 @@ const shell = (always: boolean): PromptRequest => ({
 });
 
 describe("PermissionPrompt", () => {
+  beforeEach(() => forgetEnters());
+
   it("lists once, always and deny for a shell command with a rule", () => {
     const frame = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={() => {}} />).lastFrame() ?? "";
     expect(frame).toContain("Run a shell command");
@@ -78,6 +87,52 @@ describe("PermissionPrompt", () => {
     stdin.write("\r");
     await tick(20);
     expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+  });
+
+  describe("an Enter held since before it appeared", () => {
+    it("held Enter from before the prompt is ignored", async () => {
+      const onAnswer = vi.fn();
+      const app = render(<Listener />);
+      await tick(10);
+      app.stdin.write("\r");
+      const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
+      for (let i = 0; i < 8; i++) {
+        await tick(30);
+        stdin.write("\r");
+      }
+      await tick(20);
+      expect(onAnswer).not.toHaveBeenCalled();
+    });
+
+    it("deliberate Enter after release works", async () => {
+      const onAnswer = vi.fn();
+      const app = render(<Listener />);
+      await tick(10);
+      app.stdin.write("\r");
+      const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
+      for (let i = 0; i < 3; i++) {
+        await tick(30);
+        stdin.write("\r");
+      }
+      await tick(200);
+      expect(onAnswer).not.toHaveBeenCalled();
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+    });
+
+    it("takes an Enter long after an earlier one", async () => {
+      const onAnswer = vi.fn();
+      const app = render(<Listener />);
+      await tick(10);
+      app.stdin.write("\r");
+      await tick(200);
+      const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+    });
   });
 
   it("ignores pasted text, digits inside a chunk and a chunk-trailing Enter", async () => {
@@ -175,6 +230,62 @@ describe("PermissionPrompt", () => {
       expect(onAnswer).not.toHaveBeenCalled();
     });
 
+    it("after reaching the end selection stays on Deny", async () => {
+      const onAnswer = vi.fn();
+      const { stdin, lastFrame } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      for (let i = 0; i < 10; i++) {
+        stdin.write(PGDN);
+        await tick(10);
+      }
+      expect(lastFrame()).toContain("1. Allow once");
+      expect(lastFrame()).toMatch(/\S 3\. Deny/);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "deny" });
+    });
+
+    it("allow options are selectable by arrow and number once unlocked", async () => {
+      const onAnswer = vi.fn();
+      const { stdin } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      for (let i = 0; i < 10; i++) {
+        stdin.write(PGDN);
+        await tick(10);
+      }
+      stdin.write("\x1b[A");
+      await tick(10);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "always" });
+      const second = vi.fn();
+      const r = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={second} guardMs={0} />);
+      await tick(10);
+      for (let i = 0; i < 10; i++) {
+        r.stdin.write(PGDN);
+        await tick(10);
+      }
+      r.stdin.write("1");
+      await tick(20);
+      expect(second).toHaveBeenCalledWith({ option: "once" });
+    });
+
+    it("resize unlock resets to Deny", async () => {
+      const onAnswer = vi.fn();
+      const { stdin, rerender, lastFrame } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      stdin.write("\x1b[B");
+      await tick(10);
+      expect(lastFrame()).toMatch(/\S 2\. Deny and tell it why/);
+      rerender(<PermissionPrompt request={long(30)} width={80} maxRows={60} onAnswer={onAnswer} guardMs={0} />);
+      await tick(10);
+      expect(lastFrame()).toContain("1. Allow once");
+      expect(lastFrame()).toMatch(/\S 3\. Deny/);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "deny" });
+    });
+
     it("offers allow once the end has been scrolled to, even after scrolling back up", async () => {
       const onAnswer = vi.fn();
       const { stdin, lastFrame } = render(<PermissionPrompt request={long(30)} width={80} maxRows={14} onAnswer={onAnswer} guardMs={0} />);
@@ -189,7 +300,7 @@ describe("PermissionPrompt", () => {
       stdin.write(PGUP);
       await tick(10);
       expect(lastFrame()).toContain("1. Allow once");
-      stdin.write("\r");
+      stdin.write("1");
       await tick(20);
       expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
     });

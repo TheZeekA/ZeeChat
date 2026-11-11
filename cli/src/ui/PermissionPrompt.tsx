@@ -5,13 +5,14 @@
 //
 // The detail is wrapped first and then fitted to the rows the prompt has (`maxRows`). When it does
 // not fit, PgUp/PgDn scroll it, and until its last line has been on screen only the deny options
-// are offered (Deny first): nothing can be allowed unseen.
+// are offered (Deny first): nothing can be allowed unseen. When the allow options appear the
+// selection stays on Deny; they are picked with the arrows or their number.
 
 import { Box } from "ink";
 import { useEffect, useMemo, useState } from "react";
 import type { PromptAnswer, PromptChoice, PromptRequest } from "../permissions/types";
 import { addedLines, diffLines } from "./Diff";
-import { useKeys } from "./keys";
+import { createHeldEnterFilter, useKeys } from "./keys";
 import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
 import { useGlyphs, useTheme } from "./theme";
 
@@ -75,17 +76,22 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   // Until the whole detail has been seen only the deny options are offered, Deny first.
   const list = unlocked ? all : all.filter((c) => !isAllow(c));
 
-  const [sel, setSel] = useState(0);
-  const at = Math.min(sel, list.length - 1);
+  // The selection is kept by option, not by row, so it does not jump when the allow options join
+  // the list. When they do (the end was scrolled to, or a resize made the detail fit) it goes back
+  // to Deny: Enter keeps meaning "deny" until an allow option is picked on purpose.
+  const [sel, setSel] = useState<Choice["value"]>(() => list[0].value);
+  const [wasLocked, setWasLocked] = useState(!unlocked);
+  if (wasLocked !== !unlocked) {
+    setWasLocked(!unlocked);
+    if (unlocked) setSel("deny");
+  }
+  const at = Math.max(0, list.findIndex((c) => c.value === sel));
   const [reason, setReason] = useState<string | undefined>(undefined);
 
   const scrollTo = (next: number) => {
     const t = Math.max(0, Math.min(lastTop, next));
     setOffset(t);
-    if (!unlocked && t + view >= detail.length) {
-      setSeenEnd(true);
-      setSel(0);
-    }
+    if (!unlocked && t + view >= detail.length) setSeenEnd(true);
   };
 
   const choose = (c: Choice) => {
@@ -95,9 +101,13 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
 
   // Keys meant for the message box must never answer: nothing counts for guardMs after the prompt
   // appears, pasted text is ignored, Enter only counts as a keypress of its own (not the end of a
-  // chunk of text), and a digit only as a single key.
+  // chunk of text) and not while it is the auto-repeat of an Enter held since before the prompt
+  // appeared, and a digit only as a single key. Answering stays on Enter even when the message
+  // box's submit key is rebound: a prompt's keys are fixed, so they can be learned once.
   const [shownAt] = useState(() => Date.now());
+  const [heldEnter] = useState(() => createHeldEnterFilter());
   useKeys((k, { alone }) => {
+    if (k.kind === "enter" && heldEnter()) return;
     if (Date.now() - shownAt < guardMs) return;
     if (k.kind === "text" && k.paste) return;
     if (k.kind === "enter" && !alone) return;
@@ -113,8 +123,8 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
       }
       return;
     }
-    if (k.kind === "up") setSel((s) => (s + list.length - 1) % list.length);
-    else if (k.kind === "down" || k.kind === "tab") setSel((s) => (s + 1) % list.length);
+    if (k.kind === "up") setSel(list[(at + list.length - 1) % list.length].value);
+    else if (k.kind === "down" || k.kind === "tab") setSel(list[(at + 1) % list.length].value);
     else if (k.kind === "enter" && list[at]) choose(list[at]);
     else if (k.kind === "text" && alone && /^[1-9]$/.test(k.text)) {
       const c = list[Number(k.text) - 1];

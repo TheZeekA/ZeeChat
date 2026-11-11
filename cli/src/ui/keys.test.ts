@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createKeyDecoder } from "./keys";
+import { createHeldEnterFilter, createKeyDecoder } from "./keys";
 
 describe("key decoder", () => {
   it("decodes single keys", () => {
@@ -84,5 +84,27 @@ describe("key decoder", () => {
       { kind: "backspace" },
       { kind: "text", text: "c" },
     ]);
+  });
+});
+
+describe("held Enter filter", () => {
+  it("ignores the auto-repeat of an Enter held since before it started", () => {
+    const held = createHeldEnterFilter(1000);
+    expect(held(1040)).toBe(true);
+    expect(held(1073)).toBe(true);
+    expect(held(1106)).toBe(true);
+  });
+
+  it("takes an Enter once the held key was let go", () => {
+    const held = createHeldEnterFilter(1000);
+    expect(held(1040)).toBe(true);
+    expect(held(1300)).toBe(false);
+    // A quick second press after that is deliberate too: the chain began after it started.
+    expect(held(1350)).toBe(false);
+  });
+
+  it("takes the first Enter when the last one before it is long past, or never was", () => {
+    expect(createHeldEnterFilter(1000)(1100)).toBe(false);
+    expect(createHeldEnterFilter(-Infinity)(5)).toBe(false);
   });
 });

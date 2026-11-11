@@ -184,6 +184,40 @@ export function createKeyDecoder() {
   return api;
 }
 
+/**
+ * Enters closer together than this are one held key's auto-repeat (a keyboard's repeat interval is
+ * ~33 ms; a deliberate second press takes longer).
+ */
+export const ENTER_REPEAT_MS = 100;
+
+/** When the last Enter came in, through any `useKeys` listener (the app's own is always on). */
+let lastEnter = -Infinity;
+
+export function lastEnterAt(): number {
+  return lastEnter;
+}
+
+/** Forgets every Enter so far (for tests). */
+export function forgetEnters(): void {
+  lastEnter = -Infinity;
+}
+
+/**
+ * For a view that appears while a key may be held down (a permission prompt): `held(now)` is true
+ * for an Enter that is the auto-repeat of an Enter held since before the view appeared — each one
+ * under ENTER_REPEAT_MS after the one before, the first of them from before the view (`before`,
+ * the last Enter then). Once the chain breaks, every later Enter is a real one.
+ */
+export function createHeldEnterFilter(before: number = lastEnterAt()): (now?: number) => boolean {
+  let prev = before;
+  let holding = Number.isFinite(before);
+  return (now = Date.now()) => {
+    holding = holding && now - prev < ENTER_REPEAT_MS;
+    prev = now;
+    return holding;
+  };
+}
+
 /** About the input event a key came in. */
 export interface KeyInfo {
   /** The event held only this key: a real keypress, not part of typed-ahead or pasted text. */
@@ -206,6 +240,7 @@ export function useKeys(handler: (k: Key, info: KeyInfo) => void, active = true)
     const onInput = (data: string) => {
       const keys = decoder.decode(data);
       const alone = keys.length === 1 && !(keys[0].kind === "text" && keys[0].paste);
+      if (keys.some((k) => k.kind === "enter")) lastEnter = Date.now();
       for (const k of keys) ref.current(k, { alone });
     };
     events.on("input", onInput);
