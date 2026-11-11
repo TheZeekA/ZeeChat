@@ -97,3 +97,14 @@ export async function guardPath(
   }
   return { ok: true, abs, inside, shown: displayPath(realRoot, abs, inside) };
 }
+
+/**
+ * Leaves out of a search or listing the entries a read deny or ask rule covers (`absOf` gives each
+ * one's path). Returns what is kept and the note to add, if anything was left out.
+ */
+export function withoutHidden<T>(permissions: PermissionGate, items: T[], absOf: (item: T) => string): { kept: T[]; note: string } {
+  if (!permissions.readHidden) return { kept: items, note: "" };
+  const kept = items.filter((i) => !permissions.readHidden!(absOf(i)));
+  const n = items.length - kept.length;
+  return { kept, note: n === 0 ? "" : `(${n} result${n === 1 ? "" : "s"} hidden by your settings)` };
+}

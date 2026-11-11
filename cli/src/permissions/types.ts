@@ -14,6 +14,11 @@ export interface PermissionGate {
   askTool?(tool: string, subject: string): Promise<Decision>;
   /** A read-only tool on a path inside the folder: allowed unless a read deny/ask rule matches it. */
   askRead?(tool: string, path: string): Promise<Decision>;
+  /**
+   * True when a read deny or ask rule covers `path`: grep, glob and list leave it out of their
+   * results (never prompting per file).
+   */
+  readHidden?(path: string): boolean;
   /** Denies the open prompt and any queued asks (the turn was stopped). */
   cancelPending?(): void;
   /** Forgets this session's approvals (a fresh session started); saved shell rules stay. */

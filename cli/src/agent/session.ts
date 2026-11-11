@@ -67,7 +67,7 @@ const STOPPED: Decision = { kind: "deny", reason: "The user stopped the turn." }
 /** The engine's web tools and the argument the permission rules match: the URL, the query. */
 const WEB_SUBJECT: Record<string, string> = { fetch_url: "url", web_search: "query" };
 
-export const SUMMARY_NOTICE ="Earlier messages were summarised to make room in the context window.";
+export const SUMMARY_NOTICE = "Earlier messages were summarised to make room in the context window.";
 
 /** Folder of this project's session files: sha1 of the lower-case folder, first 12 hex digits. */
 export function sessionDir(dataDir: string, folder: string): string {
@@ -304,6 +304,7 @@ export class AgentSession {
       askMcp: (tool, args) => race(() => gate.askMcp(tool, args)),
       ...(gate.askTool ? { askTool: (tool: string, subject: string) => race(() => gate.askTool!(tool, subject)) } : {}),
       ...(gate.askRead ? { askRead: (tool: string, file: string) => race(() => gate.askRead!(tool, file)) } : {}),
+      ...(gate.readHidden ? { readHidden: (file: string) => gate.readHidden!(file) } : {}),
       cancelPending: () => gate.cancelPending?.(),
     };
   }

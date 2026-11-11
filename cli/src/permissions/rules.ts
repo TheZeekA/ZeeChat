@@ -3,10 +3,9 @@
 // rules count only from trusted files. Shell commands are matched per part with round 1's splitter,
 // and only PowerShell commands that split cleanly can be allowed.
 
-import path from "node:path";
 import picomatch from "picomatch";
 import type { Effect, ZSettings } from "../settings/schema";
-import { hasRunnerOption, isBlanketRule, RUNTIME_NAMES, splitCommand } from "./match";
+import { commandName, hasCodeFlag, hasRunnerOption, isBlanketRule, isRuntime, splitCommand } from "./match";
 
 export type { Effect };
 
@@ -34,57 +33,76 @@ export interface RuleEntry {
   bare: boolean;
 }
 
-/** Every rule a layer has, in file order. */
-export function ruleEntries(layer: RuleLayer): RuleEntry[] {
-  const out: RuleEntry[] = [];
-  for (const [tool, v] of Object.entries(layer.rules ?? {})) {
-    if (typeof v === "string") out.push({ tool, pattern: tool, effect: v, bare: true });
-    else for (const [pattern, effect] of Object.entries(v)) out.push({ tool, pattern, effect, bare: false });
-  }
-  return out;
-}
-
-/** A layer's rules for `tool`; `write` falls back to `edit` when the layer has no `write` key. */
-function rulesFor(layer: RuleLayer, tool: RuleTool): RuleEntry[] {
-  const perms = layer.rules;
-  if (!perms) return [];
-  const key = tool === "write" && perms.write === undefined ? "edit" : tool;
+function entriesOf(perms: NonNullable<ZSettings["permissions"]>, key: string): RuleEntry[] {
   const v = perms[key];
   if (v === undefined) return [];
   if (typeof v === "string") return [{ tool: key, pattern: key, effect: v, bare: true }];
   return Object.entries(v).map(([pattern, effect]) => ({ tool: key, pattern, effect, bare: false }));
 }
 
+/** Every rule a layer has, in file order. */
+export function ruleEntries(layer: RuleLayer): RuleEntry[] {
+  const perms = layer.rules ?? {};
+  return Object.keys(perms).flatMap((k) => entriesOf(perms, k));
+}
+
+/**
+ * A layer's rules for `tool`. Write rules add to the edit rules, never replace them: edit deny and
+ * ask rules always apply to writes; edit allow rules only when the layer has no `write` key.
+ */
+function rulesFor(layer: RuleLayer, tool: RuleTool): RuleEntry[] {
+  const perms = layer.rules;
+  if (!perms) return [];
+  if (tool !== "write") return entriesOf(perms, tool);
+  if (perms.write === undefined) return entriesOf(perms, "edit");
+  return [...entriesOf(perms, "write"), ...entriesOf(perms, "edit").filter((e) => e.effect !== "allow")];
+}
+
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 
-/** `*` matches any characters, spaces included; nothing else is special. Case-insensitive. */
-function wildcard(pattern: string): RegExp {
-  const body = norm(pattern)
+/**
+ * `*` matches any characters, spaces included; nothing else is special. Case-insensitive. With
+ * `wordTail` (allow rules), a final `*` straight after a word character only adds whole words:
+ * `"git status*"` matches `git status` and `git status -s` but not `git statusfoo`.
+ */
+function wildcard(pattern: string, wordTail = false): RegExp {
+  let p = norm(pattern);
+  let tail = "";
+  if (wordTail && /\w\*$/.test(p)) {
+    p = p.slice(0, -1);
+    tail = "(?:\\s.*)?";
+  }
+  const body = p
     .split("*")
     .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join(".*");
-  return new RegExp(`^${body}$`, "is");
+  return new RegExp(`^${body}${tail}$`, "is");
 }
 
 const slashes = (s: string) => s.replace(/\\/g, "/");
 const isAbsolute = (s: string) => /^[a-z]:\//i.test(s) || s.startsWith("/");
 
 /**
- * The runtime a shell allow pattern would hand over whole (`"node*"`, `"git *"`, `"*"`), if any.
- * Round 1 never offers or honours a one-word rule for these; a pattern is held to the same bar.
+ * Why a shell allow pattern is refused, if it is: it names a RUNTIMES program (any path or
+ * extension) without a second literal word before the first `*` (`"node*"`, `"node *.js"`,
+ * `"git *"`), or its first word has a wildcard (`"*"`, `"* --version"`). Round 1 never honours a
+ * one-word rule for these programs; a pattern is held to the same bar. Returns what it would allow.
  */
-function blanketRuntime(pattern: string): string | undefined {
-  const stripped = pattern.replace(/[\s*]+$/, "").trim();
-  if (stripped && isBlanketRule(stripped)) {
-    return path.win32.basename(stripped.replace(/^["']|["']$/g, "")).toLowerCase().replace(/\.(exe|com|bat|cmd)$/, "");
+function refusedShellAllow(pattern: string): string | undefined {
+  const p = norm(pattern);
+  const first = p.split(" ")[0] ?? "";
+  const program = first.replace(/\*+$/, "");
+  const literal = p.split("*")[0].trim().split(" ").filter(Boolean);
+  if (program && isRuntime(program) && (first.includes("*") || literal.length < 2 || isBlanketRule(literal.join(" ")))) {
+    return `any ${commandName(program)} command`;
   }
-  const re = wildcard(pattern);
-  return RUNTIME_NAMES.find((r) => re.test(`${r} -e x`));
+  if (!first || first.includes("*")) return "any command";
+  return undefined;
 }
 
-/** A shell allow rule that would hand over a whole runtime: warned about and never honoured. */
+/** A shell allow rule that would hand over a whole program: warned about and never honoured. */
 export function isRefusedAllow(e: RuleEntry): boolean {
-  return e.tool === "shell" && e.effect === "allow" && blanketRuntime(e.bare ? "*" : e.pattern) !== undefined;
+  return e.tool === "shell" && e.effect === "allow" && refusedShellAllow(e.bare ? "*" : e.pattern) !== undefined;
 }
 
 /** Warnings for a layer's rules that are refused (and never honoured by `evaluate`). */
@@ -92,8 +110,8 @@ export function validateRules(layer: RuleLayer): string[] {
   const out: string[] = [];
   for (const e of rulesFor(layer, "shell")) {
     if (e.effect !== "allow") continue;
-    const rt = blanketRuntime(e.bare ? "*" : e.pattern);
-    if (rt) out.push(`${layer.source}: "${e.pattern}" would allow any ${rt} command; name the full command instead.`);
+    const what = refusedShellAllow(e.bare ? "*" : e.pattern);
+    if (what) out.push(`${layer.source}: "${e.pattern}" would allow ${what}; name the full command instead.`);
   }
   return out;
 }
@@ -104,6 +122,20 @@ function shellPieces(cmd: string): string[] {
   return [...new Set([cmd, ...parts].map(norm).filter(Boolean))];
 }
 
+/** A URL as rules see it: lower-case host, no default port, no user name or password. */
+function normalUrl(s: string): string {
+  try {
+    const u = new URL(s.trim());
+    u.username = "";
+    u.password = "";
+    return u.href;
+  } catch {
+    return s.trim();
+  }
+}
+
+const GLOB = { nocase: true, dot: true } as const;
+
 /** Whether rule `e` covers `subject` (for a path tool: a folder-relative or absolute `/` path). */
 function covers(tool: RuleTool, e: RuleEntry, subject: string): boolean {
   if (tool === "edit" || tool === "write" || tool === "read") {
@@ -112,11 +144,12 @@ function covers(tool: RuleTool, e: RuleEntry, subject: string): boolean {
     if (e.bare) return !(abs && e.effect === "allow");
     const pattern = slashes(e.pattern);
     if (isAbsolute(pattern) !== abs) return false;
-    return picomatch.isMatch(subject, pattern, { nocase: true, dot: true });
+    // A pattern without a `/` (`"*.lock"`, `".env"`) matches the file name at any depth.
+    return picomatch.isMatch(subject, pattern, { ...GLOB, basename: !pattern.includes("/") });
   }
   if (e.bare) return true;
-  if (tool === "mcp") return picomatch.isMatch(subject, e.pattern, { nocase: true, dot: true });
-  return wildcard(e.pattern).test(norm(subject));
+  if (tool === "mcp") return picomatch.isMatch(subject, e.pattern, GLOB);
+  return wildcard(e.pattern, e.effect === "allow").test(norm(subject));
 }
 
 /**
@@ -125,13 +158,20 @@ function covers(tool: RuleTool, e: RuleEntry, subject: string): boolean {
  */
 export function evaluate(tool: RuleTool, subject: string, layers: RuleLayer[], shellIsPowerShell: boolean): RuleHit {
   const shell = tool === "shell";
-  const subj = shell ? subject : tool === "edit" || tool === "write" || tool === "read" ? slashes(subject) : subject.trim();
+  const subj = shell
+    ? subject
+    : tool === "edit" || tool === "write" || tool === "read"
+      ? slashes(subject)
+      : tool === "fetch_url"
+        ? normalUrl(subject)
+        : subject.trim();
   const pieces = shell ? shellPieces(subj) : [subj];
 
   for (const effect of ["deny", "ask"] as const) {
     for (const layer of layers) {
       for (const e of rulesFor(layer, tool)) {
         if (e.effect !== effect) continue;
+        // Deny and ask keep the broad `*` (any characters), so they never match less.
         const hit = shell ? e.bare || pieces.some((p) => wildcard(e.pattern).test(p)) : covers(tool, e, subj);
         if (hit) return { effect, rule: e.pattern, source: layer.source };
       }
@@ -147,11 +187,12 @@ export function evaluate(tool: RuleTool, subject: string, layers: RuleLayer[], s
   if (!shellIsPowerShell) return {};
   const parts = splitCommand(subj);
   if (!parts || parts.length === 0) return {};
-  const usable = allows.filter(({ e }) => !blanketRuntime(e.bare ? "*" : e.pattern));
+  const usable = allows.filter(({ e }) => !isRefusedAllow(e));
   let first: { e: RuleEntry; source: string } | undefined;
   for (const part of parts) {
-    if (hasRunnerOption(part)) return {};
-    const a = usable.find(({ e }) => wildcard(e.pattern).test(norm(part)));
+    // npm runner options and interpreter code options (`node -e`) always ask.
+    if (hasRunnerOption(part) || hasCodeFlag(part)) return {};
+    const a = usable.find(({ e }) => wildcard(e.pattern, true).test(norm(part)));
     if (!a) return {};
     first ??= a;
   }

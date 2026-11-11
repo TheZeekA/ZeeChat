@@ -185,9 +185,6 @@ const RUNTIMES = new Set([
   "pnpm",
 ]);
 
-/** The programs in RUNTIMES, for checking settings-file patterns. */
-export const RUNTIME_NAMES: readonly string[] = [...RUNTIMES];
-
 /** True for a one-word rule naming a program that runs code (see RUNTIMES). */
 export function isBlanketRule(rule: string): boolean {
   const w = words(rule);
@@ -224,8 +221,43 @@ function runnerOptionIn(part: string[]): boolean {
   return own.some(isRunnerOption);
 }
 
+/**
+ * Interpreter options that run code given on the command line or load extra code (`node -e`,
+ * `python -c`, `node --require x`), compared case-insensitively. git and the package managers are
+ * left out: their risky options
+ * come before the subcommand (which a two-word rule fixes) or are the runner options above.
+ */
+const CODE_FLAGS = new Set(["-e", "-c", "--eval", "--exec", "-m", "-p", "--print", "--require", "-r", "--import", "--loader", "--experimental-loader"]);
+// dotnet's -c is the build configuration and it has no inline-code option.
+const NO_CODE_FLAG_CHECK = new Set(["git", "npm", "yarn", "pnpm", "dotnet"]);
+
+/** True when `word` names one of RUNTIMES (with or without a path or `.exe`/`.cmd`). */
+export function isRuntime(word: string): boolean {
+  return RUNTIMES.has(commandName(word));
+}
+
+/**
+ * True for an interpreter command carrying an option that runs inline or extra code anywhere in
+ * it (`-e`, `-c`, `--eval=…`, `--require`, or a short-option cluster like `-pe`): never auto-allowed.
+ */
+export function hasCodeFlag(part: string): boolean {
+  return codeFlagIn(words(part));
+}
+
+function codeFlagIn(part: string[]): boolean {
+  if (part.length === 0) return false;
+  const name = commandName(part[0]);
+  if (!RUNTIMES.has(name) || NO_CODE_FLAG_CHECK.has(name)) return false;
+  return part.slice(1).some((raw) => {
+    const w = raw.replace(/["']/g, "").toLowerCase().replace(/[=:].*$/, "");
+    if (CODE_FLAGS.has(w)) return true;
+    // -pe, -ce, -Ic: a cluster of short options with a code-running one in it.
+    return /^-[a-z]{2,}$/.test(w) && /[ecmpr]/.test(w.slice(1));
+  });
+}
+
 function matches(part: string[], rule: string[]): boolean {
-  if (runnerOptionIn(part)) return false;
+  if (runnerOptionIn(part) || codeFlagIn(part)) return false;
   if (part.length < rule.length) return false;
   if (part[0].toLowerCase() !== rule[0].toLowerCase()) return false;
   for (let i = 1; i < rule.length; i++) if (part[i] !== rule[i]) return false;
@@ -256,7 +288,7 @@ function words(s: string): string[] {
 }
 
 /** `C:\Windows\System32\cmd.exe` and `"pwsh.exe"` → `cmd`, `pwsh`. */
-function commandName(word: string): string {
+export function commandName(word: string): string {
   const bare = word.replace(/^["']|["']$/g, "");
   return path.win32.basename(bare).toLowerCase().replace(/\.(exe|com|bat|cmd)$/, "");
 }
