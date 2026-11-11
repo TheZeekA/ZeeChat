@@ -78,6 +78,8 @@ const agent = z.object({
   prompt: z.string().optional(),
   tools: z.record(z.string(), z.boolean()).optional(),
   permissions: permissions.optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  max_steps: z.number().int().min(1).optional().meta({ description: "Tool rounds before the agent must answer." }),
 });
 
 const mcpServer = z.strictObject({
@@ -144,6 +146,11 @@ export const SettingsShape = {
     })
     .optional(),
   snapshots: z.boolean().optional(),
+  sessions: z
+    .strictObject({
+      keep_days: z.number().int().min(1).optional().meta({ description: "Sessions not updated for this many days are deleted at start (default 90)." }),
+    })
+    .optional(),
   theme: z.string().optional().meta({ description: "scarlet, ember, ocean, forest, graphite, paper, high-contrast, terminal, auto, or a custom theme." }),
   tui: z
     .strictObject({
@@ -179,7 +186,6 @@ export const ENTRY_SCHEMAS = {
   formatter,
 } as const;
 export const MCP_SERVER_SCHEMA = mcpServer;
-
 /** Parsed settings: every key optional, durations in milliseconds. */
 export type ZSettings = z.output<typeof Settings>;
 /** Settings as written in the file (durations may be strings). */

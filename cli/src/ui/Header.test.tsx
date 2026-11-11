@@ -2,7 +2,7 @@ import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import { ThemeProvider } from "../theme/context";
 import { BUILTIN_THEMES } from "../theme/builtin";
-import { Header, headerLine, middleTruncate } from "./Header";
+import { Header, agentRole, headerLine, middleTruncate } from "./Header";
 import { plain, textWidth } from "./lines";
 import { GLYPHS } from "./theme";
 
@@ -62,5 +62,40 @@ describe("Header", () => {
     expect(frame).toMatch(/^\* ZeeChat {2,}C:\\p {2}· {2}dev \*/);
     const line = headerLine({ width: 80, folder: "C:\\p", model: "m1", agent: "build" }, GLYPHS.fancy);
     expect(line.filter((s) => s.role === "accent").map((s) => s.text)).toEqual(["◆ ZeeChat"]);
+  });
+});
+
+describe("agent colour", () => {
+  it("build and plan have their own roles, custom agents the accent", () => {
+    expect([agentRole("build"), agentRole("plan"), agentRole("reviewer")]).toEqual(["agent_build", "agent_plan", "accent"]);
+    const seg = (agent: string) => headerLine({ width: 80, folder: "C:\p", model: "m1", agent }, GLYPHS.fancy).find((s) => s.text === agent);
+    expect(seg("plan")?.role).toBe("agent_plan");
+    expect(seg("reviewer")?.role).toBe("accent");
+    expect(plain(headerLine({ width: 80, folder: "C:\p", model: "m1", agent: "plan" }, GLYPHS.fancy))).toMatch(/plan · m1$/);
+  });
+});
+
+describe("auto-approve mark", () => {
+  it("shows `auto` in the warning colour next to the agent", () => {
+    const line = headerLine({ width: 80, folder: "C:\\p", model: "m1", agent: "build", auto: true }, GLYPHS.fancy);
+    expect(plain(line)).toMatch(/auto build · m1$/);
+    expect(line.find((s) => s.text === "auto")?.role).toBe("warning");
+    expect(plain(headerLine({ width: 80, folder: "C:\\p", model: "m1", agent: "build" }, GLYPHS.fancy))).not.toContain("auto");
+  });
+
+  it("keeps the mark when the model is cut", () => {
+    const line = headerLine({ width: 40, folder: "C:\\p", model: "a-very-long-model-name-indeed-yes", agent: "build", auto: true }, GLYPHS.fancy);
+    expect(plain(line)).toContain("auto");
+    expect(line.find((s) => s.text === "auto")?.role).toBe("warning");
+    expect(textWidth(plain(line))).toBeLessThanOrEqual(40);
+  });
+
+  it("keeps the mark when the screen is too narrow for both sides", () => {
+    for (const width of [12, 20, 26]) {
+      const line = headerLine({ width, folder: FOLDER, model: "claude-opus-5-5", agent: "build", git: { branch: "main", dirty: true }, auto: true }, GLYPHS.fancy);
+      expect(plain(line)).toMatch(/ auto$/);
+      expect(line.find((s) => s.text === "auto")?.role).toBe("warning");
+      expect(textWidth(plain(line))).toBeLessThanOrEqual(width);
+    }
   });
 });

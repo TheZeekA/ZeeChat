@@ -1,5 +1,7 @@
 // The permission gate as the tools see it. Task 10's `Gate` implements this; tests use a fake.
 
+import type { RuleLayer } from "./rules";
+
 /** `text`, when set, is the whole tool result (a settings deny rule); `reason` is the user's. */
 export type Decision = { kind: "allow" } | { kind: "deny"; reason?: string; text?: string };
 
@@ -28,10 +30,17 @@ export interface PermissionGate {
   cancelPending?(): void;
   /** Forgets this session's approvals (a fresh session started); saved shell rules stay. */
   resetSession?(): void;
+  /** The active agent's permission rules (undefined: none); deny from any layer still wins. */
+  setAgentLayer?(layer: RuleLayer | undefined): void;
+  /** Whether a shell command would run without a prompt (allow rule or saved approval). Never prompts. */
+  wouldAllowShell?(command: string): boolean;
 }
 
-/** What the terminal UI is asked to show; Task 10's `Gate` builds these. */
-export type PromptChoice = "once" | "session" | "always" | "deny";
+/**
+ * What the terminal UI is asked to show; Task 10's `Gate` builds these. `restore`/`skip`/`cancel`
+ * are the undo prompt's (a file changed by hand since the agent's edit).
+ */
+export type PromptChoice = "once" | "session" | "always" | "deny" | "restore" | "skip" | "cancel";
 
 export interface PromptOption {
   value: PromptChoice;
@@ -39,10 +48,12 @@ export interface PromptOption {
 }
 
 export interface PromptRequest {
-  kind: "edit" | "shell" | "outside" | "mcp" | "tool";
+  kind: "edit" | "shell" | "outside" | "mcp" | "tool" | "undo";
   title: string;
-  /** The diff, the full command, the path, or the MCP arguments. */
+  /** The diff, the full command, the path, or the MCP arguments (undo: the diff it would make). */
   detail: string;
+  /** The file an edit or undo prompt is about (its extension picks the colours for the code). */
+  path?: string;
   options: PromptOption[];
 }
 

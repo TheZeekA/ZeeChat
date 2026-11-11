@@ -5,7 +5,10 @@ import type { Message } from "../../../src/engine/types";
 import type { SessionUi } from "../agent/session";
 import type { ModelRef } from "../config/state";
 import type { ListedRule } from "../permissions/gate";
+import type { PromptAnswer, PromptRequest } from "../permissions/types";
+import type { UndoResult } from "../snapshots/undo";
 import { App, type ModelChoice, type SessionLike } from "./App";
+import { builtinAgents, type AgentDef } from "../agents/registry";
 import { builtinCommands } from "../commands/registry";
 import type { TrustAnswer, TrustCheck } from "../trust/apply";
 import { resolveKeybinds } from "./keybinds";
@@ -144,8 +147,13 @@ describe("App", () => {
     await tick(10);
     await type(stdin, "/help");
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("/model");
-    expect(frame).toContain("/new");
+    expect(frame).toContain("/undo");
+    expect(frame).toContain("Ctrl+Z in an empty box undoes");
+    // The list is taller than the test screen: its top is a page up.
+    stdin.write("\x1b[5~");
+    await tick(40);
+    expect(lastFrame()).toContain("/model");
+    expect(lastFrame()).toContain("/new");
   });
 
   it("/permissions lists the rules, d removes a saved one, Esc closes", async () => {
@@ -183,6 +191,82 @@ describe("App", () => {
     await tick();
     expect(lastFrame()).not.toContain("npm test*");
     expect(lastFrame()).toContain("/help");
+  });
+
+  function autoControl(trusted = true) {
+    let on = false;
+    const set = vi.fn(async (v: boolean) => {
+      on = v;
+    });
+    const rules = (): ListedRule[] => (on ? [{ tool: "auto", pattern: "auto-approve (saved)", effect: "allow", source: "saved in permissions.json", saved: true }] : []);
+    const remove = vi.fn(async (r: ListedRule) => {
+      if (r.tool === "auto") on = false;
+    });
+    return { control: { on: () => on, trusted: () => trusted, set }, permissions: { list: rules, remove }, set, remove };
+  }
+
+  function autoApp(trusted = true) {
+    const a = autoControl(trusted);
+    const r = render(
+      <App
+        folder="C:\\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => fakeSession()}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        permissions={a.permissions}
+        autoApprove={a.control}
+      />,
+    );
+    return { ...r, ...a };
+  }
+
+  it("/auto on and /auto off: saved through the control, shown in the header and the footer", async () => {
+    const { stdin, lastFrame, set } = autoApp();
+    await tick(10);
+    await type(stdin, "/auto");
+    expect(lastFrame()).toContain("Auto-approve is off for this project.");
+    expect(lastFrame()).not.toContain("auto-approve on");
+    await type(stdin, "/auto on");
+    expect(set).toHaveBeenLastCalledWith(true);
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("Auto-approve is on for this project");
+    expect(frame.split("\n")[0]).toMatch(/auto build · m1/);
+    expect(frame).toContain("auto-approve on · /auto off");
+    await type(stdin, "/auto off");
+    expect(set).toHaveBeenLastCalledWith(false);
+    expect(lastFrame()).toContain("Auto-approve is off: actions ask as usual.");
+    expect((lastFrame() ?? "").split("\n")[0]).not.toMatch(/auto build/);
+    expect(lastFrame()).not.toContain("auto-approve on ·");
+    await type(stdin, "/auto maybe");
+    expect(lastFrame()).toContain('/auto takes "on", "off" or nothing, not "maybe".');
+  });
+
+  it("/auto in a folder that isn't trusted refuses", async () => {
+    const { stdin, lastFrame, set } = autoApp(false);
+    await tick(10);
+    await type(stdin, "/auto on");
+    expect(lastFrame()).toContain("Auto-approve needs a trusted folder.");
+    expect(set).not.toHaveBeenCalled();
+    await type(stdin, "/auto");
+    expect(lastFrame()).not.toContain("Auto-approve is off for this project.");
+  });
+
+  it("/permissions lists auto-approve and d turns it off", async () => {
+    const { stdin, lastFrame, remove } = autoApp();
+    await tick(10);
+    await type(stdin, "/auto on");
+    await type(stdin, "/permissions");
+    expect(lastFrame()).toContain("auto-approve (saved)");
+    stdin.write("d");
+    await tick();
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("Auto-approve is off.");
+    stdin.write("\x1b");
+    await tick();
+    expect((lastFrame() ?? "").split("\n")[0]).not.toMatch(/auto build/);
   });
 
   it("switches model with /model", async () => {
@@ -431,7 +515,7 @@ describe("screen polish", () => {
     await type(stdin, "go");
     stdin.write("/");
     await tick(40);
-    expect(lastFrame()).toContain("/help");
+    expect(lastFrame()).toContain("/model"); // the palette lists only the first few commands
     stdin.write("\x1b[A");
     await tick(20);
     stdin.write("\x1b[A");
@@ -781,5 +865,430 @@ describe("App: theme, config, keybinds and tui settings", () => {
     await tick(80);
     expect(lastFrame()).toContain("Ctrl+S send · Enter or a trailing \\ adds a line · Ctrl+X stops the reply");
     expect(lastFrame()).toContain("Ctrl+O shows thinking and diffs");
+  });
+
+  describe("sessions", () => {
+    const stored: Message[] = [
+      { id: "u1", conversationId: "s", role: "user", createdAt: 1, parts: [{ type: "text", text: "earlier question" }] },
+      { id: "a1", conversationId: "s", role: "assistant", createdAt: 2, parts: [{ type: "text", text: "earlier answer" }] },
+    ];
+    const meta = (id: string, title: string, modelId = "m1") => ({
+      id,
+      file: `C:\\d\\${id}.json`,
+      title,
+      updatedAt: Date.now() - 7_200_000,
+      providerId: "p1",
+      modelId,
+      messageCount: 2,
+      preview: { user: "", assistant: "" },
+    });
+    const opened = (modelId: string) => ({ ...fakeSession(), id: "old1", messages: stored, currentModel: { providerId: "p1", modelId } as ModelRef });
+    const base = (modelId = "m2", extra: Partial<ComponentProps<typeof App>> = {}) => {
+      const fresh = fakeSession();
+      const resumed = opened(modelId);
+      const open = vi.fn(async () => resumed);
+      const remove = vi.fn(async () => {});
+      const r = render(
+        <App
+          folder="C:\\p"
+          models={MODELS}
+          initialModel={MODEL}
+          createSession={() => fresh}
+          prompts={new PromptBridge()}
+          contextLimit={() => undefined}
+          onExit={() => {}}
+          sessions={{ list: async () => [meta("old1", "Earlier work", modelId)], open, remove }}
+          {...extra}
+        />,
+      );
+      return { ...r, fresh, resumed, open, remove };
+    };
+
+    it("Ctrl+R opens the sessions picker; picking one shows its transcript and a 'Resumed' notice", async () => {
+      const { stdin, lastFrame, open, fresh } = base();
+      await tick(10);
+      stdin.write("\x12");
+      await tick(60);
+      expect(lastFrame()).toContain("Earlier work");
+      stdin.write("\r");
+      await tick(80);
+      expect(open).toHaveBeenCalledWith("old1");
+      const frame = lastFrame() ?? "";
+      expect(frame).toContain("earlier question");
+      expect(frame).toContain("earlier answer");
+      expect(frame).toContain("Resumed");
+      expect(fresh.dispose).toHaveBeenCalled();
+    });
+
+    it("/sessions opens the same picker", async () => {
+      const { stdin, lastFrame } = base();
+      await tick(10);
+      await type(stdin, "/sessions");
+      await tick(40);
+      expect(lastFrame()).toContain("Earlier work");
+    });
+
+    it("resuming a session whose model is gone keeps the current model with a notice", async () => {
+      const { stdin, lastFrame, resumed } = base("gone-model");
+      await tick(10);
+      stdin.write("\x12");
+      await tick(60);
+      stdin.write("\r");
+      await tick(80);
+      expect(lastFrame()).toContain("The model gone-model from that session isn't available; using Local/m1.");
+      expect(resumed.setModel).toHaveBeenCalledWith(MODEL);
+    });
+
+    it("deleting the open session is refused; another one is removed", async () => {
+      const fresh = { ...fakeSession(), id: "old1" };
+      const remove = vi.fn(async () => {});
+      const { stdin, lastFrame } = render(
+        <App
+          folder="C:\\p"
+          models={MODELS}
+          initialModel={MODEL}
+          createSession={() => fresh}
+          prompts={new PromptBridge()}
+          contextLimit={() => undefined}
+          onExit={() => {}}
+          sessions={{ list: async () => [meta("old1", "Earlier work")], open: async () => opened("m1"), remove }}
+        />,
+      );
+      await tick(10);
+      stdin.write("\x12");
+      await tick(60);
+      stdin.write("d");
+      await tick(30);
+      expect(lastFrame()).toContain("That session is open; start a /new one first.");
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it("picking the session that is already open closes the picker with a notice and opens nothing", async () => {
+      const fresh = { ...fakeSession(), id: "old1" };
+      const open = vi.fn(async () => opened("m1"));
+      const { stdin, lastFrame } = render(
+        <App
+          folder="C:\\p"
+          models={MODELS}
+          initialModel={MODEL}
+          createSession={() => fresh}
+          prompts={new PromptBridge()}
+          contextLimit={() => undefined}
+          onExit={() => {}}
+          sessions={{ list: async () => [meta("old1", "Earlier work")], open, remove: vi.fn(async () => {}) }}
+        />,
+      );
+      await tick(10);
+      stdin.write("\x12");
+      await tick(60);
+      stdin.write("\r");
+      await tick(80);
+      expect(open).not.toHaveBeenCalled();
+      expect(fresh.dispose).not.toHaveBeenCalled();
+      expect(lastFrame()).toContain("That session is already open.");
+      expect(lastFrame()).not.toContain("Earlier work");
+    });
+
+    it("picking a session while a reply is running shows the busy notice and stays", async () => {
+      let finish = () => {};
+      const slow = {
+        ...fakeSession(),
+        send: () => new Promise<void>((res) => (finish = res)),
+      };
+      const { stdin, lastFrame, open } = base("m1", { createSession: () => slow });
+      await tick(10);
+      await type(stdin, "go");
+      stdin.write("\x12");
+      await tick(60);
+      stdin.write("\r");
+      await tick(80);
+      expect(open).not.toHaveBeenCalled();
+      expect(lastFrame()).toContain("A reply is still running");
+      finish();
+    });
+
+    it("starts with the given entries", async () => {
+      const { lastFrame } = render(
+        <App
+          folder="C:\\p"
+          models={MODELS}
+          initialModel={MODEL}
+          createSession={() => fakeSession()}
+          prompts={new PromptBridge()}
+          contextLimit={() => undefined}
+          onExit={() => {}}
+          initialEntries={[{ kind: "user", id: "x1", text: "from before" }]}
+        />,
+      );
+      await tick(20);
+      expect(lastFrame()).toContain("from before");
+    });
+  });
+});
+
+describe("App: /undo and /redo", () => {
+  const userMsg = (id: string, text: string): Message => ({ id, conversationId: "s", role: "user", createdAt: 1, parts: [{ type: "text", text }] });
+
+  function undoSession(result: (ask: (r: PromptRequest) => Promise<PromptAnswer>) => Promise<UndoResult>, redo?: () => Promise<UndoResult>) {
+    const s = {
+      ...fakeSession("agent reply"),
+      messages: [userMsg("u1", "first turn"), reply("first reply")] as Message[],
+      undo: vi.fn(async (ask: (r: PromptRequest) => Promise<PromptAnswer>) => {
+        const r = await result(ask);
+        if (r.kind === "done") s.messages = [userMsg("u1", "kept message")];
+        return r;
+      }),
+      redo: vi.fn(redo ?? (async (): Promise<UndoResult> => ({ kind: "nothing" }))),
+    };
+    return s;
+  }
+
+  const app = (s: SessionLike) => {
+    const prompts = new PromptBridge();
+    const r = render(<App folder="C:\p" models={MODELS} initialModel={MODEL} createSession={() => s} prompts={prompts} contextLimit={() => undefined} onExit={() => {}} />);
+    return { ...r, prompts };
+  };
+
+  it("/undo shows what was undone, rebuilds the transcript and puts the turn's text in the input box", async () => {
+    const s = undoSession(async () => ({ kind: "done", restored: ["a.txt", "b.txt"], skipped: ["c.txt"], commands: ["npm install"], userText: "fix the bug", failed: [{ path: "d.txt", reason: "it is a folder now" }] }));
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "hello");
+    expect(lastFrame()).toContain("agent reply");
+    await type(stdin, "/undo");
+    const frame = lastFrame() ?? "";
+    expect(s.undo).toHaveBeenCalledTimes(1);
+    expect(frame).toContain("Undid: a.txt, b.txt.");
+    expect(frame).toContain("Skipped (changed by hand): c.txt.");
+    expect(frame).toContain("Couldn't restore d.txt: it is a folder now.");
+    expect(frame).toContain("This turn also ran commands; their effects are not undone: npm install");
+    expect(frame).not.toContain("agent reply");
+    expect(frame).toContain("kept message");
+    expect(frame).toContain("> fix the bug");
+    // The text is in the box: Enter sends it.
+    stdin.write("\r");
+    await tick(80);
+    expect(s.sent).toEqual(["hello", "fix the bug"]);
+  });
+
+  it("Ctrl+Z on an empty input box undoes; with text in the box it does nothing", async () => {
+    const s = undoSession(async () => ({ kind: "nothing" }));
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    stdin.write("abc");
+    await tick(40);
+    stdin.write("\x1a");
+    await tick(40);
+    expect(s.undo).not.toHaveBeenCalled();
+    stdin.write("\x7f\x7f\x7f");
+    await tick(40);
+    stdin.write("\x1a");
+    await tick(60);
+    expect(s.undo).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("Nothing to undo.");
+  });
+
+  it("asks about a hand-edited file through the prompt", async () => {
+    let asked: PromptAnswer | undefined;
+    const s = undoSession(async (ask) => {
+      asked = await ask({ kind: "undo", title: "a.txt was changed by hand", detail: "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-hand\n+orig\n", options: [{ value: "restore", label: "Restore anyway" }, { value: "skip", label: "Skip this file" }, { value: "cancel", label: "Cancel" }] });
+      return { kind: "cancelled" };
+    });
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "/undo");
+    await tick(450);
+    expect(lastFrame()).toContain("a.txt was changed by hand");
+    expect(lastFrame()).toContain("Restore anyway");
+    stdin.write("3");
+    await tick(30);
+    stdin.write("\r");
+    await tick(80);
+    expect(asked).toEqual({ option: "cancel" });
+    expect(lastFrame()).toContain("Undo cancelled; nothing was changed.");
+  });
+
+  it("/redo and the other outcomes", async () => {
+    const s = undoSession(async () => ({ kind: "off" }), async () => ({ kind: "done", restored: ["a.txt"], skipped: [], commands: [] }));
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "/undo");
+    expect(lastFrame()).toContain('Undo is off ("snapshots": false in the settings).');
+    await type(stdin, "/redo");
+    expect(s.redo).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("Redid: a.txt.");
+    expect(lastFrame()).toContain("first reply");
+  });
+
+  it("tells when the session couldn't be saved after an undo", async () => {
+    const s = undoSession(async () => ({ kind: "done", restored: ["a.txt"], skipped: [], commands: [], saveError: "EPERM: operation not permitted" }));
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "/undo");
+    expect(lastFrame()).toContain("Couldn't save the session: EPERM: operation not permitted");
+  });
+
+  it("/undo and Ctrl+Z while a reply runs show the busy notice", async () => {
+    let finish = () => {};
+    const s = { ...undoSession(async () => ({ kind: "nothing" })), send: () => new Promise<void>((res) => (finish = res)) };
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "go");
+    stdin.write("\x1a");
+    await tick(40);
+    expect(lastFrame()).toContain("A reply is still running");
+    await type(stdin, "/undo");
+    expect(s.undo).not.toHaveBeenCalled();
+    // The command stays in the box to run once the reply is done.
+    expect(lastFrame()).toContain("> /undo");
+    finish();
+  });
+});
+
+describe("agents on screen", () => {
+  const AGENTS = [
+    ...builtinAgents(),
+    { name: "reviewer", source: "settings", mode: "primary", trusted: true } as AgentDef,
+    { name: "helper", source: "settings", mode: "subagent", trusted: true } as AgentDef,
+  ];
+
+  /** A session that keeps its agent like AgentSession (unknown and sub-agent names refused). */
+  function agentSession(start = "build") {
+    let name = start;
+    const sentWith: Array<{ text: string; agent?: string; during: string }> = [];
+    let finish = () => {};
+    let hold = false;
+    const s = {
+      get agent() {
+        return AGENTS.find((a) => a.name === name)!;
+      },
+      setAgent: vi.fn((n: string) => {
+        const a = AGENTS.find((x) => x.name === n.trim().toLowerCase());
+        if (!a || a.mode === "subagent") return `No agent named "${n.trim()}". Agents: build, plan, reviewer.`;
+        name = a.name;
+        return undefined;
+      }),
+      send(text: string, _ui: SessionUi, opts?: { agent?: string }): Promise<void> {
+        sentWith.push({ text, ...(opts?.agent ? { agent: opts.agent } : {}), during: name });
+        return hold ? new Promise<void>((res) => (finish = res)) : Promise.resolve();
+      },
+      stop() {},
+      setModel() {},
+      async dispose() {},
+    };
+    return { s, sentWith, holdTurns: () => (hold = true), finish: () => finish() };
+  }
+
+  function agentApp(a: ReturnType<typeof agentSession>, extra: Partial<ComponentProps<typeof App>> = {}) {
+    return render(
+      <App
+        folder="C:\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => a.s as never}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        agents={AGENTS}
+        {...extra}
+      />,
+    );
+  }
+  const header = (f: string | undefined) => f!.split("\n")[0];
+
+  it("Shift+Tab cycles build, plan, custom primary agents, build (never a sub-agent)", async () => {
+    const a = agentSession();
+    const { stdin, lastFrame } = agentApp(a);
+    await tick(20);
+    expect(header(lastFrame())).toMatch(/build · m1$/);
+    expect(lastFrame()).toContain("Shift+Tab plan · / commands");
+    for (const next of ["plan", "reviewer", "build"]) {
+      stdin.write("\x1b[Z");
+      await tick(40);
+      expect(header(lastFrame())).toMatch(new RegExp(`${next} · m1$`));
+    }
+    expect(a.s.setAgent.mock.calls.map((c) => c[0])).toEqual(["plan", "reviewer", "build"]);
+  });
+
+  it("/plan, /build and /agent switch; /agent lists; unknown names say so", async () => {
+    const a = agentSession();
+    const { stdin, lastFrame } = agentApp(a);
+    await tick(10);
+    await type(stdin, "/plan");
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+    await type(stdin, "/agent");
+    expect(lastFrame()).toContain("Agents: build, plan, reviewer");
+    await type(stdin, "/agent nope");
+    expect(lastFrame()).toContain('No agent named "nope". Agents: build, plan, reviewer');
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+    await type(stdin, "/agent reviewer");
+    expect(header(lastFrame())).toMatch(/reviewer · m1$/);
+    await type(stdin, "/build");
+    expect(header(lastFrame())).toMatch(/build · m1$/);
+  });
+
+  it("a switch while a reply runs applies from the next message", async () => {
+    const a = agentSession();
+    a.holdTurns();
+    const { stdin, lastFrame } = agentApp(a);
+    await tick(10);
+    await type(stdin, "go");
+    stdin.write("\x1b[Z");
+    await tick(40);
+    expect(lastFrame()).toContain("Switches to plan from the next message.");
+    // The turn already running was sent as build.
+    expect(a.sentWith).toEqual([{ text: "go", during: "build" }]);
+    a.finish();
+    await tick(20);
+  });
+
+  it("a custom command's agent runs that turn only; the screen keeps its agent", async () => {
+    const a = agentSession("plan");
+    const { stdin, lastFrame } = agentApp(a, { commands: [...builtinCommands(), { name: "ship", description: "Ship", source: "settings", template: "Ship it", agent: "build" }] });
+    await tick(10);
+    await type(stdin, "/ship");
+    await tick(40);
+    expect(a.sentWith).toEqual([{ text: "Ship it", agent: "build", during: "plan" }]);
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+    expect(a.s.setAgent).not.toHaveBeenCalled();
+  });
+
+  it("starts in the session's agent (default_agent: plan)", async () => {
+    const a = agentSession("plan");
+    const { lastFrame } = agentApp(a);
+    await tick(20);
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+    expect(lastFrame()).toContain("Shift+Tab reviewer · / commands");
+  });
+
+  it("/new keeps the agent in use", async () => {
+    const made: Array<string | undefined> = [];
+    const a = agentSession();
+    const { stdin, lastFrame } = agentApp(a, {
+      createSession: ((_m: ModelRef, agent?: string) => {
+        made.push(agent);
+        return agentSession(agent ?? "build").s as never;
+      }) as never,
+    });
+    await tick(10);
+    await type(stdin, "/plan");
+    await type(stdin, "/new");
+    expect(made).toEqual([undefined, "plan"]);
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+  });
+});
+
+describe("App highlight failure notice", () => {
+  it("masks secrets in the reason", async () => {
+    const { _setHighlighterFactory, highlight } = await import("./highlight");
+    const r = render(<App folder="C:\p" models={MODELS} initialModel={MODEL} createSession={() => fakeSession()} prompts={new PromptBridge()} contextLimit={() => undefined} onExit={() => {}} mask={(t) => t.split("sk-secret-9999").join("••••")} />);
+    await tick(20);
+    _setHighlighterFactory(() => Promise.reject(new Error("cannot load with key sk-secret-9999")));
+    await highlight("let a", "ts");
+    await tick(50);
+    const frame = r.lastFrame() ?? "";
+    expect(frame).toContain("Code highlighting isn't available");
+    expect(frame).not.toContain("sk-secret-9999");
+    _setHighlighterFactory(undefined);
   });
 });

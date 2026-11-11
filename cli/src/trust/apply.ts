@@ -9,7 +9,7 @@ import { projectFolder } from "../settings/discover";
 import { loadSettings, type LoadedSettings, type LoadOptions, type SettingsSource } from "../settings/load";
 import { mergeSettings } from "../settings/merge";
 import { DEFAULTS, type ZSettings } from "../settings/schema";
-import { PROJECT_COMMANDS_DIR, riskyParts, safeSettings, type RiskyPart } from "./risky";
+import { PROJECT_AGENTS_DIR, PROJECT_COMMANDS_DIR, riskyParts, safeSettings, type RiskyPart } from "./risky";
 import { partId, type TrustStatus, type TrustStore } from "./store";
 
 export { projectFolder };
@@ -24,6 +24,8 @@ export interface TrustCheck {
   status: TrustStatus;
   /** For "changed": only the new or different parts. */
   changed: RiskyPart[];
+  /** Nothing risky here and neither this folder nor one above it has been answered for: ask once. */
+  firstVisit?: boolean;
 }
 
 const samePath = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
@@ -42,13 +44,15 @@ export async function checkTrust(loaded: LoadedSettings, folder: string, store: 
   });
   const status = store.status(root, parts);
   const onlyCommandFiles = parts.length > 0 && parts.every((p) => p.key.startsWith("command-file:"));
+  const onlyAgentFiles = parts.length > 0 && parts.every((p) => p.kind === "agent-file");
   return {
     folder: root,
     project,
-    file: project && !onlyCommandFiles ? project.path : path.join(root, PROJECT_COMMANDS_DIR),
+    file: project && !onlyCommandFiles && !onlyAgentFiles ? project.path : path.join(root, onlyAgentFiles ? PROJECT_AGENTS_DIR : PROJECT_COMMANDS_DIR),
     parts,
     status,
     changed: status === "changed" ? store.changedSince(root, parts) : [],
+    ...(parts.length === 0 && !store.knows(root) ? { firstVisit: true } : {}),
   };
 }
 
@@ -93,7 +97,20 @@ export async function resolveSettings(
   for (let round = 0; round < 3; round++) {
     const restricted = await loadSettings({ ...opts, trustProject: false });
     const check = await checkTrust(restricted, opts.folder, store);
-    if (check.parts.length === 0) return { loaded: restricted, check, outcome: "none", notices };
+    if (check.parts.length === 0 && !check.firstVisit) return { loaded: restricted, check, outcome: "none", notices };
+    if (check.firstVisit) {
+      // A new folder with nothing that can run programs: only "work here?". No safe-settings choice.
+      if ((await ask(check)) !== "trust") return undefined;
+      try {
+        await store.trust(check.folder, []);
+      } catch (e) {
+        notices.push(`Couldn't save the trust for this folder (${e instanceof Error ? e.message : String(e)}); it applies this session only.`);
+      }
+      const whole = await loadSettings({ ...opts, trustProject: true });
+      const again = await checkTrust(whole, opts.folder, store);
+      if (again.parts.length === 0) return { loaded: whole, check: again, outcome: "trusted", notices };
+      continue; // the file gained risky parts meanwhile: the full screen
+    }
     if (check.status !== "trusted") {
       const answer = await ask(check);
       if (answer === "cancel") return undefined;
@@ -122,6 +139,16 @@ export async function resolveSettings(
 function sameParts(a: RiskyPart[], b: RiskyPart[]): boolean {
   const ids = (x: RiskyPart[]) => x.map(partId).sort().join("\n\n");
   return ids(a) === ids(b);
+}
+
+/**
+ * Whether the folder counts as trusted for "Always allow" on every prompt and auto-approve: the
+ * user trusted it this time, or it has a trust record (the first-visit question was answered) and
+ * safe settings weren't chosen. Worked out again on every `/config reload`.
+ */
+export function approvalsTrustedFor(resolved: Pick<ResolvedSettings, "outcome" | "check">, store: Pick<TrustStore, "knows">): boolean {
+  if (resolved.outcome === "safe") return false;
+  return resolved.outcome === "trusted" || store.knows(resolved.check.folder);
 }
 
 /**

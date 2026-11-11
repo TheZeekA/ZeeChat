@@ -37,7 +37,7 @@ export function PermissionsView({ rules, onRemove, onClose, width = 80, maxRows 
       if (!r) return;
       if (r.saved) {
         onRemove(r);
-        setMessage(`Removed ${r.tool} "${r.pattern}".`);
+        setMessage(r.tool === "auto" ? "Auto-approve is off." : `Removed ${r.tool} "${r.pattern}".`);
       } else {
         setMessage(`edit ${r.source} to change this`);
       }

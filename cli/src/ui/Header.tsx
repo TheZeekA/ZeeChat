@@ -1,7 +1,8 @@
-// The top line: `◆ ZeeChat   <folder>  ·  <branch> ✓|●          <agent> · <model>` (no ✓|● in a
-// folder that isn't trusted). Always one row:
+// The top line: `◆ ZeeChat   <folder>  ·  <branch> ✓|●          [auto] <agent> · <model>` (no ✓|●
+// in a folder that isn't trusted; `auto` while auto-approve is on). Always one row:
 // the folder is cut in the middle first, then the branch, then the model, so nothing wraps.
 
+import type { Role } from "../theme/roles";
 import type { GitInfo } from "./gitStatus";
 import { StyledLine, charWidth, clean, seg, textWidth, truncate, type Line } from "./lines";
 import { useGlyphs, type Glyphs } from "./theme";
@@ -13,7 +14,11 @@ export interface HeaderProps {
   agent: string;
   /** Undefined: not a git repository (or git missing): no git segment. */
   git?: GitInfo;
+  /** Auto-approve is on: `auto` before the agent, in the warning colour. */
+  auto?: boolean;
 }
+
+const AUTO_MARK = "auto";
 
 /** `s` cut to `width` columns by dropping its middle (`G:\pro…\shop-api`). */
 export function middleTruncate(s: string, width: number, ellipsis = "…"): string {
@@ -48,10 +53,17 @@ export function middleTruncate(s: string, width: number, ellipsis = "…"): stri
 
 const BRANCH_MAX = 24;
 
-export function headerLine({ width, folder, model, agent, git }: HeaderProps, g: Glyphs): Line {
+/** The theme role an agent is drawn in: build and plan have their own, custom agents the accent. */
+export function agentRole(agent: string): Role {
+  return agent === "build" ? "agent_build" : agent === "plan" ? "agent_plan" : "accent";
+}
+
+export function headerLine({ width, folder, model, agent, git, auto }: HeaderProps, g: Glyphs): Line {
   const brand = `${g.brand} ZeeChat`;
   let right = `${clean(agent)} · ${clean(model)}`;
-  const fixed = textWidth(brand) + 3 + 2; // brand, gap, and at least two spaces before the right side
+  // The auto-approve mark is never cut: it is reserved like the brand.
+  const mark = auto ? `${AUTO_MARK} ` : "";
+  const fixed = textWidth(brand) + 3 + 2 + mark.length; // brand, gap, at least two spaces before the right side, the mark
   const minFolder = 8;
   // The folder keeps at least a few columns; past that the branch gives way (to 10 columns), then
   // the model, then the git segment goes.
@@ -73,15 +85,21 @@ export function headerLine({ width, folder, model, agent, git }: HeaderProps, g:
     if (git.dirty !== undefined) line.push(seg(" "), git.dirty ? seg(g.bullet, { role: "warning", marker: true }) : seg(g.ok, { role: "success", marker: true }));
   }
   const used = line.reduce((n, s) => n + textWidth(s.text), 0);
-  const pad = width - used - textWidth(right);
+  const pad = width - used - mark.length - textWidth(right);
   if (pad < 1) {
-    // Too narrow for both sides: the left part alone, cut to the width.
-    const text = truncate(line.map((s) => s.text).join(""), width, g.ellipsis);
-    return [seg(text.slice(0, brand.length), { role: "accent", bold: true }), seg(text.slice(brand.length))];
+    // Too narrow for both sides: the left part alone, cut to the width, but the auto-approve mark
+    // is still reserved at the end (it must never disappear).
+    const tail = auto ? ` ${AUTO_MARK}` : "";
+    const room = Math.max(0, width - tail.length);
+    const text = truncate(line.map((s) => s.text).join(""), room, g.ellipsis);
+    const out: Line = [seg(text.slice(0, brand.length), { role: "accent", bold: true }), seg(text.slice(brand.length))];
+    if (auto) out.push(seg(" "), seg(AUTO_MARK, { role: "warning", bold: true, marker: true }));
+    return out;
   }
   line.push(seg(" ".repeat(pad)));
+  if (auto) line.push(seg(AUTO_MARK, { role: "warning", bold: true, marker: true }), seg(" "));
   const full = `${clean(agent)} · ${clean(model)}`;
-  if (right === full) line.push(seg(clean(agent), { role: "agent_build", bold: true }), seg(" · ", { dim: true }), seg(clean(model), { role: "text" }));
+  if (right === full) line.push(seg(clean(agent), { role: agentRole(agent), bold: true }), seg(" · ", { dim: true }), seg(clean(model), { role: "text" }));
   else line.push(seg(right, { dim: true }));
   return line;
 }

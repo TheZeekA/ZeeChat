@@ -10,6 +10,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Tool } from "../../../src/engine/tools/types";
 import { shellFamilyOf, type ShellFamily } from "../permissions/gate";
+import type { SnapshotRecorder } from "../snapshots/recorder";
 import { findExecutable, system32 } from "./programs";
 import { denialText, type PermissionGate } from "../permissions/types";
 import { DEFAULT_OUTPUT_CAPS, errMessage, intArg, strArg } from "./common";
@@ -45,6 +46,8 @@ export interface ShellToolDeps {
   env?: Record<string, string>;
   /** Characters of output kept before the middle is elided (settings `tool_output.max_bytes`). */
   maxOutputChars?: number;
+  /** Undo snapshots: each command that runs is listed in the turn (its file changes can't be undone). */
+  recorder?: SnapshotRecorder;
 }
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
@@ -388,6 +391,11 @@ export function createShellTool(deps: ShellToolDeps): Tool {
       if (d.kind === "deny") return denialText(d);
       if (signal?.aborted) return "Stopped by the user";
 
+      try {
+        deps.recorder?.command(command);
+      } catch {
+        // Recording never blocks a command.
+      }
       const startedAt = Date.now();
       let child: ChildProcess;
       try {

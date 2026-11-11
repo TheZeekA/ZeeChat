@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { plain, type Line } from "./lines";
-import { _setHighlighterFactory, _stats, codeLines, highlight, highlightReport, highlightSync, onHighlighted } from "./highlight";
+import { _setHighlighterFactory, _stats, codeLines, grammarFor, highlight, highlightReport, highlightSync, langForPath, onHighlightFailure, onHighlighted } from "./highlight";
 import { tick } from "./testkit";
 import { entryLines, type Entry } from "./Transcript";
 
@@ -188,5 +188,44 @@ describe("highlight", () => {
     expect(lines[0].find((s) => s.text === "const")?.role).toBe("code_keyword");
     expect(lines.slice(1).flat().every((s) => s.role === undefined)).toBe(true);
     expect(lines.map(plain)).toEqual(["const a = 1;", "const b = 2;", "let"]);
+  });
+});
+
+describe("langForPath", () => {
+  it("maps file extensions to fence labels", () => {
+    for (const [file, lang] of [
+      ["src/a.ts", "ts"],
+      ["a.tsx", "tsx"],
+      ["x.mjs", "mjs"],
+      ["C:\\w\\Tool.PY", "py"],
+      ["a.yaml", "yaml"],
+      ["run.ps1", "ps1"],
+      ["m.psm1", "ps1"],
+      ["x.bash", "bash"],
+      ["page.htm", "htm"],
+      ["README.md", "md"],
+      ["Program.cs", "cs"],
+    ] as const) {
+      expect(langForPath(file), file).toBe(lang);
+      expect(grammarFor(langForPath(file)), file).toBeDefined();
+    }
+    expect(langForPath("Makefile")).toBeUndefined();
+    expect(langForPath("a.xyz")).toBeUndefined();
+    expect(langForPath("dir.ts/readme")).toBeUndefined();
+    expect(langForPath(undefined)).toBeUndefined();
+  });
+});
+
+describe("highlight failure notice", () => {
+  it("is told once, with the reason, even to a listener that comes later", async () => {
+    _setHighlighterFactory(() => Promise.reject(new Error("no engine")));
+    await highlight("let a", "ts");
+    await highlight("let b", "ts");
+    const seen: string[] = [];
+    onHighlightFailure((r) => seen.push(r));
+    expect(seen).toEqual(["no engine"]);
+    await highlight("let c", "ts");
+    expect(seen).toHaveLength(1);
+    onHighlightFailure(undefined);
   });
 });

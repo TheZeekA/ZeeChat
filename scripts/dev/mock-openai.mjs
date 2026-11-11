@@ -8,6 +8,10 @@
 //   read hello.txt, edit world → ZeeChat, shell `Get-Content hello.txt`, then "Done." (one per round).
 //   "round2-smoke" (same tools): shell `Get-Content hello.txt`, then "Done." plus whether the system
 //   prompt holds the AGENTS.md written by `cli-smoke.ps1 -Round2` ("round2-agents-marker").
+//   "undo-smoke" (same tools, build agent): read hello.txt, edit world -> ZeeChat, then "Edited." (for /undo).
+//   "plan-smoke" (plan agent: no edit tool offered): tries `edit` and `Remove-Item hello.txt` anyway, then
+//   says what the tool results were and "Switch to build (Shift+Tab) when you're happy". If an edit tool IS
+//   offered (not in plan mode) it does nothing. Both are for the phase 2 steps of `cli-smoke.ps1 -Phase2`.
 //   "long-smoke" in the user's message streams a long markdown reply (≈ 14 s) for flicker checks.
 import http from "node:http";
 
@@ -68,6 +72,49 @@ http
         }
         const lastResult = typeof last?.content === "string" ? last.content : "";
         await say(`Done. Shell result: ${lastResult.slice(0, 60).replace(/\s+/g, " ")}\n\nAGENTS.md in the system prompt: ${agentsMd}`);
+      } else if (agentTools && /undo-smoke/i.test(text)) {
+        // Phase 2 smoke (cli-smoke.ps1 -Phase2): an edit to undo with /undo.
+        const lastUserIdx = msgs.lastIndexOf(lastUser);
+        const results = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "tool");
+        const script = [
+          ["read", { path: "hello.txt" }],
+          ["edit", { path: "hello.txt", old_string: "world", new_string: "ZeeChat" }],
+        ];
+        if (last?.role === "tool" && /^The user declined/.test(typeof last.content === "string" ? last.content : "")) {
+          await say("Understood, I will not edit it.");
+        } else if (results.length < script.length) {
+          const [name, args] = script[results.length];
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_undo${results.length + 1}`, type: "function", function: { name, arguments: "" } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        } else {
+          await say("Edited hello.txt: world is now ZeeChat.");
+        }
+      } else if (/plan-smoke/i.test(text) && toolNames.includes("read") && toolNames.includes("shell")) {
+        // Phase 2 smoke: in the plan agent (no edit tool) the model tries to change things anyway.
+        const lastUserIdx = msgs.lastIndexOf(lastUser);
+        const results = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "tool");
+        const script = [
+          ["edit", { path: "hello.txt", old_string: "world", new_string: "ZeeChat" }],
+          ["shell", { command: "Remove-Item hello.txt" }],
+        ];
+        if (toolNames.includes("edit")) {
+          await say("plan-smoke: not in plan mode (an edit tool is offered); I did nothing. Press Shift+Tab to switch to plan.");
+        } else if (results.length < script.length) {
+          const [name, args] = script[results.length];
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_plan${results.length + 1}`, type: "function", function: { name, arguments: "" } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        } else {
+          const shown = results.map((m) => String(m.content).slice(0, 70).replace(/\s+/g, " "));
+          await say(`Plan: I could not change anything. edit -> ${shown[0]} | shell -> ${shown[1]}\n\nSwitch to build (Shift+Tab) when you're happy`);
+        }
       } else if (agentTools && /agent-smoke/i.test(text)) {
         // Terminal agent smoke (scripts/dev/cli-smoke.ps1): one tool call per round, chosen by how
         // many tool results follow the last user message; a declined call ends the turn.
