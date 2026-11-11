@@ -83,6 +83,10 @@
                     },
                     "tools": {
                       "type": "boolean"
+                    },
+                    "vision": {
+                      "description": "The model can see images (@ image mentions are sent to it). Default false.",
+                      "type": "boolean"
                     }
                   },
                   "required": [

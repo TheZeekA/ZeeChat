@@ -19,7 +19,8 @@ describe("substitute", () => {
   it("{env:X} set → its value, unset → empty", () => {
     const r = substitute({ a: "{env:ZC_SET}", b: "x{env:ZC_UNSET}y" }, dir, { ZC_SET: "hello" });
     expect(r.value).toEqual({ a: "hello", b: "xy" });
-    expect(r.warnings).toEqual([]);
+    // The unset one is said (an unset API key would otherwise fail silently), without its value.
+    expect(r.warnings).toEqual(["b: {env:ZC_UNSET} is not set (left empty)"]);
   });
 
   it("{file:rel} is relative to the settings file's folder, trailing newline trimmed", async () => {

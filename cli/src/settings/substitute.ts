@@ -131,6 +131,8 @@ export function substitute(
         }
         const v = env[ref.trim()] ?? "";
         if (v !== "") pieces.push({ path: p, value: v, kind: "env" });
+        // A missing variable is left empty, but said: an unset API key would otherwise fail silently.
+        else warnOnce(`${dotted(p) ? `${dotted(p)}: ` : ""}${whole} is not set (left empty)`);
         return v;
       }
       const { text, file } = readFile(whole, ref, dotted(p));

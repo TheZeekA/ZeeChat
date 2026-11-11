@@ -14,7 +14,7 @@
 
 <p align="center">
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
-  <img alt="Version 2.0.17" src="https://img.shields.io/badge/version-2.0.17-FF1744">
+  <img alt="Version 2.1.0" src="https://img.shields.io/badge/version-2.1.0-FF1744">
   <img alt="Local first" src="https://img.shields.io/badge/local--first-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20LM%20Studio-2EA043">
   <img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB">
 </p>
@@ -357,8 +357,8 @@ zeechat --model "My Ollama/qwen3:8b"   # or pick one: <provider>/<model>
 
 The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window after installing so it picks that up. The terminal uses the providers, keys and models you set up in the desktop app, so add a provider there first. It works in that folder: it can read and search files, edit them and run PowerShell commands, and shows each step as it goes.
 
-- **Permissions:** every edit shows a diff and every command is shown before it runs. Allow it once, allow all edits for the session, or deny it (optionally telling the model why). For commands you trust, *Always allow* remembers them for that folder. A long command or diff scrolls with PgUp/PgDn, and allowing it is only offered once you have read to the end.
-- **MCP tools:** the terminal asks before each MCP tool call: allow it once, for the session, or *Always allow this tool in this folder*. Session approvals (edits and MCP tools) end with `/new`.
+- **Permissions:** every edit shows a diff and every command is shown before it runs. Allow it once, allow all edits for the session, or deny it (optionally telling the model why). For commands you trust, *Always allow* remembers them for that project (its repository, so subfolders share them). A long command or diff scrolls with PgUp/PgDn, and allowing it is only offered once you have read to the end.
+- **MCP tools:** the terminal asks before each MCP tool call: allow it once, for the session, or *Always allow this tool in this project*. Session approvals (edits and MCP tools) end with `/new`.
 - **Commands:** type `/` for a list you can filter. `/model` switches model, `/new` starts a fresh session in the same folder, `/theme` picks the colours (it previews as you move and saves your pick), `/config` shows the settings in effect, `/permissions` lists every permission rule and where it came from (and removes saved ones), `/init` asks the agent to write an `AGENTS.md` for the project, `/help` lists the commands and keys, `/exit` quits. New in this version: a message like `/word …` where `word` is not a command shows *Unknown command* instead of being sent to the model (text such as a path, `/src/app.ts is broken`, is still sent).
 - **`@file`:** type `@` to pick a file from the folder (Tab or Enter inserts it, `@src/` a folder listing). The file is attached to your message in full, up to 2000 lines, and shown as `hello.txt (1 line)`; images go to models that can see them. Files outside the folder ask first.
 - **Project instructions:** `AGENTS.md` and `ZEECHAT.md` (`CLAUDE.md` if neither exists) from the git root down to the folder is added to what the agent is told, plus your own `AGENTS.md` in `%APPDATA%\com.zeechat.app\cli\`. The start screen lists the files it found.

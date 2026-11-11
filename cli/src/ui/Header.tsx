@@ -69,7 +69,7 @@ export function headerLine({ width, folder, model, agent, git }: HeaderProps, g:
   const line: Line = [seg(brand, { role: "accent", bold: true }), seg("   "), seg(dir, { role: "text" })];
   if (showGit && git) {
     line.push(seg("  ·  ", { dim: true }), seg(branch, { role: "text" }));
-    // No mark when the state isn't known (an untrusted folder: git isn't run there).
+    // No mark when the state isn't known (safe settings were chosen, or git couldn't tell).
     if (git.dirty !== undefined) line.push(seg(" "), git.dirty ? seg(g.bullet, { role: "warning", marker: true }) : seg(g.ok, { role: "success", marker: true }));
   }
   const used = line.reduce((n, s) => n + textWidth(s.text), 0);

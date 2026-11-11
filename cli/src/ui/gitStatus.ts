@@ -5,8 +5,9 @@
 // - the branch is read from `.git/HEAD` without starting git, following a `.git` file's `gitdir:`
 //   only when it stays inside the repository or its parent repository (submodules), both as
 //   written and by real path;
-// - `git status` (for the dirty mark) runs only in a folder the user trusted, and even then with
-//   fsmonitor and hooks switched off and no optional locks. Elsewhere the branch shows without a mark.
+// - `git status` (for the dirty mark) runs unless the user chose safe settings for the folder, and
+//   always with fsmonitor and hooks switched off and no optional locks. Otherwise the branch shows
+//   without a mark.
 // - git itself is started by absolute path (ruling R19), found in the PATH's absolute folders only:
 //   a bare `git` would run a `git.exe` planted in the folder. No git found: no mark.
 // - only in the repository's own top folder (a `.git` right there): never against an enclosing
@@ -155,8 +156,8 @@ export const STATUS_ARGS = [...SAFE_GIT_FLAGS, "status", "--porcelain=v1", "-b",
  */
 export async function mayRunFilters(folder: string, gitDir: string): Promise<boolean> {
   // A `commondir` file (a linked worktree's git dir) makes git read the config and info/attributes
-  // of the folder it names as well (final review A). A filter only runs when some config defines
-  // it, so checking every config git reads covers `.gitattributes` in subfolders too.
+  // of the folder it names as well (final review A). Filters the user defined
+  // (git-lfs) can still be named by any `.gitattributes`; the config allow list keeps the repository from configuring them (no `lfs` section: its extensions run programs).
   const dirs = [gitDir];
   const commondir = await readSmall(path.join(gitDir, "commondir"));
   if (commondir !== undefined) {
@@ -165,11 +166,54 @@ export async function mayRunFilters(folder: string, gitDir: string): Promise<boo
     dirs.push(path.resolve(gitDir, target));
   }
   const attrs = [path.join(folder, ".gitattributes"), ...dirs.map((d) => path.join(d, "info", "attributes"))];
-  for (const f of attrs) if (/(^|\s)filter\s*=/im.test((await readSmall(f, 256 * 1024)) ?? "")) return true;
+  for (const f of attrs) {
+    const text = await readWhole(f);
+    if (text === null || /(^|\s)filter\s*=/im.test(text ?? "")) return true;
+  }
   for (const f of dirs.flatMap((d) => [path.join(d, "config"), path.join(d, "config.worktree")])) {
-    if (/^\s*\[\s*(filter|include|includeif)\b/im.test((await readSmall(f, 256 * 1024)) ?? "")) return true;
+    const text = await readWhole(f);
+    if (text === null || (text !== undefined && !configLooksSafe(text))) return true;
   }
   return false;
+}
+
+const CONFIG_MAX_BYTES = 256 * 1024;
+
+/**
+ * A whole small file: its text; undefined when it doesn't exist; null when it can't be read in
+ * full (too big, unreadable): git would read all of it, so the caller treats that as risky.
+ */
+async function readWhole(file: string): Promise<string | undefined | null> {
+  let size: number;
+  try {
+    const st = await fs.stat(file);
+    if (!st.isFile()) return null;
+    size = st.size;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === "ENOENT" || (e as NodeJS.ErrnoException)?.code === "ENOTDIR" ? undefined : null;
+  }
+  if (size >= CONFIG_MAX_BYTES) return null;
+  const text = await readSmall(file, CONFIG_MAX_BYTES);
+  return text === undefined ? null : text;
+}
+
+/**
+ * Sections a repository's config may have for `git status` to run (review of the 2.1 fixes): an
+ * allow list, since every bypass found was a section (or a key) that wasn't on a deny list. Every
+ * `[` in the file is read as a section header, wherever it is (git accepts a second header on the
+ * same line); a `[` inside a value only costs the mark. `filter`, `include`/`includeIf`,
+ * `extensions` (partial clones fetch, and a fetch runs `core.sshCommand`) and anything unknown stop it.
+ */
+const SAFE_SECTIONS = new Set(["core", "remote", "branch", "user", "pull", "push", "fetch", "init", "gc", "pack", "color", "status", "advice", "merge", "rebase", "log", "i18n", "gui", "submodule", "credential", "http", "safe", "maintenance", "index", "feature", "checkout", "rerere", "help", "column", "commit", "tag", "diff"]);
+
+export function configLooksSafe(text: string): boolean {
+  // Lazy fetches of a partial clone run the transport (core.sshCommand, remote.*.uploadpack).
+  if (/promisor|partialclone/i.test(text)) return false;
+  for (const m of text.matchAll(/\[\s*([^\]\s"]*)/g)) {
+    const name = m[1].split(".")[0].toLowerCase();
+    if (!SAFE_SECTIONS.has(name)) return false;
+  }
+  return true;
 }
 
 /** The branch named by a HEAD file: `ref: refs/heads/main` → `main`; a detached hash → its first 7 characters. */
@@ -190,7 +234,7 @@ export async function readBranch(folder: string): Promise<string | undefined> {
 }
 
 export interface GitStatusOptions {
-  /** The user trusted this folder: only then is `git status` run, for the dirty mark. */
+  /** `git status` may run (for the dirty mark): false when the user chose safe settings for the folder. */
   trusted: boolean;
   /** Runs git with these args (tests); default: `runGit` in the folder. */
   run?(args: string[]): Promise<string>;
@@ -209,7 +253,11 @@ export async function gitStatus(folder: string, opts: GitStatusOptions): Promise
   // The folder's own repository only, and none that could name a filter driver.
   if (!(await exists(path.join(folder, ".git")))) return { branch };
   if (await mayRunFilters(folder, gitDir)) return { branch };
-  const run = opts.run ?? ((a: string[]) => runGit(folder, a));
+  // GIT_DIR/GIT_WORK_TREE: git uses exactly the repository checked above, never one it would find
+  // by walking up (a fake inner `.git` made git use an unchecked outer one). GIT_NO_LAZY_FETCH:
+  // status never fetches missing objects (a fetch runs the transport).
+  const env = { ...process.env, GIT_DIR: gitDir, GIT_WORK_TREE: folder, GIT_NO_LAZY_FETCH: "1", GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(folder)) };
+  const run = opts.run ?? ((a: string[]) => runGit(folder, a, TIMEOUT_MS, spawn, env));
   let out: string;
   try {
     out = await run(STATUS_ARGS);

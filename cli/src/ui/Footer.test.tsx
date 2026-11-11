@@ -7,6 +7,10 @@ describe("Footer", () => {
     expect(render(<Footer width={80} />).lastFrame()).toContain("/ commands · @ files · Esc stop");
   });
 
+  it("names the stop key in use", () => {
+    expect(render(<Footer width={80} stopKey="Ctrl+Q" />).lastFrame()).toContain("@ files · Ctrl+Q stop");
+  });
+
   it("shows the percentage and the tokens when the context limit is known", () => {
     expect(render(<Footer width={80} used={18_000} limit={100_000} />).lastFrame()).toMatch(/18% · 18\.0k tokens$/);
     expect(contextText(23_400, 130_000)).toBe("18% · 23.4k tokens");

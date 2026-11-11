@@ -202,7 +202,11 @@ function covers(tool: RuleTool, e: RuleEntry, subject: string): boolean {
     return picomatch.isMatch(subject, pattern, { ...GLOB, basename: !anchored && !pattern.includes("/") });
   }
   if (e.bare) return true;
-  if (tool === "mcp") return picomatch.isMatch(subject, e.pattern, GLOB);
+  if (tool === "mcp") {
+    // A settings-file server's tools are `mcp__settings_<name>__…`; `mcp__<name>__…` names them too.
+    const short = /^mcp__settings_/i.test(subject) ? `mcp__${subject.slice("mcp__settings_".length)}` : undefined;
+    return picomatch.isMatch(subject, e.pattern, GLOB) || (short !== undefined && picomatch.isMatch(short, e.pattern, GLOB));
+  }
   if (tool === "fetch_url") return wildcard(normalUrlPattern(e.pattern)).test(subject);
   return wildcard(e.pattern).test(norm(subject));
 }

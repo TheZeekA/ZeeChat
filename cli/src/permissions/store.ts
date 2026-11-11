@@ -77,7 +77,7 @@ export class PermissionStore {
     return [...(this.data[folderKey(folder)]?.mcp ?? [])];
   }
 
-  /** "Always allow this tool in this folder". */
+  /** "Always allow this tool in this project". */
   async addMcpRule(folder: string, tool: string): Promise<void> {
     const name = tool.trim();
     if (!name) return;

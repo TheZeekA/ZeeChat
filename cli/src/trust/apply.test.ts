@@ -356,10 +356,10 @@ describe("gitTrustedFor", () => {
   const check = (f: string) => ({ folder: f }) as TrustCheck;
   const storeOf = (...trusted: string[]) => ({ has: (f: string) => trusted.includes(f) });
 
-  it("trusted now or before runs git status; safe settings or never trusted do not", () => {
+  it("git status runs unless safe settings were chosen (nothing to trust is fine)", () => {
     expect(gitTrustedFor({ outcome: "trusted", check: check("C:/p") }, storeOf(), "C:/p")).toBe(true);
     expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf("C:/p"), "C:/p/sub")).toBe(true);
-    expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf(), "C:/p")).toBe(false);
+    expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf(), "C:/p")).toBe(true);
     expect(gitTrustedFor({ outcome: "safe", check: check("C:/p") }, storeOf("C:/p"), "C:/p")).toBe(false);
   });
 });

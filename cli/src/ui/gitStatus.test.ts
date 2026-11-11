@@ -3,7 +3,8 @@ import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SAFE_GIT_FLAGS, branchFromHead, findGitDir, gitStatus, runGit } from "./gitStatus";
+import { findExecutable } from "../tools/programs";
+import { SAFE_GIT_FLAGS, branchFromHead, configLooksSafe, findGitDir, gitStatus, runGit } from "./gitStatus";
 
 let root: string;
 beforeEach(async () => {
@@ -182,6 +183,47 @@ describe("gitStatus", () => {
     // A plain common config still gets the mark.
     await writeFile(path.join(wt, "commondir"), "../..\n");
     expect(await gitStatus(v, { trusted: true, run })).toEqual({ branch: "main", dirty: false });
+  });
+
+  it("config allow list: a second header on a line, extensions, promisor remotes or unknown sections stop git status", () => {
+    expect(configLooksSafe('[core]\n\tbare = false\n[remote "origin"]\n\turl = x\n[branch "main"]\n\tremote = origin\n')).toBe(true);
+    for (const bad of [
+      '[core] [filter "x"]\n\tclean = evil\n',
+      "[core]\n[filter.x]\n\tclean = evil\n",
+      '[ FILTER "x"]\n\tclean = evil\n',
+      '[lfs "extension.evil"]\n\tclean = evil %f\n\tpriority = 0\n',
+      "[lfs]\n\tstorage = C:/elsewhere\n",
+      "﻿[include]\n\tpath = x\n",
+      '[includeIf "gitdir:~/"]\n\tpath = y\n',
+      "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialClone = origin\n",
+      '[remote "origin"]\n\tpromisor = true\n',
+      "[somethingnew]\n\tx = 1\n",
+    ])
+      expect(configLooksSafe(bad), bad).toBe(false);
+  });
+
+  it("a config too big to read in full gets no git status", async () => {
+    const run = neverRun();
+    const dir = path.join(root, "big");
+    await repo(dir);
+    await writeFile(path.join(dir, ".git", "config"), `${"# padding\n".repeat(30_000)}[core]\n`);
+    expect(await gitStatus(dir, { trusted: true, run })).toEqual({ branch: "main" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("a fake inner .git never makes git use an outer repository (real git)", async () => {
+    if (!findExecutable("git.exe")) return;
+    const outer = path.join(root, "outer-real");
+    await mkdir(outer, { recursive: true });
+    await runGit(outer, ["init", "-q"]);
+    const inner = path.join(outer, "inner");
+    await mkdir(path.join(inner, ".git"), { recursive: true });
+    await writeFile(path.join(inner, ".git", "HEAD"), "ref: refs/heads/main\n");
+    // git must fail on inner's own (empty) git dir, not walk up to outer and report on it.
+    expect(await gitStatus(inner, { trusted: true })).toEqual({ branch: "main" });
+    // ...while the real repository itself still gets its mark (an untracked file: dirty).
+    await writeFile(path.join(outer, "new.txt"), "x");
+    expect((await gitStatus(outer, { trusted: true }))?.dirty).toBe(true);
   });
 
   it("runGit starts git by absolute path, never a git.exe in the folder or on a relative PATH entry (R19)", async () => {

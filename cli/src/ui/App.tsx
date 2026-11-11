@@ -789,7 +789,7 @@ export function App(props: AppProps) {
       </Box>
       {rule}
       <Box paddingX={1}>
-        <Footer width={width} used={used} limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
+        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
       </Box>
     </Box>
   );
