@@ -32,30 +32,38 @@ describe("markdownLines", () => {
     const lines = markdownLines(md, GLYPHS.fancy, { width: 80, hyperlinks: false });
     expect(lines.map(plain)).toEqual([
       "Title",
+      "─────",
+      "",
       "Part",
+      "",
       "Small",
+      "",
       "Some italic and also and bold both text.",
+      "",
       "│ quoted words",
+      "",
       "☐ todo",
       "☑ done",
+      "",
       // Without hyperlinks the target is shown after the text.
       "See the docs (https://example.com/docs) or https://zee.chat.",
     ]);
     const find = (row: number, text: string) => lines[row].find((s) => s.text === text);
     expect(find(0, "Title")).toMatchObject({ role: "accent", bold: true });
-    expect(find(1, "Part")).toMatchObject({ bold: true });
-    expect(find(1, "Part")?.role).toBeUndefined();
-    expect(find(3, "italic")?.italic).toBe(true);
-    expect(find(3, "also")?.italic).toBe(true);
-    expect(find(3, "both")).toMatchObject({ bold: true, italic: true });
-    expect(lines[4][0]).toMatchObject({ role: "muted", dim: true });
-    expect(find(4, "words")).toMatchObject({ bold: true, italic: true });
-    expect(find(7, "the docs")).toMatchObject({ underline: true });
-    expect(find(7, "the docs")?.link).toBeUndefined();
-    expect(find(7, " (https://example.com/docs)")?.dim).toBe(true);
+    expect(find(3, "Part")).toMatchObject({ bold: true, role: "accent" });
+    expect(find(5, "Small")).toMatchObject({ bold: true });
+    expect(find(5, "Small")?.role).toBeUndefined();
+    expect(find(7, "italic")?.italic).toBe(true);
+    expect(find(7, "also")?.italic).toBe(true);
+    expect(find(7, "both")).toMatchObject({ bold: true, italic: true });
+    expect(lines[9][0]).toMatchObject({ role: "muted", dim: true });
+    expect(find(9, "words")).toMatchObject({ bold: true, italic: true });
+    expect(find(14, "the docs")).toMatchObject({ underline: true });
+    expect(find(14, "the docs")?.link).toBeUndefined();
+    expect(find(14, " (https://example.com/docs)")?.dim).toBe(true);
 
     const ascii = markdownLines("> q\n- [ ] a\n- [x] b", GLYPHS.ascii, { width: 80 });
-    expect(ascii.map(plain)).toEqual(["| q", "[ ] a", "[x] b"]);
+    expect(ascii.map(plain)).toEqual(["| q", "", "[ ] a", "[x] b"]);
   });
 
   it("OSC 8 only in Windows Terminal", () => {
@@ -220,5 +228,106 @@ describe("wrapLine", () => {
 
   it("counts wide characters as two columns", () => {
     expect(wrapLine([seg("日本語です")], 4).map(plain)).toEqual(["日本", "語で", "す"]);
+  });
+});
+
+describe("readable answers", () => {
+  const ascii = GLYPHS.ascii;
+  const text = (md: string, width = 40, extra = {}) => markdownLines(md, GLYPHS.fancy, { width, hyperlinks: false, ...extra }).map(plain);
+  const long = "**Folder scanning** – picks a folder, walks it recursively and lists every file it finds there";
+
+  it("hangs wrapped list items under their text", () => {
+    const rows = text(`1. ${long}`);
+    expect(rows[0].startsWith("1. Folder scanning")).toBe(true);
+    for (const r of rows.slice(1)) expect(r.startsWith("   ") && r[3] !== " ").toBe(true);
+    const bullets = text(`- ${long}`);
+    for (const r of bullets.slice(1)) expect(r.startsWith("  ") && r[2] !== " ").toBe(true);
+    const task = text(`- [ ] ${long}`);
+    for (const r of task.slice(1)) expect(r.startsWith("  ") && r[2] !== " ").toBe(true);
+    // Nested: under the parent's text, and the child's own text hangs further in.
+    const nested = text(`- parent\n  - ${long}`);
+    expect(nested[0]).toBe("• parent");
+    expect(nested[1].startsWith("  • ")).toBe(true);
+    for (const r of nested.slice(2)) expect(r.startsWith("    ") && r[4] !== " ").toBe(true);
+  });
+
+  it("keeps short lists tight and spaces a list with a wrapping item", () => {
+    expect(text("1. one\n2. two\n3. three")).toEqual(["1. one", "2. two", "3. three"]);
+    const rows = text(`1. short\n2. ${long}\n3. last`);
+    const blanks = rows.map((r, i) => (r === "" ? i : -1)).filter((i) => i >= 0);
+    expect(blanks.length).toBe(2);
+    expect(rows[0]).toBe("1. short");
+    expect(rows[blanks[0] - 1]).not.toBe("");
+    expect(rows[rows.length - 1]).toBe("3. last");
+    expect(rows[rows.length - 2]).toBe("");
+    // Per list: a tight nested list inside a loose one stays tight.
+    const nested = text(`- ${long}\n  - a\n  - b\n- second`);
+    expect(nested.filter((r) => r.trim().startsWith("• a") || r.trim().startsWith("• b"))).toHaveLength(2);
+    const ia = nested.findIndex((r) => r.trim() === "• a");
+    expect(nested[ia + 1].trim()).toBe("• b");
+    expect(nested[ia + 2]).toBe("");
+  });
+
+  it("draws list markers in the accent role", () => {
+    const [l] = markdownLines("1. one\n2. two", GLYPHS.fancy, { width: 40 });
+    expect(l[0]).toMatchObject({ text: "1.", role: "accent" });
+    expect(l[1].role).toBeUndefined();
+    expect(markdownLines("- x", GLYPHS.fancy, { width: 40 })[0][0]).toMatchObject({ text: "•", role: "accent" });
+    expect(markdownLines("- [x] x", GLYPHS.fancy, { width: 40 })[0][0]).toMatchObject({ text: "☑", role: "accent" });
+  });
+
+  it("puts a rule under # and spaces headings", () => {
+    expect(text("intro\n# Title here\nbody")).toEqual(["intro", "", "Title here", "──────────", "", "body"]);
+    expect(markdownLines("# Hi\nx", ascii, { width: 40 }).map(plain)).toEqual(["Hi", "--", "", "x"]);
+    expect(text("## Two\n### Three\nx")).toEqual(["Two", "", "Three", "", "x"]);
+    expect(text("# First")[0]).toBe("First");
+  });
+
+  it("draws a paragraph that is one bold span like a heading", () => {
+    const rows = markdownLines("Intro line\n**Core features**\n1. a\n\n**Note:**\nafter", GLYPHS.fancy, { width: 40 });
+    expect(rows.map(plain)).toEqual(["Intro line", "", "Core features", "", "1. a", "", "Note:", "", "after"]);
+    expect(rows[2][0]).toMatchObject({ bold: true, role: "accent" });
+    // Bold inside a sentence, or two spans, stays inline.
+    expect(text("a **b** c")).toEqual(["a b c"]);
+    expect(text("**a** and **b**")).toEqual(["a and b"]);
+    const two = markdownLines("**a** and **b**", GLYPHS.fancy, { width: 40 });
+    expect(two[0][0].role).toBeUndefined();
+  });
+
+  it("wraps prose at text_width but code and tables at the full width", () => {
+    const words = Array.from({ length: 40 }, () => "word").join(" ");
+    const wide = markdownLines(words, GLYPHS.fancy, { width: 200 });
+    expect(Math.max(...wide.map((l) => textWidth(plain(l))))).toBeLessThanOrEqual(100);
+    expect(wide.length).toBe(2);
+    const set = markdownLines(words, GLYPHS.fancy, { width: 200, textWidth: 50 });
+    expect(Math.max(...set.map((l) => textWidth(plain(l))))).toBeLessThanOrEqual(50);
+    expect(markdownLines(words, GLYPHS.fancy, { width: 200, textWidth: 0 })).toHaveLength(1);
+    const code = markdownLines("```\n" + "x".repeat(150) + "\n```", GLYPHS.fancy, { width: 200, textWidth: 50 });
+    expect(textWidth(plain(code[0]))).toBe(200);
+    expect(plain(code[1])).toBe("  │ " + "x".repeat(150));
+    const table = markdownLines("| a | b |\n|---|---|\n| " + "y".repeat(60) + " | 2 |", GLYPHS.fancy, { width: 200, textWidth: 50 });
+    expect(Math.max(...table.map((l) => textWidth(plain(l))))).toBeGreaterThan(50);
+    // Quotes and headings wrap at it too.
+    const q = markdownLines("> " + words, GLYPHS.fancy, { width: 200, textWidth: 50 });
+    expect(Math.max(...q.map((l) => textWidth(plain(l))))).toBeLessThanOrEqual(50);
+    expect(q[1].map((s) => s.text).join("").startsWith("  word")).toBe(true);
+  });
+
+  it("exactly one blank line between blocks, none at either end", () => {
+    const md = "\n\npara\n\n\n\n- a\n- b\n\n> q\n\n```\ncode\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n---\n\n";
+    const rows = markdownLines(md, GLYPHS.fancy, { width: 40 });
+    const t = rows.map(plain);
+    expect(t[0]).toBe("para");
+    expect(t[t.length - 1]).not.toBe("");
+    for (let i = 1; i < t.length; i++) expect(t[i] === "" && t[i - 1] === "").toBe(false);
+    expect(t.slice(0, 5)).toEqual(["para", "", "• a", "• b", ""]);
+    expect(t.filter((r) => r.includes("┌")).length).toBe(1);
+    expect(t.some((r) => r.includes("code"))).toBe(true);
+    const ci = t.findIndex((r) => r.includes("┌"));
+    expect(t[ci - 1]).toBe("");
+  });
+
+  it("numbered items separated by blank lines stay one list", () => {
+    expect(text("1. a\n\n2. b")).toEqual(["1. a", "2. b"]);
   });
 });

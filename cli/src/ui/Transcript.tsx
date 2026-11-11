@@ -36,6 +36,8 @@ export interface TranscriptView {
   frame?: number;
   /** `tui.diff_style`. */
   diffStyle?: DiffStyle;
+  /** `tui.text_width`: columns prose wraps at (0: the whole width; default 100). */
+  textWidth?: number;
 }
 
 export const DEFAULT_VIEW: TranscriptView = { thinking: "collapsed", flipped: new Set() };
@@ -76,6 +78,9 @@ function userLines(text: string, attachments: string[], g: Glyphs, at?: number):
  * `focus.row` is set to the raw line index of the focused block's first line; `pending.value` to
  * true when a code block is drawn before its highlighting is ready.
  */
+/** Assistant text is indented two columns, level with the user's text after its `>`. */
+const GUTTER = 2;
+
 function assistantLines(id: string, m: Message, width: number, view: TranscriptView, g: Glyphs, focus: { row: number }, pending: { value: boolean }): Line[] {
   const out: Line[] = [];
   for (const n of m.meta?.notices ?? []) out.push([statusMark("warn", g), seg(n, { role: "warning" })]);
@@ -98,7 +103,8 @@ function assistantLines(id: string, m: Message, width: number, view: TranscriptV
     } else if (p.type === "text") {
       if (!p.text.trim()) return;
       block("text");
-      out.push(...markdownLines(p.text, g, { width, pending }).map((l) => l.map((s) => (s.role || s.dim ? s : { ...s, role: "assistant" as const }))));
+      const md = markdownLines(p.text, g, { width: width - GUTTER, pending, ...(view.textWidth !== undefined ? { textWidth: view.textWidth } : {}) });
+      out.push(...md.map((l) => (l.length ? [seg(" ".repeat(GUTTER)), ...l.map((s) => (s.role || s.dim ? s : { ...s, role: "assistant" as const }))] : l)));
     } else if (p.type === "tool_call") {
       block("tool");
       if (focused) focus.row = out.length;
@@ -123,7 +129,7 @@ const TONE = { info: { dim: true }, warn: { role: "warning" }, error: { role: "e
 /** What of `view` an entry's lines depend on (its cache key besides width and glyphs). */
 function viewSig(e: Entry, view: TranscriptView): string {
   if (e.kind !== "assistant") return "";
-  let s = `${view.thinking}|${view.diffStyle ?? ""}`;
+  let s = `${view.thinking}|${view.diffStyle ?? ""}|${view.textWidth ?? ""}`;
   e.msg.parts.forEach((p, i) => {
     const key = blockKey(e.id, i);
     if (view.flipped.has(key)) s += `|o${i}`;

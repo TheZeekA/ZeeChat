@@ -258,6 +258,8 @@ With `"tui": { "diff_style": "split" }` and a window at least 140 columns wide, 
 
 Answers are shown as formatted text: headings, **bold**, *italic*, `inline code`, links (underlined; clickable in Windows Terminal), quotes, bullet and numbered lists, task lists (☐ / ☑), tables with lined-up columns, and code blocks in a box with the language name. Code is coloured for TypeScript, JavaScript (and JSX/TSX), JSON, YAML, Python, Rust, Go, C#, PowerShell, shell scripts, SQL, HTML, CSS and Markdown. Other languages are shown plain.
 
+Answers are laid out to be scanned: they are indented two columns, level with your own messages, and prose wraps at 100 columns on wide windows (change it with `tui.text_width`). A list item that runs over several rows hangs under its own text, and a list with such an item gets a blank line between its items. Headings have a blank line above and below (a `#` heading also has a thin rule under it), and a line that is only a bold phrase, like `**Core features**`, is drawn as a heading. List markers are in the accent colour; code boxes and tables use the full width.
+
 ### The input box
 
 Where you type. It starts with `>` and shows `Ask anything, or type /help` when empty. It grows as you add lines (up to about 10 rows; after that it scrolls).
@@ -845,7 +847,7 @@ The editor is `%VISUAL%`, else `%EDITOR%`, else Notepad. After saving in the edi
 
 | Takes effect | What |
 |---|---|
-| **Straight away** | permission rules, agents (the agent you are in takes on its reloaded rules and tools; if it is gone you are moved to `build` with a notice), custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `ascii`). |
+| **Straight away** | permission rules, agents (the agent you are in takes on its reloaded rules and tools; if it is gone you are moved to `build` with a notice), custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `text_width`, `ascii`). |
 | **From the next `/new`** | providers and the model list, project instructions, `shell.env`, `shell.timeout`, `tool_output`. |
 | **Only after restarting `zeechat`** | `shell.program`, MCP servers (`mcp`). You get a notice when these changed. |
 
@@ -1148,6 +1150,7 @@ Details:
 | `show_thinking` | `"collapsed"`, `"expanded"`, `"hidden"` | `"collapsed"` | How the model's thinking starts out: folded, open, or not shown at all. |
 | `diff_style` | `"unified"`, `"split"` | `"unified"` | `split` shows diffs side by side in windows 140 columns or wider. |
 | `timestamps` | true/false | `false` | Show the time (`HH:MM`) before each of your messages. |
+| `text_width` | whole number ≥ 0 | `100` | Columns that answer text wraps at on wide windows. `0` uses the whole window width. Code boxes and tables always use the full width. |
 | `ascii` | true/false | automatic | Draw only plain ASCII symbols. Automatic means on in a classic console window and off in Windows Terminal. See [Symbols](#symbols-and-old-console-fonts). |
 
 ```jsonc
