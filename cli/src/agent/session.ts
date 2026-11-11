@@ -64,6 +64,8 @@ export interface AgentSessionOptions {
    * settings files' `secretValues`). Every provider's API key and header values are added here.
    */
   secrets?: Iterable<string>;
+  /** Project instructions loaded by the caller (`loadInstructions`); added to the system prompt. */
+  instructions?: { text: string; files: string[] };
 }
 
 /** Agent-turn options for the runner (see the design: long turns, ended by the user with Esc). */
@@ -109,6 +111,8 @@ export class AgentSession {
   messages: Message[] = [];
   /** Output limits from settings `tool_output` (the tools use them; `@file` mentions will too). */
   readonly caps: OutputCaps;
+  /** The instruction files in the system prompt (the welcome view lists them). */
+  readonly instructionFiles: string[];
 
   private readonly opts: AgentSessionOptions;
   private readonly systemPrompt: string;
@@ -148,7 +152,8 @@ export class AgentSession {
       date: localDate(new Date(this.createdAt)),
       os: `Windows ${os.release()}`,
       ...opts.env,
-    });
+    }, opts.instructions?.text);
+    this.instructionFiles = [...(opts.instructions?.files ?? [])];
     // A fresh session (at start and on /new) starts without the last one's session approvals.
     opts.gate.resetSession?.();
     this.gate = this.stoppable(opts.gate);
