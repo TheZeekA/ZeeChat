@@ -211,3 +211,17 @@ describe("code options with attached values", () => {
     expect(hasCodeFlag("node --no-warnings a.js")).toBe(false);
   });
 });
+
+describe("quotes inside option words", () => {
+  it("are removed before the checks, as PowerShell does", () => {
+    for (const cmd of [`npx tsx -"e" x`, `npx tsx -'e' x`, `npx tsx --"eval"=x`, `bun run -"e" x`, `bun run --"eval"=x`, `node a.js -'c'x`, "node a.js -`e x"]) {
+      expect(hasCodeFlag(cmd), cmd).toBe(true);
+    }
+  });
+
+  it("deno eval, deno repl and bun repl are code-running subcommands", () => {
+    for (const cmd of ["deno eval x", "deno repl", `deno "eval" x`, "bun repl"]) expect(hasCodeFlag(cmd), cmd).toBe(true);
+    expect(hasCodeFlag("deno run main.ts")).toBe(false);
+    expect(isAllowed("deno eval x", ["deno eval"])).toBe(false);
+  });
+});
