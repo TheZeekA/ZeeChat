@@ -1,0 +1,123 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Message } from "../../../src/engine/types";
+import { sessionDir } from "../agent/session";
+import { deleteSession, listSessions, loadSession, pruneSessions, snapshotDir } from "./store";
+
+let dataDir: string;
+const folder = "C:\\proj\\demo";
+
+beforeEach(() => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "zc-store-"));
+});
+afterEach(() => {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+function msg(id: string, role: "user" | "assistant", text: string): Message {
+  return { id, conversationId: "c", role, createdAt: 1, parts: [{ type: "text", text }] };
+}
+
+function write(id: string, body: Record<string, unknown> | string): string {
+  const dir = sessionDir(dataDir, folder);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${id}.json`);
+  fs.writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
+  return file;
+}
+
+function base(id: string, updatedAt: number, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    folder,
+    createdAt: 1,
+    updatedAt,
+    providerId: "p",
+    modelId: "m",
+    messages: [msg("1", "user", "How do I fix login?"), msg("2", "assistant", "Check the token."), msg("3", "user", "x".repeat(200))],
+    ...extra,
+  };
+}
+
+describe("listSessions", () => {
+  it("lists v1 and v2 files newest first with title fallback and preview", async () => {
+    write("old", base("old", 100));
+    write("new", base("new", 200, { schemaVersion: 2, title: "Fix login" }));
+    const { sessions, warnings } = await listSessions(dataDir, folder);
+    expect(warnings).toEqual([]);
+    expect(sessions.map((s) => s.id)).toEqual(["new", "old"]);
+    expect(sessions[0].title).toBe("Fix login");
+    expect(sessions[1].title).toBe("How do I fix login?");
+    expect(sessions[1].messageCount).toBe(3);
+    expect(sessions[1].preview.user).toBe("x".repeat(120));
+    expect(sessions[1].preview.assistant).toBe("Check the token.");
+  });
+
+  it("a corrupt or unreadable file is skipped with one warning", async () => {
+    write("bad", "{ not json");
+    write("ok", base("ok", 5));
+    const { sessions, warnings } = await listSessions(dataDir, folder);
+    expect(sessions.map((s) => s.id)).toEqual(["ok"]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("bad.json");
+    expect(warnings[0]).not.toContain(dataDir);
+  });
+
+  it("a newer schemaVersion is listed but marked", async () => {
+    write("fut", base("fut", 5, { schemaVersion: 3, title: "Future" }));
+    const { sessions } = await listSessions(dataDir, folder);
+    expect(sessions[0].title).toBe("Future (newer version)");
+  });
+
+  it("a missing folder lists nothing", async () => {
+    expect(await listSessions(dataDir, folder)).toEqual({ sessions: [], warnings: [] });
+  });
+});
+
+describe("loadSession", () => {
+  it("assumes schemaVersion 1 for old files and throws readably on bad JSON", async () => {
+    const f = write("a", base("a", 1));
+    expect((await loadSession(f)).schemaVersion).toBe(1);
+    const bad = write("b", "{ nope");
+    await expect(loadSession(bad)).rejects.toThrow(/b\.json/);
+  });
+});
+
+function snap(id: string): string {
+  const dir = snapshotDir(dataDir, folder, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "index.json"), "{}");
+  return dir;
+}
+
+describe("deleteSession and pruneSessions", () => {
+  it("snapshotDir uses the session folder's hash", () => {
+    expect(snapshotDir(dataDir, folder, "x")).toBe(path.join(dataDir, "cli", "snapshots", path.basename(sessionDir(dataDir, folder)), "x"));
+  });
+
+  it("deleteSession removes the file and its snapshots", async () => {
+    const f = write("a", base("a", 1));
+    const s = snap("a");
+    await deleteSession(dataDir, folder, "a");
+    expect(fs.existsSync(f)).toBe(false);
+    expect(fs.existsSync(s)).toBe(false);
+  });
+
+  it("prune deletes sessions older than keep days except the kept ids, with their snapshots", async () => {
+    const now = Date.UTC(2026, 10, 12);
+    const day = 86_400_000;
+    const oldF = write("old", base("old", now - 100 * day));
+    const newF = write("new", base("new", now - 10 * day));
+    const s = snap("old");
+    expect(await pruneSessions(dataDir, folder, 90, new Set(), now)).toBe(1);
+    expect(fs.existsSync(oldF)).toBe(false);
+    expect(fs.existsSync(s)).toBe(false);
+    expect(fs.existsSync(newF)).toBe(true);
+
+    const oldF2 = write("old2", base("old2", now - 100 * day));
+    expect(await pruneSessions(dataDir, folder, 90, new Set(["old2"]), now)).toBe(0);
+    expect(fs.existsSync(oldF2)).toBe(true);
+  });
+});
