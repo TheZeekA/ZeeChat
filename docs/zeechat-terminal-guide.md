@@ -21,7 +21,7 @@ The file is `zeechat-guide.html` in the `cli` folder of the ZeeChat install fold
 3. [The screen](#3-the-screen)
 4. [Keys](#4-keys)
 5. [Slash commands and the command palette](#5-slash-commands-and-the-command-palette)
-6. [Talking to the agent](#6-talking-to-the-agent): including [sessions](#sessions-carrying-on-later), [undo and redo](#undo-and-redo), [agents](#agents-build-plan-and-your-own) and [compaction](#compaction)
+6. [Talking to the agent](#6-talking-to-the-agent): including [sessions](#sessions-carrying-on-later), [undo and redo](#undo-and-redo), [agents](#agents-build-plan-and-your-own), [compaction](#compaction) and [the git panel](#git-panel-git)
 7. [Project instructions (AGENTS.md)](#7-project-instructions-agentsmd)
 8. [The settings file](#8-the-settings-file)
 9. [Permissions in depth](#9-permissions-in-depth)
@@ -411,7 +411,7 @@ To forget that you trusted a folder, close `zeechat` and remove that folder's en
 
 These keys are fixed. Changing `keybinds.submit` doesn't change them, so they work the same everywhere.
 
-### In /model, /permissions, /theme, /config and /sessions
+### In /model, /permissions, /theme, /config, /sessions and /git
 
 | View | Keys |
 |---|---|
@@ -421,6 +421,7 @@ These keys are fixed. Changing `keybinds.submit` doesn't change them, so they wo
 | `/sessions` | Up/Down/Tab, PgUp/PgDn move, Enter opens, `/` filters by title, `d` deletes (then `y`/`n`), Esc closes. |
 | Undo question | Up/Down/Tab, Enter answers *Restore anyway*, *Skip this file* or *Cancel*; Esc is *Cancel*. |
 | `/config` | Up/Down/PgUp/PgDn scroll, `e` edit your file, `p` edit the project file, `r` reload, Esc closes. |
+| `/git` | `c` commit, `p` push, `l` pull, `r` connect, `i` start a repository, `u` name/email, `k` check connection, `s` sign in again, Esc closes. In its questions: type, Backspace, Enter, Esc goes back. |
 
 ### Changing keys
 
@@ -473,6 +474,7 @@ Type a command at the start of the message box and press Enter. Commands are not
 | `/plan`, `/build` | Switch to the read-only plan agent, or back to the build agent. |
 | `/agent` | Lists the agents and which one is in use; `/agent <name>` switches. Same as **Shift+Tab** (which goes to the next one). See [Agents](#agents-build-plan-and-your-own). |
 | `/init` | Asks the agent to study the project and write a concise `AGENTS.md` in the project root (or improve the one that's there). It's an ordinary request: you approve the file change as usual. Only when no reply is running. |
+| `/git` | Shows this repository's state (branch, remotes, changes, last commit, who commits) with keys to commit, push, pull, connect a repository, set your name and email, check the connection and sign in again. See [Git panel](#git-panel-git). |
 | `/permissions` | Lists every permission rule in effect and where it comes from; removes rules saved with "Always allow". See [The /permissions view](#the-permissions-view). |
 | `/auto`, `/auto on`, `/auto off` | Shows, turns on or turns off auto-approve for this project (trusted folders only): actions run without asking, except paths outside the folder and what your settings' `deny` and `ask` rules cover. Read [Auto-approve mode](#auto-approve-mode) and its risks first. |
 | `/theme` | Opens the theme picker. The screen previews each theme as you move; Enter keeps it and saves it in your settings file. |
@@ -745,6 +747,46 @@ A long conversation eventually fills the model's context window. ZeeChat then **
 | `compaction.buffer` | `"15%"` | How much room to keep free: a percentage of the window or a number of tokens. |
 
 If a summary covered a turn that `/undo` removes, the summary goes with it, and `/redo` brings it back.
+
+### Git panel (`/git`)
+
+`/git` opens a panel above the message box with the state of the folder's git repository and keys for the everyday jobs. The panel itself only reads; every action that changes something goes through the same permission prompt as the agent's own commands, so you see the exact command first. ZeeChat has no login of its own and stores no tokens: signing in is left to Git Credential Manager (which comes with Git for Windows) or your SSH keys.
+
+```
+┌─ Git  C:\code\shop-api
+│ Branch  main  ↑2 ↓1  (origin/main)
+│ Remote  origin  https://github.com/you/shop-api
+│ Changes 3 changed · 1 staged · 2 untracked
+│ Last    a1b2c3d  fix: round prices (2h ago)
+│ You     Your Name <you@example.com>  (global)
+│         c commit · p push · l pull · r change origin · u name/email · k check connection
+│         s sign in again · Esc close
+└────────────────────────────────────────
+```
+
+**What it shows:** the branch (or the short commit hash when detached) with how many commits you are ahead (↑) and behind (↓) its upstream; each remote and its URL; how many files are changed, staged and untracked; the last commit with its age; and the name and email your commits use, with where they are set (*this repository* or *global*). A row git couldn't read shows *unknown*. In an ASCII console the arrows are `^` and `v`.
+
+**The keys** (only the ones that apply are listed; each closes the panel):
+
+| Key | Does |
+|---|---|
+| `c` | **Commit** (when there are changes): asks the agent to look at `git status` and `git diff`, suggest a short Conventional Commits message, explain what it will stage, then stage and commit. Shown as `/git commit`; every git command it runs asks as usual. |
+| `p` | **Push**: `git push`, or `git push -u origin <branch>` for a branch with no upstream yet. |
+| `l` | **Pull**: `git pull --ff-only` (only when the branch has an upstream). |
+| `r` | **Connect a repository**: type a URL (`https://…`, `ssh://…` or `git@host:path`; no spaces or quotes, and no user name or password in it), then `git remote add origin <url>`, or `git remote set-url origin <url>` when there is already an origin (the panel says which). |
+| `i` | **Start a repository** (in a folder that isn't one): `git init`, then offers to have the agent write a `.gitignore` (`y`/`n`). |
+| `u` | **Set name/email**: type your name and email, then choose `r` this repository or `g` all repositories (`git config [--global] user.name '…'` and `user.email '…'`). Outside a repository it sets the global ones. |
+| `k` | **Check connection**: `git ls-remote --heads <remote>` (up to 15 seconds, never asks for anything or opens a window). You see *Connected to origin (github.com)*, *Signed out or no access — press s to sign in again*, or *Can't reach github.com*. |
+| `s` | **Sign in again**: for GitHub over https, `git credential-manager github login` (Git Credential Manager opens its own sign-in window); for other https hosts, `git -c credential.interactive=always fetch --dry-run <remote>`, which lets Git Credential Manager ask you to sign in and changes nothing. For SSH remotes there is no command: SSH keys are managed outside ZeeChat (`ssh-add`, `~/.ssh`). Without Git Credential Manager you see *Git Credential Manager isn't installed (it comes with Git for Windows); sign in with your git tool and try Check connection again.* |
+| Esc | Close the panel (or go back from a question). |
+
+`p`, `l`, `r`, `i`, `u` and `s` run through the shell tool, and their output appears as a tool line in the conversation (like a custom command's `` !`command` ``). With the **plan** agent, the panel and `k` work, but every key that would change the repository says *Switch to build to change the repository (Shift+Tab).* While a reply is running, the actions wait (you see the usual *A reply is still running…*); `k` still works.
+
+**When it shows nothing.** The panel runs git with the same safety measures as the header's mark (git by its full path, no hooks, fsmonitor, system config or filters, the repository pinned). If you chose safe settings for the folder, or the repository's own git settings could make git run programs, you see *Git details aren't available for this repository's settings* instead. The connection check also stays off when the repository's settings (including a linked worktree's shared ones) change how git connects (an `sshCommand`, a proxy, a credential helper of its own), and it runs ssh as `ssh -o BatchMode=yes` so it never waits for a passphrase: your own `GIT_SSH_COMMAND` is used as it is, an OpenSSH `GIT_SSH` gets `-o BatchMode=yes` added, and with any other `GIT_SSH` (such as plink) the check isn't run. `p`, `l` and `s` run git through your shell without those safety measures, so they are hidden (with a one-line reason) when the repository has git hooks installed or its settings set a credential helper, an ssh command, fsmonitor or a hooks path; use your own git tool there.
+
+**Your shell.** What you type for `r` and `u` is quoted for the shell ZeeChat uses: PowerShell (the default) and POSIX shells take any name. With `shell.program` set to `cmd`, values with `"` `%` `&` `|` `^` `<` `>` or `!` are refused, because cmd.exe would still act on them. URLs may never contain `&` `|` `^` `%` `<` `>` or `!`, and names and emails may not contain `"`.
+
+**Privacy.** A password or token in a remote URL (`https://user:token@host/…`, or `?private_token=…`, `access_token=…`, `token=…`) is left out of what the panel shows, and that value is masked as `••••` everywhere ZeeChat shows text from then on. A plain user name stays visible; one that looks like a token (`ghp_…`, `github_pat_…`, `glpat-…`, or 20+ letters and digits) is hidden too. ZeeChat never puts a password or token on a command line, prints it or saves it.
 
 ---
 
@@ -2117,6 +2159,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `/export` | Save the session as a Markdown file |
 | `/plan`, `/build`, `/agent [name]` | Switch agent (plan is read-only) |
 | `/init` | Write `AGENTS.md` |
+| `/git` | Repository state; `c` commit, `p` push, `l` pull, `r` connect, `u` name/email, `k` check, `s` sign in |
 | `/permissions` | Rules in effect; `d` removes saved ones |
 | `/auto on`, `/auto off` | Auto-approve for this project (trusted folders) |
 | `/theme` | Pick a theme (saved) |
