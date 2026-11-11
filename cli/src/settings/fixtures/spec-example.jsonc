@@ -25,7 +25,7 @@
     "shell":   { "npm test*": "allow", "git push*": "ask", "Remove-Item*": "deny" },
     "edit":    { "*.lock": "deny", "src/**": "allow" },
     "read":    { "C:/Users/me/notes/**": "allow" },
-    "mcp":     { "mcp__github__*": "allow" },
+    "mcp":     { "mcp__settings_github__*": "allow" },
     "fetch_url": "ask",
     "web_search": "allow"
   },

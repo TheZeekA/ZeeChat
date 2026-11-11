@@ -125,11 +125,12 @@ function sameParts(a: RiskyPart[], b: RiskyPart[]): boolean {
 }
 
 /**
- * Whether the header may run `git status` (for the dirty mark) in `folder` (ruling R14): the user
- * trusted the folder (now, or saved from before) and did not choose safe settings. Worked out again
- * on every `/config reload`, since a reload can change the answer.
+ * Whether the header may run `git status` (for the dirty mark) in `folder`: unless the user chose
+ * safe settings for it (R14, revised 2026-11-12). A folder whose settings have nothing to trust
+ * never shows the trust screen, so it isn't treated as distrusted; git always runs with the
+ * hardening in `ui/gitStatus.ts` (no fsmonitor, hooks or system config, and not at all when the
+ * repository could name a filter driver or include). Worked out again on every `/config reload`.
  */
-export function gitTrustedFor(resolved: Pick<ResolvedSettings, "outcome" | "check">, store: Pick<TrustStore, "has">, folder: string): boolean {
-  if (resolved.outcome === "safe") return false;
-  return resolved.outcome === "trusted" || store.has(resolved.check.folder) || store.has(folder);
+export function gitTrustedFor(resolved: Pick<ResolvedSettings, "outcome" | "check">, _store?: Pick<TrustStore, "has">, _folder?: string): boolean {
+  return resolved.outcome !== "safe";
 }

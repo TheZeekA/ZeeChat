@@ -254,6 +254,10 @@ describe("evaluate", () => {
     expect(evaluate("mcp", "mcp__github__search", layers, true)).toMatchObject({ effect: "allow" });
     expect(evaluate("mcp", "mcp__github__delete_repo", layers, true)).toMatchObject({ effect: "deny" });
     expect(evaluate("mcp", "mcp__other__x", layers, true)).toEqual({});
+    // A settings-file server's tools match by the server's short name too.
+    expect(evaluate("mcp", "mcp__settings_github__search", layers, true)).toMatchObject({ effect: "allow" });
+    expect(evaluate("mcp", "mcp__settings_github__delete_repo", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("mcp", "mcp__settings_other__x", layers, true)).toEqual({});
     expect(evaluate("fetch_url", "https://evil.example/x", [layer({ fetch_url: { "https://evil.example/*": "deny" } })], true)).toMatchObject({ effect: "deny" });
   });
 

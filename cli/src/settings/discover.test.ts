@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { findProjectSettings } from "./discover";
+import { findProjectSettings, projectRoot } from "./discover";
 import { loadSettings } from "./load";
 
 let root: string;
@@ -76,5 +76,29 @@ describe("configPath", () => {
     const r = await loadSettings({ folder: root, dataDir: path.join(root, "data"), configPath: path.join(root, "nope.json"), env: {} });
     expect(r.warnings.join("\n")).toContain("nope.json");
     expect(r.warnings.join("\n")).toContain("not found");
+  });
+});
+
+describe("projectRoot (where Always allow approvals are saved)", () => {
+  it("the settings file's folder, else the nearest git root, else the folder", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "zc-root-"));
+    try {
+      const repo = path.join(base, "repo");
+      const sub = path.join(repo, "a", "b");
+      await fs.mkdir(sub, { recursive: true });
+      expect(await projectRoot(sub)).toBe(path.resolve(sub));
+      await fs.mkdir(path.join(repo, ".git"));
+      expect(await projectRoot(sub)).toBe(path.resolve(repo));
+      expect(await projectRoot(sub, path.join(repo, "a", ".zeechat", "settings.json"))).toBe(path.join(repo, "a"));
+      // A settings file that isn't above the folder (a --config file elsewhere) is not used.
+      expect(await projectRoot(sub, path.join(base, "elsewhere", "zc.json"))).toBe(path.resolve(repo));
+      // A .git or settings file in the user folder is too broad: the start folder is used.
+      expect(await projectRoot(sub, undefined, repo)).toBe(path.resolve(sub));
+      // ...and so is any folder above the user folder.
+      expect(await projectRoot(sub, undefined, path.join(repo, "a"))).toBe(path.resolve(sub));
+      expect(await projectRoot(sub, path.join(repo, "zeechat-terminal-settings.json"), repo)).toBe(path.resolve(sub));
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
   });
 });

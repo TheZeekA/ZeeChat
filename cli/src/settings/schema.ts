@@ -52,7 +52,7 @@ const permissions = z
 
 const providerModel = z.union([
   z.string(),
-  z.strictObject({ id: z.string(), name: z.string().optional(), tools: z.boolean().optional() }),
+  z.strictObject({ id: z.string(), name: z.string().optional(), tools: z.boolean().optional(), vision: z.boolean().optional().meta({ description: "The model can see images (@ image mentions are sent to it). Default false." }) }),
 ]);
 
 const provider = z.strictObject({
@@ -187,7 +187,7 @@ export type ZSettingsInput = z.input<typeof Settings>;
 
 /** Built-in defaults: the lowest layer. Only keys whose default is a fixed value. */
 export const DEFAULTS: ZSettings = {
-  theme: "scarlet",
+  theme: "auto",
   snapshots: true,
   compaction: { auto: true },
   tui: { show_thinking: "collapsed", diff_style: "unified", timestamps: false },

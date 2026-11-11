@@ -65,6 +65,12 @@ describe("settingsProviders", () => {
     expect(r.providers[0].cfg).toMatchObject({ id: "settings:OpenRouter", name: "OpenRouter", hasApiKey: true, enabled: true });
   });
 
+  it("a model marked vision can see images; others can't", () => {
+    const s: ZSettings = { providers: { L: { kind: "ollama", models: ["plain", { id: "eyes", vision: true }, { id: "no", vision: false }] } } };
+    const models = settingsProviders(s, originsFor({})).providers[0].cfg.models;
+    expect(models.map((m) => [m.id, m.vision === true])).toEqual([["plain", false], ["eyes", true], ["no", false]]);
+  });
+
   it("kind mapping per kind", () => {
     const s: ZSettings = {
       providers: {

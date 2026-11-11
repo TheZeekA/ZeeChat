@@ -5,7 +5,9 @@ import { Box, Text } from "ink";
 import { Muted } from "./lines";
 import { useTheme } from "./theme";
 
-export const KEYS_HINT = "/ commands · @ files · Esc stop";
+/** The keys hint, naming the stop key in use (`keybinds.stop`). */
+export const keysHint = (stop = "Esc") => `/ commands · @ files · ${stop} stop`;
+export const KEYS_HINT = keysHint();
 
 /** `<p>% · <n.n>k tokens` when the window is known, else `<n.n>k tokens`; empty before the first reply. */
 export function contextText(used: number | undefined, limit: number | undefined): string {
@@ -15,7 +17,7 @@ export function contextText(used: number | undefined, limit: number | undefined)
   return tokens;
 }
 
-export function Footer({ width, used, limit, hint }: { width: number; used?: number; limit?: number; hint?: string }) {
+export function Footer({ width, used, limit, hint, stopKey }: { width: number; used?: number; limit?: number; hint?: string; stopKey?: string }) {
   const right = contextText(used, limit);
   const theme = useTheme();
   return (
@@ -25,7 +27,7 @@ export function Footer({ width, used, limit, hint }: { width: number; used?: num
           {hint}
         </Text>
       ) : (
-        <Muted wrap="truncate">{KEYS_HINT}</Muted>
+        <Muted wrap="truncate">{keysHint(stopKey)}</Muted>
       )}
       <Muted>{right}</Muted>
     </Box>
