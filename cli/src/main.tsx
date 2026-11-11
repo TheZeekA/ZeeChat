@@ -33,6 +33,7 @@ import { openInEditor } from "./trust/open";
 import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
 import { App, type ModelChoice } from "./ui/App";
+import { gitStatus } from "./ui/gitStatus";
 import { PromptBridge } from "./ui/promptBridge";
 import { clean } from "./ui/lines";
 import { RENDER_OPTIONS } from "./ui/renderOptions";
@@ -388,9 +389,9 @@ async function main(argv: string[]): Promise<number> {
   };
   // MCP servers start only after the exit paths above exist, so even an early Ctrl+C stops them.
   // Errors are masked: a settings server's env values (secretValues) must not reach the screen.
-  const laterNotices = hasMcpServers(config, settings.mcp)
-    ? startMcp(config, settings.mcp).then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)))
-    : undefined;
+  const mcpStart = hasMcpServers(config, settings.mcp) ? startMcp(config, settings.mcp) : undefined;
+  const laterNotices = mcpStart?.then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)));
+  const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
 
   // ---- the screen ----
   await yogaReady;
@@ -413,6 +414,9 @@ async function main(argv: string[]): Promise<number> {
         permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
+        gitStatus={() => gitStatus(folder)}
+        welcome={{ providers: config.providers.filter((p) => p.origin === "settings").length, ...(mcpNames ? { mcp: mcpNames } : {}) }}
+        showThinking={settings.tui?.show_thinking ?? "collapsed"}
       />
     </ThemeProvider>,
     RENDER_OPTIONS,
