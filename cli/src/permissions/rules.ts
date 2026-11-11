@@ -99,7 +99,10 @@ function refusedShellAllow(pattern: string): string | undefined {
   if (program && isRuntime(program) && (first.includes("*") || literal.length < 2 || optionSecond || isBlanketRule(literal.join(" ")))) {
     return `any ${commandName(program)} command`;
   }
-  if (!first || first.includes("*")) return "any command";
+  // A one-word pattern like "Get-Content*" ends in the word tail (see `wildcard`): it adds whole
+  // words after one named program, so its star is no wildcard in the program name.
+  const wordTailOnly = first === p && /\w\*$/.test(p) && p.indexOf("*") === p.length - 1;
+  if (!first || (first.includes("*") && !wordTailOnly)) return "any command";
   return undefined;
 }
 
