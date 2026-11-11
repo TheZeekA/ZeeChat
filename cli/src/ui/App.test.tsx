@@ -348,6 +348,41 @@ describe("App", () => {
     expect(lastFrame()).not.toContain("Run a shell command");
   });
 
+  it("the working line's clock starts with the turn, even if a prompt was open first, and resets for the next turn", async () => {
+    let release: (() => void) | undefined;
+    const s = fakeSession();
+    s.send = async (text: string) => {
+      s.sent.push(text);
+      await new Promise<void>((res) => (release = res));
+    };
+    const prompts = new PromptBridge();
+    const r = render(<App folder="C:\p" models={MODELS} initialModel={MODEL} createSession={() => s} prompts={prompts} contextLimit={() => undefined} onExit={() => {}} />);
+    await tick(10);
+    r.stdin.write("go");
+    await tick(40);
+    r.stdin.write("\r");
+    await tick(80);
+    const answer = prompts.ask({ kind: "shell", title: "Run a shell command", detail: "npm test", options: [{ value: "once", label: "Allow once" }, { value: "deny", label: "Deny" }] });
+    await tick(2200);
+    expect(r.lastFrame()).toContain("Run a shell command");
+    r.stdin.write("1");
+    await tick(150);
+    r.stdin.write("\r");
+    await answer;
+    await tick(200);
+    expect(r.lastFrame()).toMatch(/ [2-4]s · Esc to stop/);
+    release?.();
+    await tick(200);
+    expect(r.lastFrame()).not.toContain("to stop");
+    r.stdin.write("again");
+    await tick(40);
+    r.stdin.write("\r");
+    await tick(300);
+    expect(r.lastFrame()).toMatch(/ 0s · Esc to stop/);
+    release?.();
+    await tick(100);
+  });
+
   it("fits a long command's prompt on a 24-row screen and lets PgDn read it to the end", async () => {
     const { stdin, lastFrame, prompts } = setup();
     await tick(10);

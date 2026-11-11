@@ -528,6 +528,20 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "status_words": {
+          "description": "The working line: true (default) animates a spinner, a changing friendly word and the elapsed time; false shows plain static text; a list of strings uses your own words (up to 40 characters each).",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
         "ascii": {
           "description": "Draw only ASCII symbols (for console fonts without ◆ ● ✓ 📎 …). Default: on in legacy consoles.",
           "type": "boolean"
