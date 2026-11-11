@@ -157,7 +157,7 @@ export async function resolveMentions(paths: string[], deps: MentionDeps): Promi
       const r = numberedLines(text, 1, Math.max(1, deps.toolOutput.max_lines), deps.toolOutput.max_bytes);
       if ("error" in r) throw new Error(r.error);
       out.parts.push({ type: "text", text: `<file path="${attr(g.shown)}">\n${r.result.replace(/<\/file>/gi, "<\\/file>")}\n</file>` });
-      out.labels.push(r.last < r.total ? `${g.shown} (${r.last} of ${r.total} lines)` : `${g.shown} (${r.total} lines)`);
+      out.labels.push(r.last < r.total ? `${g.shown} (${r.last} of ${r.total} lines)` : `${g.shown} (${r.total} ${r.total === 1 ? "line" : "lines"})`);
     } catch (e) {
       out.notices.push(`@${p}: ${errMessage(e)}; not attached`);
     }

@@ -83,6 +83,11 @@ describe("resolveMentions", () => {
     expect(full.labels).toEqual(["src/app.ts (5 lines)"]);
   });
 
+  it("a one-line file is labelled 1 line", async () => {
+    await put(path.join(root, "hello.txt"), "hello world\r\n");
+    expect((await resolveMentions(["hello.txt"], deps())).labels).toEqual(["hello.txt (1 line)"]);
+  });
+
   it("folder attached as listing", async () => {
     await put(path.join(root, "src", "b.ts"), "b");
     await put(path.join(root, "src", "a.ts"), "a");
