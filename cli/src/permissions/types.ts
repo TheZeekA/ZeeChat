@@ -1,14 +1,19 @@
 // The permission gate as the tools see it. Task 10's `Gate` implements this; tests use a fake.
 
-export type Decision = { kind: "allow" } | { kind: "deny"; reason?: string };
+/** `text`, when set, is the whole tool result (a settings deny rule); `reason` is the user's. */
+export type Decision = { kind: "allow" } | { kind: "deny"; reason?: string; text?: string };
 
 export interface PermissionGate {
   /** An edit or write; `diff` is a unified diff (or the full content of a new file). */
-  askEdit(path: string, diff: string): Promise<Decision>;
+  askEdit(path: string, diff: string, tool?: "edit" | "write"): Promise<Decision>;
   askShell(command: string): Promise<Decision>;
   /** Any tool touching a path outside the project folder, reads included. */
   askOutside(tool: string, path: string): Promise<Decision>;
   askMcp(tool: string, args: unknown): Promise<Decision>;
+  /** `fetch_url` (subject: the URL) or `web_search` (the query). Allowed unless a rule says otherwise. */
+  askTool?(tool: string, subject: string): Promise<Decision>;
+  /** A read-only tool on a path inside the folder: allowed unless a read deny/ask rule matches it. */
+  askRead?(tool: string, path: string): Promise<Decision>;
   /** Denies the open prompt and any queued asks (the turn was stopped). */
   cancelPending?(): void;
   /** Forgets this session's approvals (a fresh session started); saved shell rules stay. */
@@ -24,7 +29,7 @@ export interface PromptOption {
 }
 
 export interface PromptRequest {
-  kind: "edit" | "shell" | "outside" | "mcp";
+  kind: "edit" | "shell" | "outside" | "mcp" | "tool";
   title: string;
   /** The diff, the full command, the path, or the MCP arguments. */
   detail: string;
@@ -38,7 +43,13 @@ export interface PromptAnswer {
 }
 
 /** The tool result sent to the model when the user declines. */
-export function denialText(d: { reason?: string }): string {
+export function denialText(d: { reason?: string; text?: string }): string {
+  if (d.text) return d.text;
   const reason = d.reason?.trim();
   return reason ? `The user declined this action. Reason: ${reason}` : "The user declined this action.";
+}
+
+/** The tool result for an action a settings-file deny rule refuses. */
+export function ruleDeniedText(rule: string, file: string): string {
+  return `This action is not allowed by the user's settings (rule "${rule}" in ${file}).`;
 }

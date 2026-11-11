@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Gate } from "./gate";
+import { Gate, SAVED_SOURCE, shellFamilyOf, type ShellFamily } from "./gate";
+import type { RuleLayer } from "./rules";
 import { PermissionStore } from "./store";
-import { denialText, type PromptAnswer, type PromptRequest } from "./types";
+import { denialText, ruleDeniedText, type PromptAnswer, type PromptRequest } from "./types";
 
 let tmp: string;
 let folder: string;
@@ -176,7 +177,8 @@ describe("Gate", () => {
     expect(await gate.askMcp("github.search", { q: "y" })).toEqual({ kind: "allow" });
     expect(await gate.askMcp("github.delete", {})).toEqual({ kind: "allow" });
     expect(asked).toHaveLength(2);
-    expect(values(asked[0])).toEqual(["once", "session", "deny"]);
+    expect(values(asked[0])).toEqual(["once", "session", "always", "deny"]);
+    expect(asked[0].options.find((o) => o.value === "always")?.label).toBe("Always allow this tool in this folder");
     expect(asked[0].detail).toContain('"q": "x"');
   });
 
@@ -255,5 +257,200 @@ describe("Gate", () => {
     const e = await gate.askEdit(path.join(folder, "a.ts"), "d");
     expect(e).toEqual({ kind: "deny" });
     expect(denialText(e as { reason?: string })).toBe("The user declined this action.");
+  });
+});
+
+describe("shellFamilyOf", () => {
+  it("names PowerShell, cmd and other shells", () => {
+    expect(shellFamilyOf("PowerShell 7")).toBe("powershell");
+    expect(shellFamilyOf("Windows PowerShell 5.1")).toBe("powershell");
+    expect(shellFamilyOf("C:\\Program Files\\PowerShell\\7\\pwsh.exe")).toBe("powershell");
+    expect(shellFamilyOf("C:\\Windows\\System32\\cmd.exe")).toBe("cmd");
+    expect(shellFamilyOf("cmd")).toBe("cmd");
+    expect(shellFamilyOf("C:\\Program Files\\Git\\bin\\bash.exe")).toBe("other");
+  });
+});
+
+describe("Gate with settings rules", () => {
+  const G = "C:/Users/me/AppData/Roaming/com.zeechat.app/zeechat-terminal-settings.json";
+  const P = "C:/proj/zeechat-terminal-settings.json";
+
+  async function ruleGate(layers: RuleLayer[], opts: { shellFamily?: ShellFamily } = {}, ...answers: PromptAnswer[]) {
+    const store = new PermissionStore(file);
+    await store.load();
+    const s = scripted(...answers);
+    return { gate: new Gate(folder, store, s.prompt, { layers, ...opts }), store, asked: s.asked };
+  }
+
+  it("deny anywhere wins over allow elsewhere; deny text names rule and file", async () => {
+    const { gate, asked } = await ruleGate([
+      { source: G, trusted: true, rules: { shell: { "Remove-Item*": "deny" } } },
+      { source: P, trusted: true, rules: { shell: { "Remove-Item*": "allow" } } },
+    ]);
+    const d = await gate.askShell("Remove-Item -Recurse x");
+    expect(d.kind).toBe("deny");
+    expect(denialText(d as { reason?: string })).toBe(`This action is not allowed by the user's settings (rule "Remove-Item*" in ${G}).`);
+    expect(ruleDeniedText("Remove-Item*", G)).toBe(`This action is not allowed by the user's settings (rule "Remove-Item*" in ${G}).`);
+    expect(asked).toHaveLength(0);
+  });
+
+  it("deny rules beat a stored always-allow rule", async () => {
+    const { gate, store, asked } = await ruleGate([{ source: G, trusted: true, rules: { shell: { "npm publish*": "deny" } } }]);
+    await store.addRules(folder, ["npm publish"]);
+    expect((await gate.askShell("npm publish")).kind).toBe("deny");
+    expect(asked).toHaveLength(0);
+  });
+
+  it("ask beats stored always-allow and session approval", async () => {
+    const { gate, store, asked } = await ruleGate(
+      [{ source: G, trusted: true, rules: { shell: { "git push*": "ask" }, edit: { "*.md": "ask" }, mcp: { "mcp__gh__*": "ask" } } }],
+      {},
+      { option: "once" },
+      { option: "session" },
+      { option: "once" },
+      { option: "session" },
+      { option: "once" },
+    );
+    await store.addRules(folder, ["git push"]);
+    await store.addMcpRule(folder, "mcp__gh__x");
+    expect(await gate.askShell("git push")).toEqual({ kind: "allow" });
+    expect(values(asked[0])).toEqual(["once", "deny"]);
+    // Allow all edits this session, then an ask-rule file still prompts.
+    await gate.askEdit(path.join(folder, "a.ts"), "d");
+    expect(await gate.askEdit(path.join(folder, "README.md"), "d")).toEqual({ kind: "allow" });
+    expect(values(asked[2])).toEqual(["once", "deny"]);
+    // MCP: stored always-allow and a session approval are both ignored for an ask rule.
+    await gate.askMcp("mcp__gh__x", {});
+    expect(await gate.askMcp("mcp__gh__x", {})).toEqual({ kind: "allow" });
+    expect(asked.map((r) => r.kind)).toEqual(["shell", "edit", "edit", "mcp", "mcp"]);
+  });
+
+  it("project allow ignored when untrusted", async () => {
+    const { gate, asked } = await ruleGate([{ source: P, trusted: false, rules: { shell: { "npm test*": "allow" }, edit: { "src/**": "allow" } } }], {}, { option: "once" }, { option: "once" });
+    await gate.askShell("npm test");
+    await gate.askEdit(path.join(folder, "src", "a.ts"), "d");
+    expect(asked).toHaveLength(2);
+  });
+
+  it("trusted allow rules skip the prompt; shell allow needs every part", async () => {
+    const { gate, store, asked } = await ruleGate(
+      [{ source: G, trusted: true, rules: { shell: { "npm test*": "allow" }, edit: { "src/**": "allow" } } }],
+      {},
+      { option: "once" },
+      { option: "once" },
+    );
+    expect(await gate.askShell("npm test -- --run")).toEqual({ kind: "allow" });
+    expect(await gate.askEdit(path.join(folder, "src", "a", "b.ts"), "d")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(0);
+    // A settings rule and a stored rule can cover different parts.
+    await store.addRules(folder, ["git status"]);
+    expect(await gate.askShell("git status && npm test")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(0);
+    await gate.askShell("npm test && git push");
+    await gate.askEdit(path.join(folder, "lib", "x.ts"), "d");
+    expect(asked).toHaveLength(2);
+  });
+
+  it("round-1 compound/disguised commands still ask with an allow \"npm test*\"", async () => {
+    const cmds = ["npm test; Remove-Item -Recurse x", "git status | Out-File a.txt", "npm test $(rm x)", "npm test `rm x`", "npm test > out.txt"];
+    const { gate, asked } = await ruleGate(
+      [{ source: G, trusted: true, rules: { shell: { "npm test*": "allow", "git status*": "allow" } } }],
+      {},
+      ...cmds.map(() => ({ option: "once" as const })),
+    );
+    for (const c of cmds) await gate.askShell(c);
+    expect(asked.map((r) => r.detail)).toEqual(cmds);
+  });
+
+  it("shell allow refused for non-PowerShell; no always option; deny still applies", async () => {
+    const { gate, store, asked } = await ruleGate(
+      [{ source: G, trusted: true, rules: { shell: { "npm test*": "allow", "del *": "deny" } } }],
+      { shellFamily: "cmd" },
+      { option: "once" },
+      { option: "once" },
+    );
+    await store.addRules(folder, ["npm test"]);
+    await gate.askShell("npm test");
+    expect(values(asked[0])).toEqual(["once", "deny"]);
+    await gate.askShell("git status");
+    expect(values(asked[1])).toEqual(["once", "deny"]);
+    expect((await gate.askShell("del x")).kind).toBe("deny");
+    expect(asked).toHaveLength(2);
+  });
+
+  it("write falls back to edit rules", async () => {
+    const { gate, asked } = await ruleGate([{ source: G, trusted: true, rules: { edit: { "src/**": "allow", "*.lock": "deny" } } }]);
+    expect(await gate.askEdit(path.join(folder, "src", "n.ts"), "d", "write")).toEqual({ kind: "allow" });
+    expect((await gate.askEdit(path.join(folder, "yarn.lock"), "d", "write")).kind).toBe("deny");
+    expect(asked).toHaveLength(0);
+  });
+
+  it("outside paths: allowed only by an absolute rule naming them", async () => {
+    const notes = path.join(tmp, "notes");
+    const pattern = notes.split(path.sep).join("/") + "/**";
+    const { gate, asked } = await ruleGate([{ source: G, trusted: true, rules: { read: { [pattern]: "allow", "**": "allow" } } }], {}, { option: "once" });
+    expect(await gate.askOutside("read", path.join(notes, "a.md"))).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(0);
+    await gate.askOutside("read", path.join(tmp, "other.md"));
+    expect(asked).toHaveLength(1);
+  });
+
+  it("read deny and ask rules apply inside the folder", async () => {
+    const { gate, asked } = await ruleGate([{ source: G, trusted: true, rules: { read: { ".env": "deny", "secrets/**": "ask" } } }], {}, { option: "deny" });
+    expect((await gate.askRead("read", path.join(folder, ".env"))).kind).toBe("deny");
+    expect(await gate.askRead("read", path.join(folder, "src", "a.ts"))).toEqual({ kind: "allow" });
+    expect((await gate.askRead("read", path.join(folder, "secrets", "k.txt"))).kind).toBe("deny");
+    expect(asked).toHaveLength(1);
+    expect(asked[0].kind).toBe("tool");
+  });
+
+  it('bare "fetch_url": "ask" prompts every time; default is allow', async () => {
+    const { gate, asked } = await ruleGate([{ source: G, trusted: true, rules: { fetch_url: "ask" } }], {}, { option: "once" }, { option: "deny" });
+    expect(await gate.askTool("fetch_url", "https://example.com")).toEqual({ kind: "allow" });
+    expect(await gate.askTool("fetch_url", "https://example.com")).toEqual({ kind: "deny" });
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toMatchObject({ kind: "tool", detail: "https://example.com" });
+    expect(values(asked[0])).toEqual(["once", "deny"]);
+    expect(await gate.askTool("web_search", "zeechat")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("mcp always-allow stored and reused", async () => {
+    const { gate, store, asked } = await ruleGate([], {}, { option: "always" });
+    expect(await gate.askMcp("mcp__gh__search", {})).toEqual({ kind: "allow" });
+    expect(await gate.askMcp("mcp__gh__search", {})).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(1);
+    expect(store.mcpRules(folder)).toEqual(["mcp__gh__search"]);
+    gate.resetSession();
+    const fresh = new PermissionStore(file);
+    await fresh.load();
+    expect(fresh.mcpRules(folder)).toEqual(["mcp__gh__search"]);
+    const s = scripted();
+    const g2 = new Gate(folder, fresh, s.prompt);
+    expect(await g2.askMcp("mcp__gh__search", {})).toEqual({ kind: "allow" });
+    expect(s.asked).toHaveLength(0);
+  });
+
+  it("listRules shows settings and saved rules; removeStoredRule removes a saved one", async () => {
+    const { gate, store } = await ruleGate([
+      { source: G, trusted: true, rules: { shell: { "npm test*": "allow" }, fetch_url: "ask" } },
+      { source: P, trusted: false, rules: { shell: { "rm *": "allow", "git push*": "deny" } } },
+    ]);
+    await store.addRules(folder, ["git status"]);
+    await store.addMcpRule(folder, "mcp__gh__x");
+    const rules = gate.listRules();
+    expect(rules).toEqual([
+      { tool: "shell", pattern: "npm test*", effect: "allow", source: G, saved: false },
+      { tool: "fetch_url", pattern: "fetch_url", effect: "ask", source: G, saved: false },
+      { tool: "shell", pattern: "git push*", effect: "deny", source: P, saved: false },
+      { tool: "shell", pattern: "git status", effect: "allow", source: SAVED_SOURCE, saved: true },
+      { tool: "mcp", pattern: "mcp__gh__x", effect: "allow", source: SAVED_SOURCE, saved: true },
+    ]);
+    await gate.removeStoredRule(rules[3]);
+    await gate.removeStoredRule(rules[4]);
+    await gate.removeStoredRule(rules[0]); // a settings-file rule: nothing to remove
+    expect(store.rules(folder)).toEqual([]);
+    expect(store.mcpRules(folder)).toEqual([]);
+    expect(gate.listRules()).toHaveLength(3);
   });
 });
