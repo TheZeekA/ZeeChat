@@ -18,7 +18,7 @@ interface Entry {
   parts: RiskyPart[];
 }
 
-const KINDS = new Set(["allow-rule", "mcp-server", "shell", "command-agent", "provider", "plugin", "lsp", "formatter", "substitution"]);
+const KINDS = new Set(["allow-rule", "mcp-server", "shell", "command-agent", "agent-file", "provider", "plugin", "lsp", "formatter", "substitution"]);
 
 /** What trust compares: the part's id (hash of key and unmasked label), else its key and label. */
 export const partId = (p: RiskyPart) => p.id ?? `${p.key}\n${p.label}`;

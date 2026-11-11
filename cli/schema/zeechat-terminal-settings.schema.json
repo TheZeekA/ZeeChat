@@ -239,6 +239,17 @@
               ]
             },
             "description": "Per tool (\"shell\", \"edit\", \"write\", \"read\", \"mcp\", \"fetch_url\", \"web_search\"): an effect for every use, or { \"<pattern>\": \"allow\" | \"ask\" | \"deny\" }."
+          },
+          "temperature": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "max_steps": {
+            "description": "Tool rounds before the agent must answer.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           }
         }
       }
