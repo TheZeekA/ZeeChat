@@ -7,7 +7,7 @@ import { GLYPHS } from "./theme";
 import { Welcome, welcomeLines } from "./Welcome";
 
 const NONE = { instructions: [], mcp: [], providers: 0 };
-const TIPS = ["/ commands", "@ files", "/theme looks", "Ctrl+C twice to quit"];
+const TIPS = ["/ commands", "@ files", "Shift+Tab plan mode", "/theme looks", "Ctrl+C twice to quit"];
 
 describe("Welcome", () => {
   it("welcome shows logo ≥ 60 cols and plain name below", () => {
@@ -26,12 +26,11 @@ describe("Welcome", () => {
     for (const l of ascii) expect(l).not.toMatch(/[█◆]/);
   });
 
-  it("shows the folder, the model and exactly the four tips", () => {
+  it("shows the folder, the model and exactly the five tips", () => {
     const frame = render(<Welcome width={80} model="claude-opus-5-5" folder="G:\projects\shop-api" extras={NONE} />).lastFrame() ?? "";
     expect(frame).toContain("G:\\projects\\shop-api");
     expect(frame).toContain("claude-opus-5-5");
     for (const t of TIPS) expect(frame).toContain(t);
-    expect(frame).not.toContain("Shift+Tab");
     expect(frame).not.toContain("Ctrl+R");
     // Narrow: tips go one per line rather than overflowing.
     const narrow = welcomeLines({ width: 30, model: "m", folder: "C:\\p", extras: NONE }, GLYPHS.fancy).map(plain);
@@ -62,5 +61,12 @@ describe("Welcome", () => {
         </ThemeProvider>,
       ).lastFrame() ?? "";
     expect(frame).toContain("ZeeChat");
+  });
+});
+
+describe("welcome tips", () => {
+  it("mentions Shift+Tab plan mode", () => {
+    const lines = welcomeLines({ width: 100, model: "m", folder: "C:\p", extras: NONE }, GLYPHS.fancy).map(plain);
+    expect(lines.join("\n")).toContain("Shift+Tab plan mode");
   });
 });

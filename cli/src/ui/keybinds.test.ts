@@ -41,16 +41,16 @@ describe("keybinds", () => {
     expect(Object.keys(kb).sort()).toEqual([...ACTIONS].sort());
   });
 
-  it("the default keys of actions not built yet are free (details on Shift+Tab)", () => {
+  it("Shift+Tab belongs to agent_cycle now: another action can't take it by default", () => {
     const warnings: string[] = [];
-    const kb = resolveKeybinds({ details: "shift+tab", newline: "ctrl+y" }, (w) => warnings.push(w));
-    expect([kb.details.spec, kb.newline.spec]).toEqual(["shift+tab", "ctrl+y"]);
-    expect(warnings).toEqual([]);
-    // A key the user gave such an action is still taken.
+    const kb = resolveKeybinds({ details: "shift+tab" }, (w) => warnings.push(w));
+    expect([kb.details.spec, kb.agent_cycle.spec]).toEqual(["tab", "shift+tab"]);
+    expect(warnings).toEqual(['keybinds.details: "shift+tab" is already used by agent_cycle; keeping "tab".']);
+    // Rebinding agent_cycle frees Shift+Tab.
     const w2: string[] = [];
-    const kb2 = resolveKeybinds({ stop: "ctrl+y", agent_cycle: "ctrl+y" }, (w) => w2.push(w));
-    expect([kb2.stop.spec, kb2.agent_cycle.spec]).toEqual(["ctrl+y", "shift+tab"]);
-    expect(w2).toEqual(['keybinds.agent_cycle: "ctrl+y" is already used by stop; keeping "shift+tab".']);
+    const kb2 = resolveKeybinds({ details: "shift+tab", agent_cycle: "ctrl+y" }, (w) => w2.push(w));
+    expect([kb2.details.spec, kb2.agent_cycle.spec]).toEqual(["shift+tab", "ctrl+y"]);
+    expect(w2).toEqual([]);
   });
 
   it("Ctrl+Z belongs to undo now: another action can't take it by default", () => {

@@ -39,6 +39,10 @@ export interface CommandCtx {
   undo(): void;
   /** `/redo`: re-applies what the last `/undo` took back. */
   redo(): void;
+  /** `/plan`, `/build`, `/agent <name>`: the agent from the next message on (or the error text as a notice). */
+  switchAgent(name: string): void;
+  /** `/agent` alone: the primary agents and the one in use. */
+  listAgents(): void;
   /** Every command, for /help. */
   commands: CommandDef[];
   /** The keys in effect (settings `keybinds`), for /help's key lines. */
@@ -53,9 +57,10 @@ export interface HelpKeys {
   details: string;
   sessions?: string;
   undo?: string;
+  agent_cycle?: string;
 }
 
-const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab", sessions: "Ctrl+R", undo: "Ctrl+Z" };
+const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab", sessions: "Ctrl+R", undo: "Ctrl+Z", agent_cycle: "Shift+Tab" };
 
 export interface CommandDef {
   /** Without the slash; `folder:name` for a file in a sub-folder. */
@@ -65,7 +70,7 @@ export interface CommandDef {
   source: "builtin" | string;
   run?: (args: string, ctx: CommandCtx) => void | Promise<void>;
   template?: string;
-  /** Stored for phase 2 (agents); not used yet. */
+  /** The agent that runs this command's turn (the screen's own agent doesn't change). */
   agent?: string;
   /** `<provider>/<model>` for the one turn the command sends. */
   model?: string;
@@ -95,6 +100,9 @@ export function builtinCommands(): CommandDef[] {
   });
   return [
     b("model", "choose the model", (_a, ctx) => ctx.openModelPicker()),
+    b("plan", "switch to the plan agent (read-only)", (_a, ctx) => ctx.switchAgent("plan")),
+    b("build", "switch to the build agent", (_a, ctx) => ctx.switchAgent("build")),
+    b("agent", "list the agents; /agent <name> switches", (a, ctx) => (a.trim() ? ctx.switchAgent(a.trim()) : ctx.listAgents())),
     b("new", "start a fresh session in this folder", (_a, ctx) => ctx.newSession()),
     b("sessions", "list earlier sessions in this folder; Enter resumes", (_a, ctx) => ctx.openSessionPicker()),
     b("init", "write an AGENTS.md for this project", (_a, ctx) => ctx.sendPrompt(INIT_PROMPT, "/init"), { idle: true }),
@@ -119,7 +127,7 @@ const keysHelp = (k: HelpKeys) => [
   `  ${k.submit} send · ${k.newline} or a trailing \\ adds a line · ${k.stop} stops the reply`,
   `  / lists the commands · PgUp/PgDn or the mouse wheel scroll · ${k.details} shows thinking and diffs`,
   `  ${k.sessions ?? "Ctrl+R"} opens earlier sessions · ${k.undo ?? "Ctrl+Z"} in an empty box undoes · Ctrl+C twice quits`,
-  "  hold Shift to select text with the mouse",
+  `  ${k.agent_cycle ?? "Shift+Tab"} switches agent · hold Shift to select text with the mouse`,
 ];
 
 /** /help: the built-ins, then the custom commands, each with its description, then the keys in effect. */

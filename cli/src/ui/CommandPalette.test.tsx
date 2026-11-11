@@ -137,10 +137,10 @@ describe("the palette in the app", () => {
     await tick(20);
     stdin.write("/");
     await tick(30);
-    expect(lastFrame()).toContain("/compact");
+    expect(lastFrame()).toContain("/agent");
     stdin.write("\x1b");
     await tick(30);
-    expect(lastFrame()).not.toContain("/compact");
+    expect(lastFrame()).not.toContain("/agent");
     // Esc closed the palette; it didn't stop a turn.
     expect(sessions[0].stop).not.toHaveBeenCalled();
   });
@@ -173,11 +173,13 @@ describe("the palette in the app", () => {
     await tick(10);
     stdin.write("/");
     await tick(30);
-    stdin.write("\x1b[B");
-    await tick(20);
+    for (let i = 0; i < 4; i++) {
+      stdin.write("\x1b[B");
+      await tick(20);
+    }
     stdin.write("\r");
     await tick(40);
-    // The second listed is /new: a fresh session.
+    // The fifth listed is /new (after /model, /plan, /build, /agent): a fresh session.
     expect(sessions).toHaveLength(2);
     expect(lastFrame()).not.toContain("/review");
   });

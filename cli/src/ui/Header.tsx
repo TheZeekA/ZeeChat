@@ -2,6 +2,7 @@
 // folder that isn't trusted). Always one row:
 // the folder is cut in the middle first, then the branch, then the model, so nothing wraps.
 
+import type { Role } from "../theme/roles";
 import type { GitInfo } from "./gitStatus";
 import { StyledLine, charWidth, clean, seg, textWidth, truncate, type Line } from "./lines";
 import { useGlyphs, type Glyphs } from "./theme";
@@ -48,6 +49,11 @@ export function middleTruncate(s: string, width: number, ellipsis = "…"): stri
 
 const BRANCH_MAX = 24;
 
+/** The theme role an agent is drawn in: build and plan have their own, custom agents the accent. */
+export function agentRole(agent: string): Role {
+  return agent === "build" ? "agent_build" : agent === "plan" ? "agent_plan" : "accent";
+}
+
 export function headerLine({ width, folder, model, agent, git }: HeaderProps, g: Glyphs): Line {
   const brand = `${g.brand} ZeeChat`;
   let right = `${clean(agent)} · ${clean(model)}`;
@@ -81,7 +87,7 @@ export function headerLine({ width, folder, model, agent, git }: HeaderProps, g:
   }
   line.push(seg(" ".repeat(pad)));
   const full = `${clean(agent)} · ${clean(model)}`;
-  if (right === full) line.push(seg(clean(agent), { role: "agent_build", bold: true }), seg(" · ", { dim: true }), seg(clean(model), { role: "text" }));
+  if (right === full) line.push(seg(clean(agent), { role: agentRole(agent), bold: true }), seg(" · ", { dim: true }), seg(clean(model), { role: "text" }));
   else line.push(seg(right, { dim: true }));
   return line;
 }

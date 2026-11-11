@@ -14,6 +14,7 @@ import { contextLimitFor } from "../../src/engine/params";
 import { hasMcpServers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE, type Args } from "./args";
+import { loadAgents } from "./agents/registry";
 import { loadCommands } from "./commands/registry";
 import { loadConfig, type LoadedConfig } from "./config/load";
 import { agentConvParams, modelName, pickModel, smallModelOf } from "./config/model";
@@ -487,9 +488,9 @@ async function main(argv: string[]): Promise<number> {
   // Slash commands: the project's command files sit with its settings (the trust check's folder);
   // untrusted, they load without their `agent`. Each file's `commands` are passed separately (never
   // the merged view), so a project's entry can't rewrite part of the user's own.
-  const readCommands = (r: ResolvedSettings) => {
+  const customSources = (r: ResolvedSettings) => {
     const projectSource = r.check.project;
-    return loadCommands({
+    return {
       folder: r.check.folder,
       dataDir,
       settings: r.loaded.sources.find((s) => s.scope === "global")?.settings ?? {},
@@ -497,10 +498,16 @@ async function main(argv: string[]): Promise<number> {
         ? { projectSettings: { path: projectSource.path, settings: projectSource.trusted ? projectSource.settings : safeSettings(projectSource.settings) } }
         : {}),
       trusted: r.outcome === "trusted",
-    });
+    };
   };
+  const readCommands = (r: ResolvedSettings) => loadCommands(customSources(r));
+  // Agents come from the same places, with the same trust rules.
+  const readAgents = (r: ResolvedSettings) => loadAgents(customSources(r));
   const { commands, warnings: commandWarnings } = await readCommands(resolved);
   notices.push(...commandWarnings.map(masked));
+  const firstAgents = await readAgents(resolved);
+  let agents = firstAgents.agents;
+  notices.push(...firstAgents.warnings.map(masked));
   // Themes: built-in, the user's, the project's (only colours, so trust doesn't matter; files are
   // read only inside the project folder).
   let { themes, warnings: themeWarnings } = await loadThemes({ dataDir, folder: resolved.check.folder });
@@ -529,7 +536,7 @@ async function main(argv: string[]): Promise<number> {
   notices.push(...keyWarnings.map(masked));
   /** The stored session the first `createSession` carries on (`-c` / `--session`); /new starts empty. */
   let startResume = resume;
-  const createSession = (model: ModelRef, resumeFrom?: StoredSession) => {
+  const createSession = (model: ModelRef, resumeFrom?: StoredSession, agent?: string) => {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
     firstInstructions = undefined;
@@ -538,8 +545,11 @@ async function main(argv: string[]): Promise<number> {
     const small = smallModelOf(config, settings);
     const s = new AgentSession({
       folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions,
+      agents,
       ...(small ? { smallModel: small } : {}),
-      ...(resumed ? { resume: resumed } : {}),
+      // A resumed session restores its own agent (passing one would override it); a new one starts
+      // in the screen's agent, else `default_agent`.
+      ...(resumed ? { resume: resumed } : agent ? { agent } : {}),
     });
     sessions.add(s);
     return s;
@@ -663,6 +673,10 @@ async function main(argv: string[]): Promise<number> {
       // Commands, themes, keys: now. Instructions: the next session rereads them.
       const cmds = await readCommands(r);
       out.push(...cmds.warnings);
+      // Agents: the screen takes them on at /new (a session keeps the ones it started with).
+      const ags = await readAgents(r);
+      out.push(...ags.warnings);
+      agents = ags.agents;
       const th = await loadThemes({ dataDir, folder: r.check.folder });
       themes = th.themes;
       out.push(...th.warnings);
@@ -679,8 +693,9 @@ async function main(argv: string[]): Promise<number> {
       redraw();
       return {
         notices: out.map(masked),
-        summary: "Settings reloaded: permission rules, commands, keys and the look apply now; providers, instructions and shell env from /new.",
+        summary: "Settings reloaded: permission rules, commands, keys and the look apply now; providers, agents, instructions and shell env from /new.",
         commands: cmds.commands,
+        agents: ags.agents,
         ...(models ? { models } : {}),
         tui: {
           keybinds: kb,
@@ -700,7 +715,8 @@ async function main(argv: string[]): Promise<number> {
         folder={folder}
         models={models}
         initialModel={initialModel}
-        createSession={createSession}
+        createSession={(m, agent) => createSession(m, undefined, agent)}
+        agents={agents}
         sessions={sessionsControl}
         {...(initialEntries ? { initialEntries } : {})}
         prompts={prompts}
