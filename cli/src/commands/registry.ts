@@ -198,14 +198,44 @@ export interface LoadCommandsOptions {
   /** The project folder (the one the project settings belong to: `TrustCheck.folder`). */
   folder: string;
   dataDir: string;
-  /** The effective settings (trust already applied). */
+  /**
+   * The user's own settings (the global file): its `commands` are the user's. Never the merged
+   * effective settings, which would let a project's entry rewrite part of the user's.
+   */
   settings: ZSettings;
-  /** Whether the project folder is trusted (its command files keep their `agent`). */
+  /** The project settings file (its safe settings when untrusted) and its path, for warnings. */
+  projectSettings?: { path: string; settings: ZSettings };
+  /** Whether the project folder is trusted (its commands keep their `agent`). */
   trusted: boolean;
   /** The built-ins (default `builtinCommands()`). */
   builtins?: CommandDef[];
 }
 
+function settingsCommands(commands: ZSettings["commands"], source: string, keepAgent: boolean, warnings: string[]): CommandDef[] {
+  const out: CommandDef[] = [];
+  for (const [name, c] of Object.entries(commands ?? {})) {
+    if (!NAME.test(name)) {
+      warnings.push(`${source}: command name "${name}" may use letters, digits, ".", "-" and "_"; skipped.`);
+      continue;
+    }
+    out.push({
+      name,
+      description: c.description || firstLine(c.template),
+      source,
+      template: c.template,
+      ...(c.agent && keepAgent ? { agent: c.agent } : {}),
+      ...(c.model ? { model: c.model } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Layers, each command taken whole from one source: the built-ins (never replaced); the user's own
+ * (global settings `commands`, then global files); the project's (its settings `commands`, then
+ * its files). A project command named like one of the user's: trusted, the project's replaces it
+ * (said once); untrusted, the user's stays.
+ */
 export async function loadCommands(opts: LoadCommandsOptions): Promise<{ commands: CommandDef[]; warnings: string[] }> {
   const warnings: string[] = [];
   const builtins = opts.builtins ?? builtinCommands();
@@ -213,38 +243,32 @@ export async function loadCommands(opts: LoadCommandsOptions): Promise<{ command
   const add = (c: CommandDef, from: string) => {
     if (BUILTIN_NAMES.has(c.name.toLowerCase()) || builtins.some((b) => b.name === c.name.toLowerCase())) {
       warnings.push(`/${c.name} from ${from} clashes with a built-in command; skipped.`);
-      return;
+      return false;
     }
     custom.set(c.name.toLowerCase(), c);
+    return true;
   };
-  for (const [name, c] of Object.entries(opts.settings.commands ?? {})) {
-    if (!NAME.test(name)) {
-      warnings.push(`settings: command name "${name}" may use letters, digits, ".", "-" and "_"; skipped.`);
-      continue;
-    }
-    add(
-      {
-        name,
-        description: c.description || firstLine(c.template),
-        source: "settings",
-        template: c.template,
-        ...(c.agent ? { agent: c.agent } : {}),
-        ...(c.model ? { model: c.model } : {}),
-      },
-      "settings",
-    );
-  }
+
+  for (const c of settingsCommands(opts.settings.commands, "settings", true, warnings)) add(c, "settings");
   for (const c of await loadDir(path.join(opts.dataDir, "cli", "commands"), true, warnings)) add(c, c.source);
-  // A project file and the user's own command (settings or a global file) with the same name:
-  // trusted, the project's wins (said once); untrusted, the user's own stays.
-  const projectDir = path.join(opts.folder, PROJECT_COMMANDS_DIR);
-  for (const c of await loadDir(projectDir, opts.trusted, warnings, opts.trusted ? undefined : opts.folder)) {
-    if (custom.has(c.name.toLowerCase())) {
+
+  const yours = new Set(custom.keys());
+  const warned = new Set<string>();
+  const project = [
+    ...(opts.projectSettings ? settingsCommands(opts.projectSettings.settings.commands, opts.projectSettings.path, opts.trusted, warnings) : []),
+    ...(await loadDir(path.join(opts.folder, PROJECT_COMMANDS_DIR), opts.trusted, warnings, opts.trusted ? undefined : opts.folder)),
+  ];
+  for (const c of project) {
+    const key = c.name.toLowerCase();
+    if (yours.has(key)) {
       if (!opts.trusted) {
         warnings.push(`${c.source}: /${c.name} is also defined by you; using yours.`);
         continue;
       }
-      warnings.push(`${c.source}: /${c.name} replaces your own command of the same name.`);
+      if (!warned.has(key)) {
+        warned.add(key);
+        warnings.push(`${c.source}: /${c.name} replaces your own command of the same name.`);
+      }
     }
     add(c, c.source);
   }

@@ -30,6 +30,7 @@ import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
 import { checkTrust, effectiveSettings, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./trust/apply";
 import { openInEditor } from "./trust/open";
+import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
 import { App, type ModelChoice } from "./ui/App";
 import { PromptBridge } from "./ui/promptBridge";
@@ -315,12 +316,18 @@ async function main(argv: string[]): Promise<number> {
   let firstInstructions: ReturnType<typeof readInstructions> | undefined = readInstructions();
   notices.push(...firstInstructions.warnings.map(masked));
   // Slash commands: the project's command files sit with its settings (the trust check's folder);
-  // untrusted, they load without their `agent`.
+  // untrusted, they load without their `agent`. Each file's `commands` are passed separately (never
+  // the merged view), so a project's entry can't rewrite part of the user's own.
+  const commandsTrusted = resolved.outcome === "trusted";
+  const projectSource = resolved.check.project;
   const { commands, warnings: commandWarnings } = await loadCommands({
     folder: resolved.check.folder,
     dataDir,
-    settings,
-    trusted: resolved.outcome === "trusted",
+    settings: loadedSettings.sources.find((s) => s.scope === "global")?.settings ?? {},
+    ...(projectSource
+      ? { projectSettings: { path: projectSource.path, settings: projectSource.trusted ? projectSource.settings : safeSettings(projectSource.settings) } }
+      : {}),
+    trusted: commandsTrusted,
   });
   notices.push(...commandWarnings.map(masked));
   const createSession = (model: ModelRef) => {
