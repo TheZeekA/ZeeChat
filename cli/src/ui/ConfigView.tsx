@@ -37,26 +37,31 @@ function masked(v: unknown, secrets: Set<string>, key?: string, inSecretMap = fa
 const present = (v: unknown) => v !== undefined && !(isPlainObject(v) && Object.keys(v).length === 0);
 const label = (s: SettingsSource) => `${s.scope}: ${s.path}`;
 
+/** Keys every file contributes to on its own (rules are evaluated across files, instructions all load). */
+const PER_FILE = ["permissions", "instructions"] as const;
+
 /**
  * The merged settings as lines: each top-level key as `"key": <JSON>`, headed by a `// <scope>:
  * <file>` comment line per file it comes from (every file for a merged object, the last one for
- * anything else; `built-in default` for none), then each file's own
- * `permissions` (never merged). An untrusted project counts only for what it applies (its safe
- * settings).
+ * anything else; `built-in default` for none), then each file's own `permissions` and
+ * `instructions` (every file's apply, so they are listed per file, not merged). An untrusted
+ * project counts only for what it applies (its safe settings).
  */
 export function renderConfig(settings: ZSettings, sources: SettingsSource[], secrets: Set<string>): Line[] {
   const applied = sources.map((s) => ({ src: s, settings: (s.trusted ? s.settings : safeSettings(s.settings)) as Record<string, unknown> }));
   const entries: Array<{ head: string; key: string; value: unknown }> = [];
   for (const [key, value] of Object.entries(settings as Record<string, unknown>)) {
-    if (key === "$schema" || key === "permissions" || value === undefined) continue;
+    if (key === "$schema" || (PER_FILE as readonly string[]).includes(key) || value === undefined) continue;
     let from = applied.filter((a) => present(a.settings[key])).map((a) => label(a.src));
     // Only objects merge; a scalar or an array comes from the last file that sets it.
     if (!isPlainObject(value)) from = from.slice(-1);
     // One file per line, so a long path never hides the file after it.
     entries.push({ head: from.length ? from.join("\n") : "built-in default", key, value });
   }
-  for (const a of applied) {
-    if (present(a.settings.permissions)) entries.push({ head: label(a.src), key: "permissions", value: a.settings.permissions });
+  for (const key of PER_FILE) {
+    for (const a of applied) {
+      if (present(a.settings[key])) entries.push({ head: label(a.src), key, value: a.settings[key] });
+    }
   }
   const out: Line[] = [];
   let last: string | undefined;
