@@ -2,14 +2,21 @@
 // desktop owns (see the design: the desktop keeps providers in memory and writes whole rows), so
 // this does not reuse src/stores/providers.ts `load()`, which reconciles keys, migrates headers
 // and detects flavors (all writes). Keys and header values are never logged or put in warnings.
+// The terminal settings files can hide desktop providers and add their own (settingsProviders.ts).
 
 import { db, secrets } from "../../../src/engine/ipc";
 import { normalizeSettings } from "../../../src/engine/settingsDefaults";
 import type { ProviderConfig, Settings } from "../../../src/engine/types";
+import { maskSecrets } from "../settings/mask";
+import type { ZSettings } from "../settings/schema";
+import { settingsProviders, type SettingsOrigins } from "./settingsProviders";
 
 export interface LoadedConfig {
   settings: Settings;
-  providers: Array<{ cfg: ProviderConfig; apiKey?: string }>;
+  /** Desktop providers first (in their order), then the settings file's. */
+  providers: Array<{ cfg: ProviderConfig; apiKey?: string; origin?: "desktop" | "settings" }>;
+  /** The settings files' `model` (`<provider>/<model>`) and the file it came from. */
+  settingsModel?: { name: string; source: string };
 }
 
 /** Credential Manager entry for a provider's API key (same as the desktop's `secretKeyFor`). */
@@ -48,13 +55,20 @@ async function withHeaderValues(p: ProviderConfig, warn: (text: string) => void)
  * Settings (defaults filled in) and the enabled providers with their keys and header values. Only
  * `get_settings`, `list_providers` and `get_secret` are called: no writes of any kind. `warnings`
  * name the provider and which secret could not be used (never its content), for the UI to show.
+ *
+ * With the effective terminal settings (`zs`, from `effectiveSettings()`) and their `origins`:
+ * desktop providers named in `disabled_providers` (name or id, any case) are left out (their keys
+ * are never read) and the settings file's providers are added after the desktop's. Nothing else
+ * drops a desktop provider or model.
  */
-export async function loadConfig(): Promise<LoadedConfig & { warnings: string[] }> {
+export async function loadConfig(zs?: ZSettings, origins?: SettingsOrigins): Promise<LoadedConfig & { warnings: string[] }> {
   const [rawSettings, rows] = await Promise.all([db.getSettings(), db.listProviders()]);
   const settings = normalizeSettings(rawSettings);
+  const hidden = new Set((zs?.disabled_providers ?? []).map((x) => x.trim().toLowerCase()));
+  const shown = (p: ProviderConfig) => !hidden.has(p.id.toLowerCase()) && !hidden.has(p.name.trim().toLowerCase());
   const loaded = await Promise.all(
     rows
-      .filter((p) => p.enabled)
+      .filter((p) => p.enabled && shown(p))
       .map(async (row) => {
         const own: string[] = [];
         const warn = (text: string) => void own.push(text);
@@ -62,9 +76,19 @@ export async function loadConfig(): Promise<LoadedConfig & { warnings: string[] 
         // `hasApiKey` on its next start, and the terminal must not depend on that having happened.
         const [key, cfg] = await Promise.all([readSecret(providerKeySecret(row.id)), withHeaderValues(row, warn)]);
         if (key === UNREAD) warn(`Couldn't read the API key for ${row.name} from Credential Manager.`);
-        return { entry: typeof key === "string" && key ? { cfg, apiKey: key } : { cfg }, own };
+        const origin = "desktop" as const;
+        return { entry: typeof key === "string" && key ? { cfg, apiKey: key, origin } : { cfg, origin }, own };
       }),
   );
   // In provider order.
-  return { settings, providers: loaded.map((l) => l.entry), warnings: loaded.flatMap((l) => l.own) };
+  const providers: LoadedConfig["providers"] = loaded.map((l) => l.entry);
+  const warnings = loaded.flatMap((l) => l.own);
+  if (!zs) return { settings, providers, warnings };
+
+  const from = origins ?? { sourceOf: () => "settings", rawOf: () => undefined, secrets: new Set<string>() };
+  const extra = settingsProviders(zs, from);
+  for (const p of extra.providers) providers.push({ cfg: p.cfg, ...(p.apiKey ? { apiKey: p.apiKey } : {}), origin: "settings" });
+  warnings.push(...extra.warnings);
+  const settingsModel = zs.model?.trim() ? { name: zs.model.trim(), source: from.sourceOf(["model"]) } : undefined;
+  return { settings, providers, warnings: warnings.map((w) => maskSecrets(w, from.secrets)), ...(settingsModel ? { settingsModel } : {}) };
 }

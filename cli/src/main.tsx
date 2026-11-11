@@ -16,12 +16,14 @@ import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE } from "./args";
 import { loadConfig, type LoadedConfig } from "./config/load";
 import { agentConvParams, pickModel } from "./config/model";
+import { settingsOrigins } from "./config/settingsProviders";
 import { CliState, type ModelRef } from "./config/state";
 import { HostClient, hostExePath, type HostError } from "./host/client";
 import { Gate, shellFamilyOf } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
 import { PermissionStore } from "./permissions/store";
 import { loadSettings } from "./settings/load";
+import { maskSecrets } from "./settings/mask";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
 import { checkTrust, effectiveSettings, resolveSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
@@ -84,8 +86,8 @@ function muteConsole(): void {
 }
 
 function modelChoices(config: LoadedConfig): ModelChoice[] {
-  return config.providers.flatMap(({ cfg }) =>
-    cfg.models.map((m) => ({ ref: { providerId: cfg.id, modelId: m.id }, label: m.label || m.id, provider: cfg.name || cfg.id })),
+  return config.providers.flatMap(({ cfg, origin }) =>
+    cfg.models.map((m) => ({ ref: { providerId: cfg.id, modelId: m.id }, label: m.label || m.id, provider: cfg.name || cfg.id, origin })),
   );
 }
 
@@ -126,9 +128,7 @@ function askTrust(check: TrustCheck, onMount: (screen: Instance | undefined) => 
 
 /** For printed output: no control characters, known secrets masked. */
 function printable(text: string, secrets: Set<string>): string {
-  let out = clean(text);
-  for (const s of [...secrets].filter((x) => x.length >= 4).sort((a, b) => b.length - a.length)) out = out.split(s).join("••••");
-  return out;
+  return maskSecrets(clean(text), secrets);
 }
 
 /** `--check-settings`: the settings files' warnings and the folder's trust status, then exit. */
@@ -263,32 +263,34 @@ async function main(argv: string[]): Promise<number> {
   }
   const loadedSettings = resolved.loaded;
   // Global file + project file (whole if trusted, else its safe settings) + flags. Later tasks hand
-  // this to the permission gate, loadConfig and the session.
+  // this to the permission gate and the session.
   const settings = effectiveSettings(loadedSettings);
-  void settings;
+  const origins = settingsOrigins(loadedSettings);
+  const masked = (text: string) => maskSecrets(text, loadedSettings.secretValues);
 
   // ---- settings, providers and the model ----
   let config: LoadedConfig & { warnings: string[] };
   try {
-    config = await loadConfig();
+    config = await loadConfig(settings, origins);
   } catch (e) {
-    return quit(1, `zeechat: couldn't read ZeeChat's settings: ${errText(e)}\n${REINSTALL}`);
+    return quit(1, masked(`zeechat: couldn't read ZeeChat's settings: ${errText(e)}\n${REINSTALL}`));
   }
   mcpConfig = config;
   const models = modelChoices(config);
   if (models.length === 0) {
-    return quit(1, [...loadedSettings.warnings, "No models found. Open the ZeeChat app and add a provider first."].join("\n"));
+    return quit(1, masked([...loadedSettings.warnings, ...config.warnings, "No models found. Open the ZeeChat app and add a provider first."].join("\n")));
   }
   const state = new CliState(dataDir);
   await state.load();
-  const initial = pickModel(config, state, args.model);
+  const modelNotices: string[] = [];
+  const initial = pickModel(config, state, args.model, (n) => modelNotices.push(n));
   if (!initial) {
     const some = models.slice(0, 5).map((m) => `  ${m.provider}/${m.ref.modelId}`);
-    return quit(2, `zeechat: no model "${args.model}". Use --model <provider>/<model>, for example:\n${some.join("\n")}`);
+    return quit(2, masked(`zeechat: no model "${args.model}". Use --model <provider>/<model>, for example:\n${some.join("\n")}`));
   }
   void state.setLastModel(initial).catch(() => {});
 
-  const notices = [...loadedSettings.warnings, ...trustNotices, ...config.warnings];
+  const notices = [...loadedSettings.warnings, ...trustNotices, ...config.warnings, ...modelNotices].map(masked);
   const store = new PermissionStore(path.join(dataDir, "cli", "permissions.json"));
   try {
     await store.load();

@@ -3,6 +3,7 @@ import { setHost } from "@tauri-apps/api/core";
 import { HostClient } from "../host/client";
 import { createFakeHost, type FakeHost, type FakeRequest } from "../host/fakeHost";
 import { loadConfig } from "./load";
+import type { SettingsOrigins } from "./settingsProviders";
 
 let client: HostClient | undefined;
 
@@ -95,5 +96,62 @@ describe("loadConfig", () => {
     expect(cfg.providers.map((p) => p.cfg.id)).toEqual(["a", "o"]);
     // never even reads the disabled provider's key
     expect(fake.requests.some((r) => r.cmd === "get_secret" && String(r.args.key).endsWith(":off"))).toBe(false);
+  });
+
+  const origins = (raw: Record<string, string> = {}): SettingsOrigins => ({
+    sourceOf: () => "G:/proj/zeechat-terminal-settings.json",
+    rawOf: (p) => (p[0] === "providers" && p[2] === "api_key" ? raw[p[1]] : undefined),
+    secrets: new Set(Object.values(raw)),
+  });
+
+  it("desktop providers and all their models are kept when settings add providers", async () => {
+    start();
+    const before = await loadConfig();
+    const cfg = await loadConfig(
+      {
+        model: "Extra/x1",
+        providers: {
+          Extra: { kind: "openai-compatible", base_url: "http://box/v1", api_key: "sk-extra", models: ["x1", { id: "x2", tools: false }] },
+          // A settings provider with a desktop provider's name hides nothing.
+          Anthropic: { kind: "anthropic", models: ["other"] },
+        },
+      },
+      origins({ Extra: "{env:EXTRA_KEY}" }),
+    );
+    const desktop = cfg.providers.filter((p) => p.origin === "desktop");
+    expect(desktop.map((p) => p.cfg)).toEqual(before.providers.map((p) => p.cfg));
+    expect(desktop.map((p) => p.apiKey)).toEqual(before.providers.map((p) => p.apiKey));
+    expect(cfg.providers.map((p) => [p.cfg.id, p.origin])).toEqual([
+      ["a", "desktop"],
+      ["o", "desktop"],
+      ["settings:Extra", "settings"],
+      ["settings:Anthropic", "settings"],
+    ]);
+    expect(cfg.providers[2].apiKey).toBe("sk-extra");
+    expect(cfg.providers[2].cfg.models).toEqual([
+      { id: "x1", tools: true },
+      { id: "x2", tools: false },
+    ]);
+    expect(cfg.settingsModel).toEqual({ name: "Extra/x1", source: "G:/proj/zeechat-terminal-settings.json" });
+    expect(cfg.warnings).toEqual([]);
+  });
+
+  it("disabled_providers hides only the named desktop provider", async () => {
+    const fake = start();
+    const cfg = await loadConfig({ disabled_providers: ["ANTHROPIC"], providers: { S: { kind: "ollama", models: ["s"] } } }, origins());
+    expect(cfg.providers.map((p) => p.cfg.id)).toEqual(["o", "settings:S"]);
+    expect(cfg.providers[0].cfg.models).toEqual([{ id: "qwen" }]);
+    // the hidden provider's key is never read
+    expect(fake.requests.some((r) => r.cmd === "get_secret" && String(r.args.key).endsWith(":a"))).toBe(false);
+    // by id too
+    expect((await loadConfig({ disabled_providers: ["o"] }, origins())).providers.map((p) => p.cfg.id)).toEqual(["a"]);
+  });
+
+  it("settings-provider warnings are masked", async () => {
+    start();
+    const cfg = await loadConfig({ providers: { "sk-leaky-name": { kind: "openai-compatible", models: ["m"] } } }, origins({ Other: "sk-leaky-name" }));
+    expect(cfg.warnings).toHaveLength(1);
+    expect(cfg.warnings[0]).not.toContain("sk-leaky-name");
+    expect(cfg.warnings[0]).toContain("••••");
   });
 });
