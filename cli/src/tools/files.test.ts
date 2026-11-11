@@ -5,6 +5,8 @@ import path from "node:path";
 import type { Tool, ToolContext } from "../../../src/engine/tools/types";
 import type { Decision, PermissionGate } from "../permissions/types";
 import { createFileTools, type FileToolDeps } from "./files";
+import { Gate } from "../permissions/gate";
+import { PermissionStore } from "../permissions/store";
 import { globLiteral } from "./grep";
 
 let tmp: string;
@@ -401,5 +403,44 @@ describe("glob and grep", () => {
     const gate = fakeGate({ kind: "deny" });
     expect(await tools(gate).run("grep", { pattern: "x", path: "..\\elsewhere" })).toBe("The user declined this action.");
     expect(gate.calls[0]).toMatchObject({ kind: "outside", a: "grep" });
+  });
+});
+
+describe("searches respect read rules", () => {
+  async function ruleGate(rules: Record<string, "allow" | "ask" | "deny">) {
+    const store = new PermissionStore(path.join(tmp, "data", "permissions.json"));
+    await store.load();
+    return new Gate(root, store, async () => ({ option: "deny" }), { layers: [{ source: "s.json", trusted: true, rules: { read: rules } }] });
+  }
+
+  it("grep over . leaves out files under a read deny or ask rule and says how many", async () => {
+    const gate = await ruleGate({ "secrets/**": "deny", "*.pem": "ask" });
+    const invoke = (async () => ({
+      matches: [
+        { file: "src/a.ts", line: 1, text: "key = 1" },
+        { file: "secrets/k.txt", line: 1, text: "key = hunter2" },
+        { file: "certs/server.pem", line: 2, text: "key" },
+      ],
+      truncated: false,
+    })) as Invoke;
+    const out = await tools(gate, invoke).run("grep", { pattern: "key" });
+    expect(out).toBe("src/a.ts:1: key = 1\n\n(2 results hidden by your settings)");
+    expect(out).not.toContain("hunter2");
+  });
+
+  it("grep with every match hidden says so", async () => {
+    const gate = await ruleGate({ "secrets/**": "deny" });
+    const invoke = (async () => ({ matches: [{ file: "secrets/k.txt", line: 1, text: "x" }], truncated: false })) as Invoke;
+    expect(await tools(gate, invoke).run("grep", { pattern: "x" })).toBe("No matches found.\n\n(1 result hidden by your settings)");
+  });
+
+  it("glob and list leave hidden entries out", async () => {
+    const gate = await ruleGate({ "secrets/**": "deny", ".env": "deny" });
+    const invoke = (async () => ({ files: ["src/a.ts", "secrets/k.txt", "config/.env"], truncated: false })) as Invoke;
+    expect(await tools(gate, invoke).run("glob", { pattern: "**/*" })).toBe("src/a.ts\n\n(2 results hidden by your settings)");
+    await put("secrets/k.txt", "x");
+    await put(".env", "x");
+    await put("a.txt", "x");
+    expect(await tools(gate).run("list", {})).toBe("a.txt\n\n(2 results hidden by your settings)");
   });
 });

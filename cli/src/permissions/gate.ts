@@ -229,6 +229,14 @@ export class Gate implements PermissionGate {
     return this.byRule("read", rel, { kind: "tool", title: `${tool}: ${rel}`, detail: rel });
   }
 
+  /** True when a read deny or ask rule covers `file` (searches and listings leave it out). */
+  readHidden(file: string): boolean {
+    const root = this.rootOf(file);
+    const subject = root !== undefined ? slashPath(path.relative(root, path.resolve(file))) || "." : slashPath(path.resolve(file));
+    const effect = this.check("read", subject).effect;
+    return effect === "deny" || effect === "ask";
+  }
+
   /** Allows without queueing unless a rule denies (refused) or asks (prompts, once or deny). */
   private byRule(tool: RuleTool, subject: string, req: Omit<PromptRequest, "options">): Promise<Decision> {
     const hit = this.check(tool, subject);
