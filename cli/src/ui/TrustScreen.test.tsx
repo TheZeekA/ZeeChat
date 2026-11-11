@@ -33,18 +33,43 @@ describe("TrustScreen", () => {
     expect(onChoice).toHaveBeenCalledWith("safe");
   });
 
-  it("Up then Enter trusts; a digit chooses", async () => {
+  it("Up then Enter trusts", async () => {
     const onChoice = vi.fn();
     const { stdin } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
-    await tick(10);
+    await tick(150);
     stdin.write("\x1b[A");
     await tick(10);
     stdin.write("\r");
     await tick();
     expect(onChoice).toHaveBeenLastCalledWith("trust");
-    stdin.write("2");
+  });
+
+  it("a digit only moves the selection; a lone Enter answers", async () => {
+    const onChoice = vi.fn();
+    const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(150);
+    for (const [d, label] of [["1", "1. Trust"], ["3", "3. Show the file"], ["2", "2. Use safe settings only"], ["1", "1. Trust"]]) {
+      stdin.write(d);
+      await tick();
+      expect(lastFrame()).toContain(`> ${label}`);
+    }
+    expect(onChoice).not.toHaveBeenCalled();
+    stdin.write("\r");
     await tick();
-    expect(onChoice).toHaveBeenLastCalledWith("safe");
+    expect(onChoice).toHaveBeenCalledWith("trust");
+  });
+
+  it("slow type-ahead like \"1. fix the build\" never trusts", async () => {
+    const onChoice = vi.fn();
+    const { stdin } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(150);
+    for (const ch of "1. fix") {
+      stdin.write(ch);
+      await tick(20);
+    }
+    stdin.write("1\r");
+    await tick();
+    expect(onChoice).not.toHaveBeenCalled();
   });
 
   it("Enter within 400 ms ignored", async () => {
@@ -77,8 +102,10 @@ describe("TrustScreen", () => {
   it("show prints the file path and opens editor callback", async () => {
     const onChoice = vi.fn();
     const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
-    await tick(10);
+    await tick(150);
     stdin.write("3");
+    await tick();
+    stdin.write("\r");
     await tick();
     expect(onChoice).toHaveBeenCalledWith("show");
     const frame = lastFrame() ?? "";
@@ -86,6 +113,8 @@ describe("TrustScreen", () => {
     // The screen stays up for the real answer.
     expect(frame).toContain("Trust this folder?");
     stdin.write("1");
+    await tick(150);
+    stdin.write("\r");
     await tick();
     expect(onChoice).toHaveBeenLastCalledWith("trust");
   });
@@ -93,8 +122,10 @@ describe("TrustScreen", () => {
   it("says so when the editor could not be opened", async () => {
     const onChoice = vi.fn(async () => false);
     const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
-    await tick(10);
+    await tick(150);
     stdin.write("3");
+    await tick();
+    stdin.write("\r");
     await tick();
     const frame = lastFrame() ?? "";
     expect(frame).not.toContain("Opened");
