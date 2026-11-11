@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findExecutable } from "../tools/programs";
-import { SAFE_GIT_FLAGS, findGitDir, gitConfigDirs, gitFilePath, gitStatus, mayRunFilters, runGitResult } from "../ui/gitStatus";
+import { SAFE_GIT_FLAGS, findGitDir, foreignPath, gitConfigDirs, gitFilePath, gitStatus, mayRunFilters, runGit, runGitResult } from "../ui/gitStatus";
+import fsp from "node:fs/promises";
 import { ageText, batchSsh, checkConnection, shellGitRisk, classifyConnection, gitInfo, maskRemoteUrl, parseStatusV2, remoteHost, remoteKind, type GitPanelInfo } from "./info";
 
 const hasGit = !!findExecutable("git.exe");
@@ -143,7 +144,7 @@ describe.skipIf(!hasGit)("gitInfo (real repositories)", () => {
     await rm(path.join(dir, ".git", "hooks", "pre-push"));
     await git(dir, "config", "--local", "credential.helper", "!evil");
     expect(repo(await gitInfo(dir, { trusted: true, env })).shellRisk).toContain("credential helper");
-    expect(await shellGitRisk(path.join(dir, ".git"))).toBeDefined();
+    expect(await shellGitRisk(path.join(dir, ".git"), dir)).toBeDefined();
   });
 
   it("linked-worktree layout: the common dir's sshCommand is seen, k never runs it (no marker)", async () => {
@@ -166,7 +167,7 @@ describe.skipIf(!hasGit)("gitInfo (real repositories)", () => {
     expect(r).toMatchObject({ kind: "unavailable", text: expect.stringContaining("changes how git connects") });
     await expect(stat(marker)).rejects.toThrow();
     // The worktree's own config only: still seen through the common dir.
-    expect(await shellGitRisk(path.join(dir, ".gitx", "worktrees", "a"))).toBeDefined();
+    expect(await shellGitRisk(path.join(dir, ".gitx", "worktrees", "a"), dir)).toBeDefined();
     // A commondir that names nothing: refused too.
     await writeFile(path.join(dir, ".gitx", "worktrees", "a", "commondir"), "\n");
     expect((await checkConnection(dir, { name: "origin", url: "git@127.0.0.1:o/r.git" }, { trusted: true, env, timeoutMs: 5000 })).kind).toBe("unavailable");
@@ -235,7 +236,88 @@ describe.skipIf(!hasGit)("gitInfo (real repositories)", () => {
     const r = await checkConnection(dir, { name: "origin", url: "git@127.0.0.1:o/r.git" }, { trusted: true, env: { ...env, GIT_SSH: "C:\\Windows\\System32\\OpenSSH\\ssh.exe" }, timeoutMs: 5000 });
     expect(r.kind).toBe("unavailable");
     await expect(stat(marker)).rejects.toThrow();
-    expect(await gitConfigDirs(wt)).toBeUndefined();
+    expect(await gitConfigDirs(wt, dir)).toBeUndefined();
+  });
+
+  it("UNC, device and drive-relative paths from a .git file or commondir never reach the file system", async () => {
+    const touched: string[] = [];
+    const spies = (["stat", "lstat", "realpath", "open", "readFile", "readdir", "access"] as const).map((m) => {
+      const orig = (fsp[m] as (...a: unknown[]) => unknown).bind(fsp);
+      return vi.spyOn(fsp, m).mockImplementation(((p: unknown, ...rest: unknown[]) => {
+        touched.push(String(p));
+        return orig(p, ...rest);
+      }) as never);
+    });
+    const foreign = (p: string) => /^[\\/]{2}/.test(p) || /attacker/i.test(p) || /^[\\/]{2}[?.][\\/]/.test(p);
+    try {
+      const bad = ["//attacker.example/share/x", String.raw`\\attacker.example\share\x`, String.raw`\\?\C:\x`, "//./C:/x", "C:foo"];
+      for (const target of bad) {
+        // A .git file.
+        const dir = path.join(root, `gd${bad.indexOf(target)}`);
+        await mkdir(dir, { recursive: true });
+        await writeFile(path.join(dir, ".git"), `gitdir: ${target}\n`);
+        expect(await findGitDir(dir), target).toBeUndefined();
+        // A commondir in a worktree layout inside the repository.
+        const wtDir = path.join(root, `cd${bad.indexOf(target)}`);
+        const wt = path.join(wtDir, ".gitx", "worktrees", "a");
+        await mkdir(wt, { recursive: true });
+        await writeFile(path.join(wtDir, ".git"), "gitdir: .gitx/worktrees/a\n");
+        await writeFile(path.join(wt, "HEAD"), "ref: refs/heads/main\n");
+        await writeFile(path.join(wt, "commondir"), `${target}\n`);
+        expect(await gitConfigDirs(wt, wtDir), target).toBeUndefined();
+        const run = vi.fn(async () => "## main\n");
+        expect(await gitStatus(wtDir, { trusted: true, run })).toEqual({ branch: "main" });
+        expect(run).not.toHaveBeenCalled();
+      }
+      expect(touched.length).toBeGreaterThan(0);
+      expect(touched.filter(foreign)).toEqual([]);
+      expect(touched.filter((p) => /(^|[\\/])C:foo$/i.test(p) || /^C:foo/i.test(p))).toEqual([]);
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
+    expect(foreignPath("C:foo")).toBe(true);
+    expect(foreignPath("C:/x")).toBe(false);
+    expect(foreignPath("../..")).toBe(false);
+  });
+
+  it("a commondir outside the repository is refused", async () => {
+    const elsewhere = path.join(root, "elsewhere", ".git");
+    await mkdir(elsewhere, { recursive: true });
+    await writeFile(path.join(elsewhere, "config"), "[core]\n\tbare = false\n");
+    const dir = path.join(root, "outside");
+    const wt = path.join(dir, ".gitx", "worktrees", "a");
+    await mkdir(wt, { recursive: true });
+    await writeFile(path.join(dir, ".git"), "gitdir: .gitx/worktrees/a\n");
+    await writeFile(path.join(wt, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(path.join(wt, "commondir"), `${elsewhere}\n`);
+    expect(await gitConfigDirs(wt, dir)).toBeUndefined();
+    expect(await gitInfo(dir, { trusted: true, env })).toMatchObject({ kind: "refused" });
+    // Inside the repository: fine.
+    await writeFile(path.join(wt, "commondir"), "../..\n");
+    expect(await gitConfigDirs(wt, dir)).toHaveLength(2);
+  });
+
+  it("the header's runGit kills git's whole tree first on a timeout, and waits for it", async () => {
+    const order: string[] = [];
+    const killTreeFn = vi.fn(async (_p: number[]) => {
+      order.push("tree start");
+      await new Promise((r) => setTimeout(r, 30));
+      order.push("tree done");
+    });
+    const fake = (() => {
+      const child = new EventEmitter() as EventEmitter & { pid: number; kill(): void; stdout: null };
+      child.pid = 777;
+      child.stdout = null;
+      child.kill = () => {
+        order.push("kill");
+        setTimeout(() => child.emit("close", null), 5);
+      };
+      return child;
+    }) as unknown as typeof import("node:child_process").spawn;
+    await expect(runGit(root, ["status"], 20, fake, process.env, killTreeFn)).rejects.toThrow(/timed out/);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(killTreeFn).toHaveBeenCalledWith([777]);
+    expect(order).toEqual(["tree start", "tree done", "kill"]);
   });
 
   it("a .git file is read as git reads it: exactly `gitdir: ` and no stray whitespace", async () => {

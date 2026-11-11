@@ -40,7 +40,14 @@ const HEAD_MAX_BYTES = 4096;
 export const SAFE_GIT_FLAGS = ["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, "--no-optional-locks"];
 
 /** Runs `git <args>` in `folder`: its stdout, or a rejection (non-zero exit, no git, timeout). */
-export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS, spawnFn: typeof spawn = spawn, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+export function runGit(
+  folder: string,
+  args: string[],
+  timeoutMs = TIMEOUT_MS,
+  spawnFn: typeof spawn = spawn,
+  env: NodeJS.ProcessEnv = process.env,
+  killTreeFn: (pids: number[]) => Promise<void> = (pids) => killTree(pids),
+): Promise<string> {
   return new Promise((resolve, reject) => {
     // By absolute path only (R19): never a git.exe in the folder or on a relative PATH entry.
     const git = findExecutable("git.exe", env);
@@ -71,7 +78,12 @@ export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS, s
     }
     const timer = setTimeout(() => {
       finish(() => reject(new Error("git timed out")));
-      child.kill();
+      // The whole tree first, waited for (as runGitResult): git's children would outlive it.
+      const pid = child.pid;
+      void (async () => {
+        if (pid !== undefined) await killTreeFn([pid]).catch(() => {});
+        child.kill();
+      })();
     }, timeoutMs);
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (d: string) => {
@@ -223,10 +235,13 @@ export async function findGitDir(folder: string): Promise<string | undefined> {
       const text = raw.replace(/[\r\n]+$/, "");
       if (!text.startsWith("gitdir: ")) return undefined;
       const value = gitFilePath(text.slice("gitdir: ".length));
-      if (value === undefined) return undefined;
+      if (value === undefined || foreignPath(value)) return undefined;
       const target = path.resolve(dir, value);
+      // By text first: no file system call ever touches a path outside the repositories.
+      const roots = await repoRoots(dir);
+      if (!insideAny(target, roots)) return undefined;
       if (!(await isDir(target))) return undefined;
-      return (await allowed(target, dir)) ? target : undefined;
+      return (await insideByRealPath(target, roots)) ? target : undefined;
     }
     const up = path.dirname(dir);
     if (up === dir) return undefined;
@@ -236,20 +251,39 @@ export async function findGitDir(folder: string): Promise<string | undefined> {
 
 /** A git dir may be used: inside the repository `root`, or inside an enclosing repository's `.git`; as written and by real path. */
 async function allowed(gitDir: string, root: string): Promise<boolean> {
+  const roots = await repoRoots(root);
+  return insideAny(gitDir, roots) && (await insideByRealPath(gitDir, roots));
+}
+
+/** Where a repository's git dirs may be: the repository `root` itself and each enclosing repository's `.git`. */
+async function repoRoots(root: string): Promise<string[]> {
   const roots = [root];
   for (let d = path.dirname(root); ; d = path.dirname(d)) {
     if (await isDir(path.join(d, ".git"))) roots.push(path.join(d, ".git"));
     if (path.dirname(d) === d) break;
   }
-  const ok = (p: string, rs: string[]) => rs.some((r) => inside(p, r));
-  if (!ok(gitDir, roots)) return false;
+  return roots;
+}
+
+const insideAny = (p: string, roots: string[]) => roots.some((r) => inside(p, r));
+
+async function insideByRealPath(p: string, roots: string[]): Promise<boolean> {
   try {
-    const real = await fs.realpath(gitDir);
+    const real = await fs.realpath(p);
     const realRoots = await Promise.all(roots.map((r) => fs.realpath(r).catch(() => r)));
-    return ok(real, realRoots);
+    return insideAny(real, realRoots);
   } catch {
     return false;
   }
+}
+
+/**
+ * A path from a repository's file that must never reach the file system: a UNC or device path
+ * (two slashes or backslashes first: `//server/share`, `//?/`, `//./`; looking one up can send the
+ * user's Windows credentials to that server), or a drive-relative one (`C:foo`).
+ */
+export function foreignPath(p: string): boolean {
+  return /^[\\/]{2}/.test(p) || /^[a-z]:(?![\\/])/i.test(p);
 }
 
 const exists = (p: string) => fs.stat(p).then(() => true, () => false);
@@ -266,7 +300,7 @@ export async function mayRunFilters(folder: string, gitDir: string): Promise<boo
   // A `commondir` file (a linked worktree's git dir) makes git read the config and info/attributes
   // of the folder it names as well (final review A). Filters the user defined
   // (git-lfs) can still be named by any `.gitattributes`; the config allow list keeps the repository from configuring them (no `lfs` section: its extensions run programs).
-  const dirs = await gitConfigDirs(gitDir);
+  const dirs = await gitConfigDirs(gitDir, folder);
   if (!dirs) return true;
   const attrs = [path.join(folder, ".gitattributes"), ...dirs.map((d) => path.join(d, "info", "attributes"))];
   for (const f of attrs) {
@@ -285,7 +319,7 @@ export async function mayRunFilters(folder: string, gitDir: string): Promise<boo
  * folder its `commondir` file names (a linked worktree). Undefined when a `commondir` exists but
  * names nothing: the caller treats that as risky.
  */
-export async function gitConfigDirs(gitDir: string): Promise<string[] | undefined> {
+export async function gitConfigDirs(gitDir: string, root: string): Promise<string[] | undefined> {
   const dirs = [gitDir];
   const commondir = await readWhole(path.join(gitDir, "commondir"));
   if (commondir === null) return undefined;
@@ -293,9 +327,14 @@ export async function gitConfigDirs(gitDir: string): Promise<string[] | undefine
     // Exactly as git reads it (setup.c): the whole file minus trailing CR/LF. Anything that could
     // make our reading differ from git's is risky: no git runs.
     const value = gitFilePath(commondir);
-    if (value === undefined) return undefined;
+    if (value === undefined || foreignPath(value)) return undefined;
     const target = path.resolve(gitDir, value);
+    // The same rule as a `.git` file's gitdir: inside the repository or an enclosing repository's
+    // `.git`, by text before any file system call, then by real path.
+    const roots = await repoRoots(path.resolve(root));
+    if (!insideAny(target, roots)) return undefined;
     if (!(await isDir(target))) return undefined;
+    if (!(await insideByRealPath(target, roots))) return undefined;
     try {
       dirs.push(await fs.realpath(target));
     } catch {
@@ -322,8 +361,8 @@ export function gitFilePath(raw: string): string | undefined {
  * `config.worktree` in each of gitConfigDirs); null when one can't be read in full, or the
  * `commondir` can't be followed.
  */
-export async function repoConfigTexts(gitDir: string): Promise<string[] | null> {
-  const dirs = await gitConfigDirs(gitDir);
+export async function repoConfigTexts(gitDir: string, root: string): Promise<string[] | null> {
+  const dirs = await gitConfigDirs(gitDir, root);
   if (!dirs) return null;
   const out: string[] = [];
   for (const f of dirs.flatMap((d) => [path.join(d, "config"), path.join(d, "config.worktree")])) {
