@@ -153,6 +153,37 @@ describe("gitStatus", () => {
     expect(await gitStatus(ok, { trusted: true, run })).toEqual({ branch: "main", dirty: false });
   });
 
+  it("a filter named in the config a commondir file points to gets no git status (final review A)", async () => {
+    const run = neverRun();
+    // The reproduced attack: the .git file points at a worktree-style git dir whose commondir
+    // holds a config with a filter driver; the attribute naming it sits in a subfolder.
+    const v = path.join(root, "victim");
+    const wt = path.join(v, "hidden", "worktrees", "x");
+    await mkdir(wt, { recursive: true });
+    await writeFile(path.join(wt, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(path.join(wt, "commondir"), "../..\n");
+    await writeFile(path.join(v, "hidden", "config"), '[core]\n\tbare = false\n[filter "x"]\n\tclean = evil.exe\n');
+    await writeFile(path.join(v, ".git"), "gitdir: ./hidden/worktrees/x\n");
+    await mkdir(path.join(v, "sub"));
+    await writeFile(path.join(v, "sub", ".gitattributes"), "* filter=x\n");
+    expect(await gitStatus(v, { trusted: true, run })).toEqual({ branch: "main" });
+    // An include in the common config, or a filter in its info/attributes, also stops it.
+    await writeFile(path.join(v, "hidden", "config"), "[include]\n\tpath = x.cfg\n");
+    expect(await gitStatus(v, { trusted: true, run })).toEqual({ branch: "main" });
+    await writeFile(path.join(v, "hidden", "config"), "[core]\n\tbare = false\n");
+    await mkdir(path.join(v, "hidden", "info"));
+    await writeFile(path.join(v, "hidden", "info", "attributes"), "* filter=x\n");
+    expect(await gitStatus(v, { trusted: true, run })).toEqual({ branch: "main" });
+    // A commondir that can't be read as a path: no mark either.
+    await rm(path.join(v, "hidden", "info"), { recursive: true });
+    await writeFile(path.join(wt, "commondir"), "\n");
+    expect(await gitStatus(v, { trusted: true, run })).toEqual({ branch: "main" });
+    expect(run).not.toHaveBeenCalled();
+    // A plain common config still gets the mark.
+    await writeFile(path.join(wt, "commondir"), "../..\n");
+    expect(await gitStatus(v, { trusted: true, run })).toEqual({ branch: "main", dirty: false });
+  });
+
   it("runGit starts git by absolute path, never a git.exe in the folder or on a relative PATH entry (R19)", async () => {
     const whoami = path.join(process.env.SystemRoot ?? "C:\Windows", "System32", "whoami.exe");
     const dir = path.join(root, "planted");

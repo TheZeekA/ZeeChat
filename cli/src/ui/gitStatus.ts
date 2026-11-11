@@ -13,7 +13,8 @@
 //   repository the folder merely sits in.
 // - filter drivers (T10): git has no switch to turn every `filter.<name>.clean` off, so the mark is
 //   skipped when the repository could name one: a `filter=` in its top `.gitattributes` or
-//   `<git dir>/info/attributes`, or a `[filter …]`/`[include…]` section in its own config. git runs
+//   `<git dir>/info/attributes`, or a `[filter …]`/`[include…]` section in its own config (and the
+//   same files in the folder a `commondir` file names, or no mark when that can't be read). git runs
 //   with GIT_CONFIG_NOSYSTEM/GIT_ATTR_NOSYSTEM (the machine-wide files are not the user's choice),
 //   `--no-renames`, and `--ignore-submodules=all` (a submodule's own config is never read).
 
@@ -153,9 +154,19 @@ export const STATUS_ARGS = [...SAFE_GIT_FLAGS, "status", "--porcelain=v1", "-b",
  * (an include could define one elsewhere). Then no `git status`: the mark is not worth the risk.
  */
 export async function mayRunFilters(folder: string, gitDir: string): Promise<boolean> {
-  const attrs = [path.join(folder, ".gitattributes"), path.join(gitDir, "info", "attributes")];
+  // A `commondir` file (a linked worktree's git dir) makes git read the config and info/attributes
+  // of the folder it names as well (final review A). A filter only runs when some config defines
+  // it, so checking every config git reads covers `.gitattributes` in subfolders too.
+  const dirs = [gitDir];
+  const commondir = await readSmall(path.join(gitDir, "commondir"));
+  if (commondir !== undefined) {
+    const target = commondir.split(/\r?\n/)[0].trim();
+    if (!target) return true;
+    dirs.push(path.resolve(gitDir, target));
+  }
+  const attrs = [path.join(folder, ".gitattributes"), ...dirs.map((d) => path.join(d, "info", "attributes"))];
   for (const f of attrs) if (/(^|\s)filter\s*=/im.test((await readSmall(f, 256 * 1024)) ?? "")) return true;
-  for (const f of [path.join(gitDir, "config"), path.join(gitDir, "config.worktree")]) {
+  for (const f of dirs.flatMap((d) => [path.join(d, "config"), path.join(d, "config.worktree")])) {
     if (/^\s*\[\s*(filter|include|includeif)\b/im.test((await readSmall(f, 256 * 1024)) ?? "")) return true;
   }
   return false;
