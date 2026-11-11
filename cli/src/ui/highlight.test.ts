@@ -197,7 +197,7 @@ describe("langForPath", () => {
       ["src/a.ts", "ts"],
       ["a.tsx", "tsx"],
       ["x.mjs", "mjs"],
-      ["C:\w\Tool.PY", "py"],
+      ["C:\\w\\Tool.PY", "py"],
       ["a.yaml", "yaml"],
       ["run.ps1", "ps1"],
       ["m.psm1", "ps1"],
