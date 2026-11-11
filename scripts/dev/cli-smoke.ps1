@@ -101,6 +101,8 @@ Write-Host "Run the built terminal there (npm run build:cli first) with:"
 Write-Host "  cd `"$project2`"; `$env:ZEECHAT_DATA_DIR = `"$data`"; `$env:ZEECHAT_HOST = `"$host_`"; `$env:ZEECHAT_SMOKE_KEY = `"smoke-key-not-real`"; & `"$exe`""
 Write-Host ""
 Write-Host "Then: Trust; /hello world; @hello.txt what is in this file?; round2-smoke (Get-Content runs without a"
-Write-Host "prompt; the reply says 'AGENTS.md in the system prompt: yes'); /theme; /config (the key shows as ****);"
+# The mask is four U+2022 bullets; built here so this file stays ASCII (PowerShell 5.1 reads it as ANSI).
+$mask = ([string][char]0x2022) * 4
+Write-Host "prompt; the reply says 'AGENTS.md in the system prompt: yes'); /theme; /config (the key shows as $mask);"
 Write-Host "restart (no trust screen). Add an MCP server to the project file: the trust screen lists only that."
 Write-Host "Choose 'Use safe settings only': round2-smoke now asks before Get-Content."
