@@ -1,0 +1,66 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { substitute } from "./substitute";
+
+let dir: string;
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "zc-subst-"));
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+describe("substitute", () => {
+  it("{env:X} set → its value, unset → empty", () => {
+    const r = substitute({ a: "{env:ZC_SET}", b: "x{env:ZC_UNSET}y" }, dir, { ZC_SET: "hello" });
+    expect(r.value).toEqual({ a: "hello", b: "xy" });
+    expect(r.warnings).toEqual([]);
+  });
+
+  it("{file:rel} is relative to the settings file's folder, trailing newline trimmed", async () => {
+    await fs.mkdir(path.join(dir, "prompts"));
+    await fs.writeFile(path.join(dir, "prompts", "p.md"), "line one\nline two\r\n", "utf8");
+    const r = substitute({ prompt: "{file:prompts/p.md}" }, dir, {});
+    expect(r.value).toEqual({ prompt: "line one\nline two" });
+  });
+
+  it("{file:~\\...} expands the home folder", async () => {
+    vi.spyOn(os, "homedir").mockReturnValue(dir);
+    await fs.writeFile(path.join(dir, "key.txt"), "sk-from-home\n", "utf8");
+    expect(substitute("{file:~\\key.txt}", "C:\\nowhere", {}).value).toBe("sk-from-home");
+    expect(substitute("{file:~/key.txt}", "C:\\nowhere", {}).value).toBe("sk-from-home");
+  });
+
+  it("{file:abs} reads an absolute path", async () => {
+    const p = path.join(dir, "abs.txt");
+    await fs.writeFile(p, "abs\n", "utf8");
+    expect(substitute(`{file:${p}}`, "C:\\nowhere", {}).value).toBe("abs");
+  });
+
+  it("missing file → empty plus a warning", () => {
+    const r = substitute({ providers: { X: { api_key: "{file:missing.txt}" } } }, dir, {});
+    expect(r.value).toEqual({ providers: { X: { api_key: "" } } });
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toContain("{file:missing.txt} not found");
+    expect(r.warnings[0]).toContain("providers.X.api_key");
+  });
+
+  it("several substitutions in one string", async () => {
+    await fs.writeFile(path.join(dir, "f.txt"), "F", "utf8");
+    const r = substitute("{env:A}-{file:f.txt}-{env:B}", dir, { A: "1", B: "2" });
+    expect(r.value).toBe("1-F-2");
+  });
+
+  it("arrays are walked; non-string values are untouched", () => {
+    const r = substitute({ n: 3, b: true, z: null, list: ["{env:A}", 4] }, dir, { A: "a" });
+    expect(r.value).toEqual({ n: 3, b: true, z: null, list: ["a", 4] });
+  });
+
+  it("text that only looks similar is left alone", () => {
+    expect(substitute("{envX} {other:Y} $ARGUMENTS", dir, {}).value).toBe("{envX} {other:Y} $ARGUMENTS");
+  });
+});

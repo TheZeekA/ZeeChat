@@ -1,0 +1,530 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ZeeChat terminal settings",
+  "description": "Settings for ZeeChat in the terminal (zeechat-terminal-settings.json or .zeechat/settings.json). JSON with comments.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "model": {
+      "description": "<provider name or id>/<model id>",
+      "type": "string"
+    },
+    "small_model": {
+      "description": "Model for summaries, session titles and the explore sub-agent.",
+      "type": "string"
+    },
+    "default_agent": {
+      "description": "build | plan | <custom agent>",
+      "type": "string"
+    },
+    "disabled_providers": {
+      "description": "Desktop providers to hide, by name or id.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "providers": {
+      "description": "Extra providers for the terminal only.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "openai-compatible",
+              "anthropic",
+              "gemini",
+              "ollama",
+              "llamacpp"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "api_key": {
+            "description": "Must be {env:NAME} or {file:path}; a key written in the file is refused.",
+            "type": "string"
+          },
+          "headers": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "tools": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "models"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "instructions": {
+      "description": "Extra instruction files (globs allowed), relative to the folder.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "allow",
+              "ask",
+              "deny"
+            ]
+          },
+          {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "ask",
+                "deny"
+              ]
+            }
+          }
+        ]
+      },
+      "description": "Per tool (\"shell\", \"edit\", \"write\", \"read\", \"mcp\", \"fetch_url\", \"web_search\"): an effect for every use, or { \"<pattern>\": \"allow\" | \"ask\" | \"deny\" }."
+    },
+    "commands": {
+      "description": "Custom slash commands.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "agents": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "subagent",
+              "all"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "permissions": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "allow",
+                    "ask",
+                    "deny"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "ask",
+                      "deny"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "Per tool (\"shell\", \"edit\", \"write\", \"read\", \"mcp\", \"fetch_url\", \"web_search\"): an effect for every use, or { \"<pattern>\": \"allow\" | \"ask\" | \"deny\" }."
+          }
+        }
+      }
+    },
+    "shell": {
+      "type": "object",
+      "properties": {
+        "program": {
+          "description": "pwsh | powershell | cmd | <path to exe>",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "A duration: \"30s\", \"2m\", \"1h\", or a number of milliseconds.",
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m|h)$"
+            }
+          ]
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "mcp": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "env": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "timeout": {
+                "description": "A duration: \"30s\", \"2m\", \"1h\", or a number of milliseconds.",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m|h)$"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "disabled": {
+          "description": "Desktop MCP servers to hide, by id or name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "lsp": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "command": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "root_markers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "formatter": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "command": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "options": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        ]
+      }
+    },
+    "compaction": {
+      "type": "object",
+      "properties": {
+        "auto": {
+          "type": "boolean"
+        },
+        "keep_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "buffer": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(?:\\.\\d+)?%$"
+            }
+          ]
+        }
+      }
+    },
+    "tool_output": {
+      "type": "object",
+      "properties": {
+        "max_lines": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max_bytes": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "snapshots": {
+      "type": "boolean"
+    },
+    "theme": {
+      "description": "scarlet, ember, ocean, forest, graphite, paper, high-contrast, terminal, auto, or a custom theme.",
+      "type": "string"
+    },
+    "tui": {
+      "type": "object",
+      "properties": {
+        "mouse": {
+          "type": "boolean"
+        },
+        "scroll_speed": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "show_thinking": {
+          "type": "string",
+          "enum": [
+            "collapsed",
+            "expanded",
+            "hidden"
+          ]
+        },
+        "diff_style": {
+          "type": "string",
+          "enum": [
+            "unified",
+            "split"
+          ]
+        },
+        "timestamps": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "keybinds": {
+      "type": "object",
+      "properties": {
+        "submit": {
+          "type": "string"
+        },
+        "newline": {
+          "type": "string"
+        },
+        "stop": {
+          "type": "string"
+        },
+        "agent_cycle": {
+          "type": "string"
+        },
+        "details": {
+          "type": "string"
+        },
+        "sessions": {
+          "type": "string"
+        },
+        "undo": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

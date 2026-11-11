@@ -69,6 +69,9 @@ export async function bundle({ outfile, minify = true }) {
     alias: {
       "@tauri-apps/api/core": path.join(cliDir, "src", "shim", "core.ts"),
       "@tauri-apps/api/event": path.join(cliDir, "src", "shim", "event.ts"),
+      // jsonc-parser's "main" is a UMD build whose internal requires esbuild cannot follow
+      // (they fail at run time in the SEA); its ESM build bundles cleanly.
+      "jsonc-parser": path.join(repoDir, "node_modules", "jsonc-parser", "lib", "esm", "main.js"),
     },
     define: {
       "process.env.NODE_ENV": '"production"',
