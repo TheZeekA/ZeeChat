@@ -248,8 +248,12 @@ function codeFlagIn(part: string[]): boolean {
   if (part.length === 0) return false;
   const name = commandName(part[0]);
   if (!RUNTIMES.has(name) || NO_CODE_FLAG_CHECK.has(name)) return false;
-  return part.slice(1).some((raw) => {
-    const w = raw.replace(/^["']+/, "").toLowerCase();
+  // PowerShell removes quotes inside a word (`-"e"`, `--"eval"=1` reach the program as `-e`,
+  // `--eval=1`), so every quote and backtick goes before the checks.
+  const bare = part.slice(1).map((raw) => raw.replace(/["'`]/g, "").toLowerCase());
+  // Subcommands that run code typed on the command line.
+  if ((name === "deno" && (bare[0] === "eval" || bare[0] === "repl")) || (name === "bun" && bare[0] === "repl")) return true;
+  return bare.some((w) => {
     if (CODE_LONG.test(w)) return true;
     // A short option or cluster whose leading letters include a code-running one, whatever is
     // attached after them: -e, -c'print(1)', -r./x.js, -pe, -Ic.
