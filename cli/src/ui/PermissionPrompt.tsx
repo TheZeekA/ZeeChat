@@ -1,6 +1,7 @@
 // A permission request from the Gate, shown in place of the input until answered: the title, the
 // diff / command / path / arguments, and the options the Gate offers (plus "Deny and tell it why"
-// when denying is offered). Up/Down and Enter, or the option's number (see PROMPT_GUARD_MS for
+// when denying is offered). Up/Down or the option's number move the selection; a lone Enter
+// answers. Typing anything else puts the selection back on the default (see PROMPT_GUARD_MS for
 // which keys count).
 //
 // The detail is wrapped first and then fitted to the rows the prompt has (`maxRows`). When it does
@@ -12,7 +13,7 @@ import { Box } from "ink";
 import { useEffect, useMemo, useState } from "react";
 import type { PromptAnswer, PromptChoice, PromptRequest } from "../permissions/types";
 import { addedLines, diffLines } from "./Diff";
-import { createHeldEnterFilter, useKeys } from "./keys";
+import { createHeldEnterFilter, isTyping, useKeys } from "./keys";
 import { StyledLine, clean, seg, wrapLines, type Line } from "./lines";
 import { useGlyphs, useTheme } from "./theme";
 
@@ -79,11 +80,16 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   // The selection is kept by option, not by row, so it does not jump when the allow options join
   // the list. When they do (the end was scrolled to, or a resize made the detail fit) it goes back
   // to Deny: Enter keeps meaning "deny" until an allow option is picked on purpose.
-  const [sel, setSel] = useState<Choice["value"]>(() => list[0].value);
+  // `fallback` is where typing-ahead puts the selection back: the first option, Deny once unlocked.
+  const [fallback, setFallback] = useState<Choice["value"]>(() => list[0].value);
+  const [sel, setSel] = useState<Choice["value"]>(fallback);
   const [wasLocked, setWasLocked] = useState(!unlocked);
   if (wasLocked !== !unlocked) {
     setWasLocked(!unlocked);
-    if (unlocked) setSel("deny");
+    if (unlocked) {
+      setSel("deny");
+      setFallback("deny");
+    }
   }
   const at = Math.max(0, list.findIndex((c) => c.value === sel));
   const [reason, setReason] = useState<string | undefined>(undefined);
@@ -102,8 +108,11 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   // Keys meant for the message box must never answer: nothing counts for guardMs after the prompt
   // appears, pasted text is ignored, Enter only counts as a keypress of its own (not the end of a
   // chunk of text) and not while it is the auto-repeat of an Enter held since before the prompt
-  // appeared or since the guard time, and a digit (a single key) only moves the selection. Answering stays on Enter even when the message
-  // box's submit key is rebound: a prompt's keys are fixed, so they can be learned once.
+  // appeared or since the guard time, and a digit (a single key) only moves the selection. Any
+  // other typing (and pasting) puts the selection back on its default, so the Enter that ends a
+  // message typed ahead ("1. fix the build") can't answer with the option the "1" picked. Answering
+  // stays on Enter even when the message box's submit key is rebound: a prompt's keys are fixed, so
+  // they can be learned once.
   const [shownAt] = useState(() => Date.now());
   const [heldEnter] = useState(() => createHeldEnterFilter());
   useKeys((k, { alone }) => {
@@ -112,7 +121,10 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
     // An Enter inside the guard time is ignored, and so is its auto-repeat if the key stays down.
     if (k.kind === "enter" && heldEnter(now, inGuard)) return;
     if (inGuard) return;
-    if (k.kind === "text" && k.paste) return;
+    if (k.kind === "text" && k.paste) {
+      if (reason === undefined) setSel(fallback);
+      return;
+    }
     if (k.kind === "enter" && !alone) return;
     if (k.kind === "pageup") return scrollTo(top - step);
     if (k.kind === "pagedown") return scrollTo(top + step);
@@ -126,6 +138,7 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
       }
       return;
     }
+    if (isTyping(k, alone)) return setSel(fallback);
     if (k.kind === "up") setSel(list[(at + list.length - 1) % list.length].value);
     else if (k.kind === "down" || k.kind === "tab") setSel(list[(at + 1) % list.length].value);
     else if (k.kind === "enter" && list[at]) choose(list[at]);

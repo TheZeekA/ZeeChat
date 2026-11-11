@@ -226,6 +226,15 @@ export interface KeyInfo {
   alone: boolean;
 }
 
+/**
+ * For prompts: a key that is typing, not answering - text (typed, typed-ahead or pasted) other than
+ * one lone digit, Backspace, or a new line. Prompts go back to their safe choice on it.
+ */
+export function isTyping(k: Key, alone: boolean): boolean {
+  if (k.kind === "text") return !(alone && !k.paste && /^[1-9]$/.test(k.text));
+  return k.kind === "backspace" || k.kind === "newline" || k.kind === "clearline";
+}
+
 /** Calls `handler` with every key while `active` (raw mode on meanwhile). */
 export function useKeys(handler: (k: Key, info: KeyInfo) => void, active = true): void {
   const { setRawMode, internal_eventEmitter: events } = useStdin();
