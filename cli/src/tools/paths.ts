@@ -76,8 +76,8 @@ export function displayPath(root: string, abs: string, inside: boolean): string 
 export type Guarded = { ok: true; abs: string; inside: boolean; shown: string } | { ok: false; result: string };
 
 /**
- * Resolves a tool's path argument; outside the folder it asks the user (even for reads) and turns a
- * denial into the tool result.
+ * Resolves a tool's path argument; outside the folder it asks the user (even for reads), inside it
+ * checks read rules for the read-only tools, and turns a denial into the tool result.
  */
 export async function guardPath(
   root: string,
@@ -89,6 +89,10 @@ export async function guardPath(
   const { abs, inside } = await resolvePath(root, p);
   if (!inside) {
     const d = await permissions.askOutside(tool, abs);
+    if (d.kind === "deny") return { ok: false, result: denialText(d) };
+  } else if (tool !== "edit" && tool !== "write" && permissions.askRead) {
+    // Inside the folder reads are allowed unless a settings read rule denies or asks.
+    const d = await permissions.askRead(tool, abs);
     if (d.kind === "deny") return { ok: false, result: denialText(d) };
   }
   return { ok: true, abs, inside, shown: displayPath(realRoot, abs, inside) };

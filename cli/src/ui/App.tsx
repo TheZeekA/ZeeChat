@@ -7,12 +7,14 @@ import type { LiveState } from "../../../src/engine/runner";
 import type { Message } from "../../../src/engine/types";
 import type { SessionUi } from "../agent/session";
 import type { ModelRef } from "../config/state";
+import type { ListedRule } from "../permissions/gate";
 import { Footer } from "./Footer";
 import { Input } from "./Input";
 import { useKeys } from "./keys";
 import { seg, truncate, type Line } from "./lines";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
+import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
 import { ACCENT, GLYPH } from "./theme";
 import { Transcript, firstRow, transcriptLines, type Entry } from "./Transcript";
@@ -43,6 +45,8 @@ export interface AppProps {
   notices?: string[];
   /** Shown when they arrive (MCP servers that failed to start). */
   laterNotices?: Promise<string[]>;
+  /** `/permissions`: the gate's active rules, and removing a saved one. */
+  permissions?: { list(): ListedRule[]; remove(rule: ListedRule): Promise<void> };
 }
 
 const CTRL_C_MS = 2000;
@@ -54,6 +58,7 @@ export const HELP = [
   "Commands:",
   "  /model   choose the model",
   "  /new     start a fresh session in this folder",
+  "  /permissions  show the permission rules; remove saved ones",
   "  /help    show this help",
   "  /exit    quit",
   "Keys:",
@@ -108,6 +113,8 @@ export function App(props: AppProps) {
   const [details, setDetails] = useState(false);
   const [prompt, setPrompt] = useState<OpenPrompt | undefined>(() => prompts.current);
   const [picker, setPicker] = useState(false);
+  /** `/permissions` open: the rules it lists. */
+  const [permsView, setPermsView] = useState<ListedRule[] | undefined>(undefined);
   const [hint, setHint] = useState<string | undefined>(undefined);
   const [inputRows, setInputRows] = useState(1);
   const [overlayRows, setOverlayRows] = useState(1);
@@ -119,7 +126,10 @@ export function App(props: AppProps) {
     () =>
       prompts.subscribe((p) => {
         setPrompt(p);
-        if (p) setPicker(false);
+        if (p) {
+          setPicker(false);
+          setPermsView(undefined);
+        }
       }),
     [prompts],
   );
@@ -192,6 +202,11 @@ export function App(props: AppProps) {
       if (cmd === "exit" || cmd === "quit") onExit();
       else if (cmd === "new") freshSession();
       else if (cmd === "model") setPicker(true);
+      // Temporary: Task 7's command registry takes this over.
+      else if (cmd === "permissions") {
+        if (props.permissions) setPermsView(props.permissions.list());
+        else addNotice("Permission rules aren't available here.", "warn");
+      }
       else if (cmd === "help") addNotice(HELP);
       else addNotice(`Unknown command /${cmd}. Type /help for the list.`, "warn");
       return true;
@@ -215,7 +230,8 @@ export function App(props: AppProps) {
   };
 
   // ---- layout and scrolling ----
-  const bottomRows = prompt || picker ? overlayRows : inputRows;
+  const overlay = picker || permsView !== undefined;
+  const bottomRows = prompt || overlay ? overlayRows : inputRows;
   const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows);
   const lines = useMemo(() => {
     const ls = transcriptLines(entries, width, details);
@@ -246,7 +262,7 @@ export function App(props: AppProps) {
       hintTimer.current = setTimeout(() => setHint(undefined), CTRL_C_MS);
       return;
     }
-    if (picker && !prompt) return;
+    if (overlay && !prompt) return;
     if (k.kind === "escape") session.current!.stop();
     // While a permission prompt is open, PgUp/PgDn scroll its detail instead.
     else if (k.kind === "pageup" && !prompt) scroll(-(viewH - 1));
@@ -308,9 +324,26 @@ export function App(props: AppProps) {
             onRows={setOverlayRows}
           />
         )}
-        <Box display={prompt || picker ? "none" : "flex"}>
+        {permsView && !prompt && !picker && (
+          <PermissionsView
+            rules={permsView}
+            width={width}
+            maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 4))}
+            onRemove={(r) => {
+              const p = props.permissions;
+              if (!p) return;
+              void p.remove(r).then(
+                () => setPermsView((v) => (v ? p.list() : v)),
+                (e: unknown) => addNotice(`Couldn't remove the rule: ${e instanceof Error ? e.message : String(e)}`, "error"),
+              );
+            }}
+            onClose={() => setPermsView(undefined)}
+            onRows={setOverlayRows}
+          />
+        )}
+        <Box display={prompt || overlay ? "none" : "flex"}>
           <Input
-            active={!prompt && !picker}
+            active={!prompt && !overlay}
             width={width}
             onSubmit={onSubmit}
             onRows={setInputRows}

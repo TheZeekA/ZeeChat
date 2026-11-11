@@ -42,7 +42,7 @@ export function createWriteTool(deps: FileToolDeps): Tool {
 
         const lf = content.replace(/\r\n/g, "\n");
         if (!existing) {
-          const d = await deps.permissions.askEdit(g.abs, lf);
+          const d = await deps.permissions.askEdit(g.abs, lf, "write");
           if (d.kind === "deny") return denialText(d);
           if (!(await unchangedSince(g.abs, undefined))) return changedText(g.shown);
           await writeTextFile(g.abs, lf, { bom: false });
@@ -52,7 +52,7 @@ export function createWriteTool(deps: FileToolDeps): Tool {
         const text = existing.eol === "\r\n" ? lf.replace(/\n/g, "\r\n") : lf;
         if (text === existing.text) return `No change: ${g.shown} already has this content`;
         const { diff, added, removed } = makeDiff(g.shown, existing.text, text);
-        const d = await deps.permissions.askEdit(g.abs, diff);
+        const d = await deps.permissions.askEdit(g.abs, diff, "write");
         if (d.kind === "deny") return denialText(d);
         if (!(await unchangedSince(g.abs, existing))) return changedText(g.shown);
         await writeTextFile(g.abs, text, { bom: existing.bom });

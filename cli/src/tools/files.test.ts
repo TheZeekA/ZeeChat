@@ -279,6 +279,37 @@ describe("read", () => {
     expect(await tools(gate).run("read", { path: "a.txt" })).toBe("1\ta");
     expect(gate.calls).toEqual([]);
   });
+
+  it("inside the folder the read-only tools check read rules (askRead); edit and write don't", async () => {
+    const p = await put(".env", "KEY=1");
+    const seen: Array<[string, string]> = [];
+    const gate: PermissionGate = {
+      ...fakeGate(),
+      async askRead(tool, file) {
+        seen.push([tool, file]);
+        return { kind: "deny", text: "refused by rule" };
+      },
+    };
+    expect(await tools(gate).run("read", { path: ".env" })).toBe("refused by rule");
+    expect(await tools(gate).run("list", { path: "." })).toBe("refused by rule");
+    expect(seen).toEqual([
+      ["read", p],
+      ["list", root],
+    ]);
+    await tools(gate).run("write", { path: "n.txt", content: "x" });
+    expect(seen).toHaveLength(2);
+  });
+});
+
+describe("write passes its tool name to askEdit", () => {
+  it("so write rules (falling back to edit rules) apply", async () => {
+    const tools3: string[] = [];
+    const gate: PermissionGate = { ...fakeGate(), askEdit: async (_p, _d, tool) => (tools3.push(tool ?? "edit"), { kind: "allow" }) };
+    await tools(gate).run("write", { path: "n.txt", content: "x" });
+    await tools(gate).run("write", { path: "n.txt", content: "y" });
+    await tools(gate).run("edit", { path: "n.txt", old_string: "y", new_string: "z" });
+    expect(tools3).toEqual(["write", "write", "edit"]);
+  });
 });
 
 describe("list", () => {

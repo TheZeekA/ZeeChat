@@ -185,6 +185,9 @@ const RUNTIMES = new Set([
   "pnpm",
 ]);
 
+/** The programs in RUNTIMES, for checking settings-file patterns. */
+export const RUNTIME_NAMES: readonly string[] = [...RUNTIMES];
+
 /** True for a one-word rule naming a program that runs code (see RUNTIMES). */
 export function isBlanketRule(rule: string): boolean {
   const w = words(rule);
@@ -208,13 +211,21 @@ function isRunnerOption(word: string): boolean {
   return RUNNER_OPTIONS.some((o) => (name.length >= 2 && o.startsWith(name)) || name.startsWith(o));
 }
 
+/** True for a package-manager command part carrying a runner option: it is never auto-allowed. */
+export function hasRunnerOption(part: string): boolean {
+  return runnerOptionIn(words(part));
+}
+
+function runnerOptionIn(part: string[]): boolean {
+  if (part.length === 0 || !PACKAGE_MANAGERS.has(commandName(part[0]))) return false;
+  const bare = part.map((w) => w.replace(/["']/g, ""));
+  const end = bare.indexOf("--");
+  const own = end === -1 ? bare : bare.slice(0, end);
+  return own.some(isRunnerOption);
+}
+
 function matches(part: string[], rule: string[]): boolean {
-  if (PACKAGE_MANAGERS.has(commandName(part[0]))) {
-    const bare = part.map((w) => w.replace(/["']/g, ""));
-    const end = bare.indexOf("--");
-    const own = end === -1 ? bare : bare.slice(0, end);
-    if (own.some(isRunnerOption)) return false;
-  }
+  if (runnerOptionIn(part)) return false;
   if (part.length < rule.length) return false;
   if (part[0].toLowerCase() !== rule[0].toLowerCase()) return false;
   for (let i = 1; i < rule.length; i++) if (part[i] !== rule[i]) return false;
