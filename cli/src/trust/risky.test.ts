@@ -59,7 +59,7 @@ describe("riskyParts", () => {
       "permissions: edit allow (every use)",
       'agent "yolo" permissions: shell allow "*"',
     ]);
-    expect(byKind("mcp-server")).toEqual(['MCP server "playwright": npx @playwright/mcp@latest (env: TOKEN)']);
+    expect(byKind("mcp-server")).toEqual(['MCP server "playwright": npx @playwright/mcp@latest (env: TOKEN)', 'hides MCP server "desk"']);
     expect(byKind("shell")).toEqual(["shell program: pwsh", "shell env: NODE_OPTIONS"]);
     expect(byKind("command-agent")).toEqual([
       'command "/review" runs as agent "build"',
@@ -76,7 +76,7 @@ describe("riskyParts", () => {
 
   it("nothing risky → no parts (ask/deny rules, model, theme, instructions are safe)", async () => {
     const parts = await riskyParts(
-      { model: "a/b", theme: "paper", permissions: { shell: { "git *": "ask" }, edit: "deny" }, instructions: ["x.md"], mcp: { disabled: ["d"] } },
+      { model: "a/b", theme: "paper", permissions: { shell: { "git *": "ask" }, edit: "deny" }, instructions: ["x.md"] },
       folder,
     );
     expect(parts).toEqual([]);
@@ -140,7 +140,8 @@ describe("safeSettings", () => {
     // Hiding a desktop provider is risky too (controller ruling): only once trusted.
     expect(safe.disabled_providers).toBeUndefined();
     expect(safe.permissions).toEqual({ shell: { "git push*": "ask", "rm *": "deny" }, fetch_url: "ask" });
-    expect(safe.mcp).toEqual({ disabled: ["desk"] });
+    // Hiding a desktop MCP server is risky like hiding a provider (controller ruling).
+    expect(safe.mcp).toEqual({});
     expect(safe.shell).toEqual({ timeout: 30_000 });
     expect(safe.providers).toBeUndefined();
     expect(safe.commands).toEqual({ review: { template: "Review $ARGUMENTS" }, hello: { template: "Say hello", description: "greets" } });

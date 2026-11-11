@@ -155,6 +155,28 @@ describe("AgentSession", () => {
     await s.dispose();
   });
 
+  it("shell and tool_output settings reach the tools", async () => {
+    const { run, seen } = fakeRunTurn();
+    const s = new AgentSession({
+      folder,
+      config: config(),
+      host: client,
+      gate: fakeGate().gate,
+      shell: { exe: "C:\\Windows\\System32\\cmd.exe", name: "cmd.exe", family: "cmd" },
+      settings: { shell: { timeout: 45_000, env: { CI: "1" } }, tool_output: { max_lines: 99_999, max_bytes: 4096 } },
+      model: { providerId: "p", modelId: "m" },
+      dataDir,
+      runTurn: run,
+    });
+    expect(s.caps).toEqual({ maxLines: 20_000, maxBytes: 4096, shellChars: 4096 });
+    await s.send("hi", recordingUi().ui);
+    const byName = (n: string) => seen[0].tools.find((t) => t.definition.name === n)!;
+    expect(byName("shell").definition.description).toMatch(/cmd\.exe/);
+    expect(byName("shell").definition.description).toContain("Default timeout 45000 ms");
+    expect(byName("read").definition.description).toContain("up to 20000 lines");
+    await s.dispose();
+  });
+
   it("session file written atomically and readable", async () => {
     const s = session();
     await s.send("hello", recordingUi().ui);

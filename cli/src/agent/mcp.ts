@@ -1,6 +1,7 @@
 // The desktop app's enabled MCP servers, started for the terminal session. Configs come from the
 // desktop settings and their environment from Credential Manager (`mcp-env:<id>`), read the same
 // way as src/stores/mcp.ts but without its migration write. Env values are never logged or shown.
+// Settings `mcp` adds terminal-only servers (`settings:<name>`) and hides desktop ones.
 
 import { listen } from "@tauri-apps/api/event";
 import { secrets, toAppError } from "../../../src/engine/ipc";
@@ -8,6 +9,7 @@ import { markMcpServerExited, startMcpServer, stopMcpServer } from "../../../src
 import type { Tool } from "../../../src/engine/tools/types";
 import type { McpServerConfig } from "../../../src/engine/types";
 import type { LoadedConfig } from "../config/load";
+import type { ZSettings } from "../settings/schema";
 
 export const mcpEnvSecret = (id: string) => `mcp-env:${id}`;
 
@@ -36,23 +38,58 @@ async function listenForExits(): Promise<void> {
   }
 }
 
-const enabledServers = (config: LoadedConfig) => (config.settings.mcpServers ?? []).filter((s) => s.enabled);
+/** The terminal-only servers and desktop servers to hide (settings `mcp`, trust already applied). */
+export type McpSettings = ZSettings["mcp"];
+
+/** Ids of servers from the settings file: `settings:<name>` (tools: `mcp__settings_<name>__…`). */
+export const settingsServerId = (name: string) => `settings:${name}`;
+
+/** Enabled desktop servers, minus those `mcp.disabled` hides (by id or name, any case). */
+function desktopServers(config: LoadedConfig, extra: McpSettings): McpServerConfig[] {
+  const hidden = new Set((extra?.disabled ?? []).map((d) => d.toLowerCase()));
+  return (config.settings.mcpServers ?? []).filter((s) => s.enabled && !hidden.has(s.id.toLowerCase()) && !hidden.has(s.name.toLowerCase()));
+}
 
 /**
- * Starts every enabled server. Their tools are registered in the engine's tool registry (where the
- * session picks them up) and returned. A server that fails is reported as "<name>: <reason>".
+ * The settings file's stdio servers (`enabled: false` skipped): `command[0]` is the program, the
+ * rest its arguments; `env` is already substituted by the settings loader. The engine has no
+ * start timeout, so `timeout` is accepted and not used.
  */
-export async function startMcp(config: LoadedConfig): Promise<{ tools: Tool[]; errors: string[] }> {
+function settingsServers(extra: McpSettings): McpServerConfig[] {
+  return Object.entries(extra?.servers ?? {})
+    .filter(([, s]) => s.enabled !== false)
+    .map(([name, s]) => ({
+      id: settingsServerId(name),
+      name,
+      command: s.command[0],
+      args: s.command.slice(1),
+      env: { ...(s.env ?? {}) },
+      enabled: true,
+    }));
+}
+
+/** Whether `startMcp` has anything to start. */
+export const hasMcpServers = (config: LoadedConfig, extra?: McpSettings) =>
+  desktopServers(config, extra).length + settingsServers(extra).length > 0;
+
+/**
+ * Starts every enabled desktop server not hidden by `extra.disabled`, and the settings file's
+ * servers. Their tools are registered in the engine's tool registry (where the session picks them
+ * up) and returned. A server that fails is reported as "<name>: <reason>" (callers mask secrets).
+ */
+export async function startMcp(config: LoadedConfig, extra?: McpSettings): Promise<{ tools: Tool[]; errors: string[] }> {
   await listenForExits();
-  const results = await Promise.all(
-    enabledServers(config).map(async (s) => {
-      try {
-        return { tools: await startMcpServer({ ...s, env: await loadEnv(s) }) };
-      } catch (e) {
-        return { error: `${s.name}: ${toAppError(e).message}` };
-      }
-    }),
-  );
+  const start = async (s: McpServerConfig, env: () => Promise<Record<string, string>>) => {
+    try {
+      return { tools: await startMcpServer({ ...s, env: await env() }) };
+    } catch (e) {
+      return { error: `${s.name}: ${toAppError(e).message}` };
+    }
+  };
+  const results = await Promise.all([
+    ...desktopServers(config, extra).map((s) => start(s, () => loadEnv(s))),
+    ...settingsServers(extra).map((s) => start(s, async () => s.env)),
+  ]);
   return {
     tools: results.flatMap((r) => r.tools ?? []),
     errors: results.flatMap((r) => (r.error ? [r.error] : [])),
@@ -60,6 +97,7 @@ export async function startMcp(config: LoadedConfig): Promise<{ tools: Tool[]; e
 }
 
 /** Stops the servers `startMcp` started (on exit). Never throws. */
-export async function stopMcp(config: LoadedConfig): Promise<void> {
-  await Promise.all(enabledServers(config).map((s) => stopMcpServer(s.id).catch(() => {})));
+export async function stopMcp(config: LoadedConfig, extra?: McpSettings): Promise<void> {
+  const servers = [...desktopServers(config, extra), ...settingsServers(extra)];
+  await Promise.all(servers.map((s) => stopMcpServer(s.id).catch(() => {})));
 }

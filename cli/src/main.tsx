@@ -11,7 +11,7 @@ import path from "node:path";
 import { render, type Instance } from "ink";
 import { ready as yogaReady } from "yoga-layout";
 import { contextLimitFor } from "../../src/engine/params";
-import { startMcp, stopMcp } from "./agent/mcp";
+import { hasMcpServers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE } from "./args";
 import { loadConfig, type LoadedConfig } from "./config/load";
@@ -19,7 +19,7 @@ import { agentConvParams, pickModel } from "./config/model";
 import { settingsOrigins } from "./config/settingsProviders";
 import { CliState, type ModelRef } from "./config/state";
 import { HostClient, hostExePath, type HostError } from "./host/client";
-import { Gate, shellFamilyOf } from "./permissions/gate";
+import { Gate } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
 import { PermissionStore } from "./permissions/store";
 import { loadSettings } from "./settings/load";
@@ -201,6 +201,7 @@ async function main(argv: string[]): Promise<number> {
   const prompts = new PromptBridge();
   const sessions = new Set<AgentSession>();
   let mcpConfig: LoadedConfig | undefined;
+  let mcpSettings: McpSettings;
   let app: Instance | undefined;
   let exiting: Promise<number> | undefined;
   const shutdown = (code: number, message?: string): Promise<number> => {
@@ -215,7 +216,7 @@ async function main(argv: string[]): Promise<number> {
       if (message) process.stderr.write(message + "\n");
       const cleanup = (async () => {
         await Promise.all([...sessions].map((s) => s.dispose().catch(() => {})));
-        if (mcpConfig) await stopMcp(mcpConfig).catch(() => {});
+        if (mcpConfig) await stopMcp(mcpConfig, mcpSettings).catch(() => {});
         await host.stop().catch(() => {});
       })();
       await Promise.race([cleanup, delay(EXIT_TIMEOUT_MS)]);
@@ -276,6 +277,7 @@ async function main(argv: string[]): Promise<number> {
     return quit(1, masked(`zeechat: couldn't read ZeeChat's settings: ${errText(e)}\n${REINSTALL}`));
   }
   mcpConfig = config;
+  mcpSettings = settings.mcp;
   const models = modelChoices(config);
   if (models.length === 0) {
     return quit(1, masked([...loadedSettings.warnings, ...config.warnings, "No models found. Open the ZeeChat app and add a provider first."].join("\n")));
@@ -297,17 +299,17 @@ async function main(argv: string[]): Promise<number> {
   } catch (e) {
     notices.push(`Couldn't read the saved shell permissions (${errText(e)}); none apply this session.`);
   }
-  const shell = await detectShell();
+  const shell = await detectShell(settings.shell?.program);
   // Each settings file's own rules, with its trust: allow rules count only from trusted files.
   const ruleLayers: RuleLayer[] = loadedSettings.sources
     .filter((s) => s.settings.permissions)
     .map((s) => ({ source: s.path, trusted: s.trusted, rules: s.settings.permissions }));
   for (const l of ruleLayers) if (l.trusted) notices.push(...validateRules(l));
-  // Task 5 sets the family from `shell.program`; round 1 always runs PowerShell.
-  const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shellFamilyOf(shell.name) });
+  // Only PowerShell commands can be allowed without asking (cmd and other shells always ask).
+  const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shell.family });
 
   const createSession = (model: ModelRef) => {
-    const s = new AgentSession({ folder, config, host, gate, shell, model, dataDir, secrets: loadedSettings.secretValues });
+    const s = new AgentSession({ folder, config, host, gate, shell, settings, model, dataDir, secrets: loadedSettings.secretValues });
     sessions.add(s);
     return s;
   };
@@ -318,8 +320,9 @@ async function main(argv: string[]): Promise<number> {
     return contextLimitFor(p, m.modelId, config.settings, params ? { params } : undefined);
   };
   // MCP servers start only after the exit paths above exist, so even an early Ctrl+C stops them.
-  const laterNotices = (config.settings.mcpServers ?? []).some((s) => s.enabled)
-    ? startMcp(config).then((r) => r.errors.map((e) => `An MCP server didn't start: ${e}`))
+  // Errors are masked: a settings server's env values (secretValues) must not reach the screen.
+  const laterNotices = hasMcpServers(config, settings.mcp)
+    ? startMcp(config, settings.mcp).then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)))
     : undefined;
 
   // ---- the screen ----
