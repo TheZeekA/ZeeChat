@@ -11,7 +11,9 @@
 // - git itself is started by absolute path (ruling R19), found in the PATH's absolute folders only:
 //   a bare `git` would run a `git.exe` planted in the folder. No git found: no mark.
 // - only in the repository's own top folder (a `.git` right there): never against an enclosing
-//   repository the folder merely sits in.
+//   repository the folder merely sits in. (The `/git` panel, which the user opens on purpose, does
+//   walk up to an enclosing repository, and applies every check here to that repository; see
+//   git/info.ts.)
 // - filter drivers (T10): git has no switch to turn every `filter.<name>.clean` off, so the mark is
 //   skipped when the repository could name one: a `filter=` in its top `.gitattributes` or
 //   `<git dir>/info/attributes`, or a `[filter …]`/`[include…]` section in its own config (and the
@@ -23,6 +25,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { findExecutable } from "../tools/programs";
+import { killTree } from "../tools/shell";
 
 export interface GitInfo {
   branch: string;
@@ -37,7 +40,14 @@ const HEAD_MAX_BYTES = 4096;
 export const SAFE_GIT_FLAGS = ["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, "--no-optional-locks"];
 
 /** Runs `git <args>` in `folder`: its stdout, or a rejection (non-zero exit, no git, timeout). */
-export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS, spawnFn: typeof spawn = spawn, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+export function runGit(
+  folder: string,
+  args: string[],
+  timeoutMs = TIMEOUT_MS,
+  spawnFn: typeof spawn = spawn,
+  env: NodeJS.ProcessEnv = process.env,
+  killTreeFn: (pids: number[]) => Promise<void> = (pids) => killTree(pids),
+): Promise<string> {
   return new Promise((resolve, reject) => {
     // By absolute path only (R19): never a git.exe in the folder or on a relative PATH entry.
     const git = findExecutable("git.exe", env);
@@ -68,7 +78,12 @@ export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS, s
     }
     const timer = setTimeout(() => {
       finish(() => reject(new Error("git timed out")));
-      child.kill();
+      // The whole tree first, waited for (as runGitResult): git's children would outlive it.
+      const pid = child.pid;
+      void (async () => {
+        if (pid !== undefined) await killTreeFn([pid]).catch(() => {});
+        child.kill();
+      })();
     }, timeoutMs);
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (d: string) => {
@@ -77,6 +92,105 @@ export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS, s
     child.on("error", (e) => finish(() => reject(e)));
     child.on("close", (code) => finish(() => (code === 0 ? resolve(out) : reject(new Error(`git exited with ${code}`)))));
   });
+}
+
+/** What `runGitResult` gives: the exit code (null when killed), stdout and stderr (each capped). */
+export interface GitResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  /** It ran past its time and was stopped. */
+  timedOut?: boolean;
+}
+
+/**
+ * Like `runGit`, with the same absolute git and environment, but resolves with the exit code and
+ * stderr as well (the `/git` panel tells "not set" from "failed", and reads a connection check's
+ * error). `extraEnv` is laid over the hardened environment. Rejects only when git can't start.
+ */
+export function runGitResult(
+  folder: string,
+  args: string[],
+  opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv; extraEnv?: Record<string, string>; spawnFn?: typeof spawn; killTreeFn?: (pids: number[]) => Promise<void> } = {},
+): Promise<GitResult> {
+  const env = opts.env ?? process.env;
+  const spawnFn = opts.spawnFn ?? spawn;
+  const killTreeFn = opts.killTreeFn ?? ((pids: number[]) => killTree(pids));
+  return new Promise((resolve, reject) => {
+    const git = findExecutable("git.exe", env);
+    if (!git) {
+      reject(new Error("git not found"));
+      return;
+    }
+    let stdout = "";
+    let stderr = "";
+    let done = false;
+    let timedOut = false;
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawnFn(git, args, {
+        cwd: folder,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1", ...(opts.extraEnv ?? {}) },
+      });
+    } catch (e) {
+      reject(e instanceof Error ? e : new Error(String(e)));
+      return;
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      // The whole tree first, and waited for: a network git leaves ssh.exe or git-remote-https
+      // running otherwise, and once git itself is gone `taskkill /T` can't find its children.
+      const pid = child.pid;
+      void (async () => {
+        if (pid !== undefined) await killTreeFn([pid]).catch(() => {});
+        child.kill();
+      })();
+    }, opts.timeoutMs ?? TIMEOUT_MS);
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (d: string) => {
+      if (stdout.length < 1_000_000) stdout += d;
+    });
+    child.stderr?.on("data", (d: string) => {
+      if (stderr.length < 64_000) stderr += d;
+    });
+    child.on("error", (e) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ code: timedOut ? null : code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
+    });
+  });
+}
+
+/**
+ * Git Credential Manager's program, found without starting anything: on the PATH's absolute
+ * folders, or where Git for Windows puts it next to the git found the same way (R19).
+ */
+export async function findCredentialManager(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+  const onPath = findExecutable("git-credential-manager.exe", env);
+  if (onPath) return onPath;
+  const git = findExecutable("git.exe", env);
+  if (!git) return undefined;
+  // <Git>\cmd\git.exe or <Git>\bin\git.exe or <Git>\mingw64\bin\git.exe
+  const roots = [path.dirname(path.dirname(git)), path.dirname(path.dirname(path.dirname(git)))];
+  for (const root of roots) {
+    for (const rel of ["mingw64/bin", "mingw64/libexec/git-core", "mingw32/bin", "mingw32/libexec/git-core", "clangarm64/bin"]) {
+      for (const name of ["git-credential-manager.exe", "git-credential-manager-core.exe"]) {
+        const p = path.join(root, rel, name);
+        if (await isFile(p)) return p;
+      }
+    }
+  }
+  return undefined;
 }
 
 const isDir = (p: string) => fs.stat(p).then((s) => s.isDirectory(), () => false);
@@ -115,10 +229,19 @@ export async function findGitDir(folder: string): Promise<string | undefined> {
     const dotGit = path.join(dir, ".git");
     if (await isDir(dotGit)) return (await allowed(dotGit, dir)) ? dotGit : undefined;
     if (await isFile(dotGit)) {
-      const m = /^gitdir:\s*(.+?)\s*$/m.exec((await readSmall(dotGit)) ?? "");
-      if (!m) return undefined;
-      const target = path.resolve(dir, m[1]);
-      return (await allowed(target, dir)) ? target : undefined;
+      // As git reads it: the whole file minus trailing CR/LF, starting with exactly "gitdir: ".
+      const raw = await readWhole(dotGit);
+      if (typeof raw !== "string") return undefined;
+      const text = raw.replace(/[\r\n]+$/, "");
+      if (!text.startsWith("gitdir: ")) return undefined;
+      const value = gitFilePath(text.slice("gitdir: ".length));
+      if (value === undefined || foreignPath(value)) return undefined;
+      const target = path.resolve(dir, value);
+      // By text first: no file system call ever touches a path outside the repositories.
+      const roots = await repoRoots(dir);
+      if (!insideAny(target, roots)) return undefined;
+      if (!(await isDir(target))) return undefined;
+      return (await insideByRealPath(target, roots)) ? target : undefined;
     }
     const up = path.dirname(dir);
     if (up === dir) return undefined;
@@ -128,20 +251,39 @@ export async function findGitDir(folder: string): Promise<string | undefined> {
 
 /** A git dir may be used: inside the repository `root`, or inside an enclosing repository's `.git`; as written and by real path. */
 async function allowed(gitDir: string, root: string): Promise<boolean> {
+  const roots = await repoRoots(root);
+  return insideAny(gitDir, roots) && (await insideByRealPath(gitDir, roots));
+}
+
+/** Where a repository's git dirs may be: the repository `root` itself and each enclosing repository's `.git`. */
+async function repoRoots(root: string): Promise<string[]> {
   const roots = [root];
   for (let d = path.dirname(root); ; d = path.dirname(d)) {
     if (await isDir(path.join(d, ".git"))) roots.push(path.join(d, ".git"));
     if (path.dirname(d) === d) break;
   }
-  const ok = (p: string, rs: string[]) => rs.some((r) => inside(p, r));
-  if (!ok(gitDir, roots)) return false;
+  return roots;
+}
+
+const insideAny = (p: string, roots: string[]) => roots.some((r) => inside(p, r));
+
+async function insideByRealPath(p: string, roots: string[]): Promise<boolean> {
   try {
-    const real = await fs.realpath(gitDir);
+    const real = await fs.realpath(p);
     const realRoots = await Promise.all(roots.map((r) => fs.realpath(r).catch(() => r)));
-    return ok(real, realRoots);
+    return insideAny(real, realRoots);
   } catch {
     return false;
   }
+}
+
+/**
+ * A path from a repository's file that must never reach the file system: a UNC or device path
+ * (two slashes or backslashes first: `//server/share`, `//?/`, `//./`; looking one up can send the
+ * user's Windows credentials to that server), or a drive-relative one (`C:foo`).
+ */
+export function foreignPath(p: string): boolean {
+  return /^[\\/]{2}/.test(p) || /^[a-z]:(?![\\/])/i.test(p);
 }
 
 const exists = (p: string) => fs.stat(p).then(() => true, () => false);
@@ -158,13 +300,8 @@ export async function mayRunFilters(folder: string, gitDir: string): Promise<boo
   // A `commondir` file (a linked worktree's git dir) makes git read the config and info/attributes
   // of the folder it names as well (final review A). Filters the user defined
   // (git-lfs) can still be named by any `.gitattributes`; the config allow list keeps the repository from configuring them (no `lfs` section: its extensions run programs).
-  const dirs = [gitDir];
-  const commondir = await readSmall(path.join(gitDir, "commondir"));
-  if (commondir !== undefined) {
-    const target = commondir.split(/\r?\n/)[0].trim();
-    if (!target) return true;
-    dirs.push(path.resolve(gitDir, target));
-  }
+  const dirs = await gitConfigDirs(gitDir, folder);
+  if (!dirs) return true;
   const attrs = [path.join(folder, ".gitattributes"), ...dirs.map((d) => path.join(d, "info", "attributes"))];
   for (const f of attrs) {
     const text = await readWhole(f);
@@ -175,6 +312,65 @@ export async function mayRunFilters(folder: string, gitDir: string): Promise<boo
     if (text === null || (text !== undefined && !configLooksSafe(text))) return true;
   }
   return false;
+}
+
+/**
+ * The git dirs whose config (and info/attributes, hooks) git reads for `gitDir`: itself, and the
+ * folder its `commondir` file names (a linked worktree). Undefined when a `commondir` exists but
+ * names nothing: the caller treats that as risky.
+ */
+export async function gitConfigDirs(gitDir: string, root: string): Promise<string[] | undefined> {
+  const dirs = [gitDir];
+  const commondir = await readWhole(path.join(gitDir, "commondir"));
+  if (commondir === null) return undefined;
+  if (commondir !== undefined) {
+    // Exactly as git reads it (setup.c): the whole file minus trailing CR/LF. Anything that could
+    // make our reading differ from git's is risky: no git runs.
+    const value = gitFilePath(commondir);
+    if (value === undefined || foreignPath(value)) return undefined;
+    const target = path.resolve(gitDir, value);
+    // The same rule as a `.git` file's gitdir: inside the repository or an enclosing repository's
+    // `.git`, by text before any file system call, then by real path.
+    const roots = await repoRoots(path.resolve(root));
+    if (!insideAny(target, roots)) return undefined;
+    if (!(await isDir(target))) return undefined;
+    if (!(await insideByRealPath(target, roots))) return undefined;
+    try {
+      dirs.push(await fs.realpath(target));
+    } catch {
+      return undefined;
+    }
+  }
+  return dirs;
+}
+
+/**
+ * A path git takes from a small file (`commondir`, or a `.git` file after `gitdir: `): the text
+ * minus trailing CR/LF, as git takes it; undefined when it is empty or has anything that could make
+ * a reading differ from git's: another control character (so a second line too), or leading or
+ * trailing whitespace.
+ */
+export function gitFilePath(raw: string): string | undefined {
+  const v = raw.replace(/[\r\n]+$/, "");
+  if (!v || /[\x00-\x1f\x7f]/.test(v) || v !== v.trim()) return undefined;
+  return v;
+}
+
+/**
+ * The text of every config file git reads from the repository itself (`config` and
+ * `config.worktree` in each of gitConfigDirs); null when one can't be read in full, or the
+ * `commondir` can't be followed.
+ */
+export async function repoConfigTexts(gitDir: string, root: string): Promise<string[] | null> {
+  const dirs = await gitConfigDirs(gitDir, root);
+  if (!dirs) return null;
+  const out: string[] = [];
+  for (const f of dirs.flatMap((d) => [path.join(d, "config"), path.join(d, "config.worktree")])) {
+    const text = await readWhole(f);
+    if (text === null) return null;
+    if (text !== undefined) out.push(text);
+  }
+  return out;
 }
 
 const CONFIG_MAX_BYTES = 256 * 1024;
