@@ -43,7 +43,7 @@ function fakeSession() {
   return s satisfies SessionLike;
 }
 
-function setup() {
+function setup(change?: (s: ReturnType<typeof fakeSession>) => void) {
   const sessions: ReturnType<typeof fakeSession>[] = [];
   const r = render(
     <App
@@ -52,6 +52,7 @@ function setup() {
       initialModel={MODEL}
       createSession={() => {
         const s = fakeSession();
+        change?.(s);
         sessions.push(s);
         return s;
       }}
@@ -216,4 +217,94 @@ describe("the palette in the app", () => {
     expect(frame).toContain("/git:commit");
     expect(frame).toContain("Write a commit message");
   });
+
+  it("Esc while a !command waits on its permission prompt sends nothing", async () => {
+    let answer: ((r: string) => void) | undefined;
+    const { stdin, lastFrame, sessions } = setup((s) => {
+      s.runShell = (cmd: string) => {
+        s.shell.push(cmd);
+        return new Promise<string>((r) => (answer = r));
+      };
+      s.stop.mockImplementation(() => answer?.("The user stopped the turn."));
+    });
+    await tick(10);
+    stdin.write("/review a");
+    await tick(40);
+    stdin.write("\r");
+    await tick(40);
+    expect(sessions[0].shell).toEqual(["git diff"]);
+    expect(lastFrame()).toContain("Esc to stop");
+    stdin.write("\x1b");
+    await tick(60);
+    expect(sessions[0].stop).toHaveBeenCalled();
+    expect(sessions[0].sent).toEqual([]);
+    expect(lastFrame()).not.toContain("Esc to stop");
+  });
+
+  it("a pasted /x with a line break doesn't submit", async () => {
+    const { stdin, lastFrame, sessions } = setup();
+    await tick(10);
+    stdin.write("\x1b[200~");
+    stdin.write("/x\n");
+    stdin.write("\x1b[201~");
+    await tick(80);
+    // A paste split by the terminal: Enter in the chunk, more text right after.
+    stdin.write("/y\r");
+    stdin.write("z");
+    await tick(80);
+    expect(lastFrame()).not.toContain("Unknown command");
+    expect(sessions[0].sent).toEqual([]);
+  });
+
+  it("Esc with a turn running and the palette closed still stops it", async () => {
+    const { stdin, sessions } = setup((s) => {
+      s.send = () => new Promise<void>(() => {});
+    });
+    await tick(10);
+    stdin.write("hello");
+    await tick(40);
+    stdin.write("\r");
+    await tick(40);
+    stdin.write("/");
+    await tick(30);
+    stdin.write("\x1b"); // closes the palette only
+    await tick(30);
+    expect(sessions[0].stop).not.toHaveBeenCalled();
+    stdin.write("\x1b");
+    await tick(30);
+    expect(sessions[0].stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("a template that expands to nothing says so", async () => {
+    const { stdin, lastFrame, sessions } = render2();
+    await tick(10);
+    stdin.write("/blank");
+    await tick(40);
+    stdin.write("\r");
+    await tick(60);
+    expect(lastFrame()).toContain("/blank is empty.");
+    expect(lastFrame()).not.toContain("Esc to stop");
+    expect(sessions[0].sent).toEqual([]);
+  });
 });
+
+function render2() {
+  const sessions: ReturnType<typeof fakeSession>[] = [];
+  const r = render(
+    <App
+      folder="C:\\p"
+      models={MODELS}
+      initialModel={MODEL}
+      createSession={() => {
+        const s = fakeSession();
+        sessions.push(s);
+        return s;
+      }}
+      prompts={new PromptBridge()}
+      contextLimit={() => undefined}
+      onExit={() => {}}
+      commands={[...builtinCommands(), { name: "blank", description: "Nothing", source: "settings", template: "  \n" }]}
+    />,
+  );
+  return { ...r, sessions };
+}

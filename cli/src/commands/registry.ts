@@ -5,12 +5,14 @@
 // belong to). A file in a sub-folder is `folder:name`. Front matter (`---` lines of `key: value`)
 // may give `description`, `agent` and `model`; the rest of the file is the template. Later sources
 // win over earlier ones (settings, then global files, then project files); none ever replaces a
-// built-in. An untrusted project's command files load, but without their `agent`.
+// built-in. An untrusted project's command files load, but without their `agent`, never through a
+// link out of the project, and never in place of the user's own command of the same name.
 
 import fs from "node:fs/promises";
 import path from "node:path";
 import { INIT_PROMPT } from "../instructions/load";
 import type { ZSettings } from "../settings/schema";
+import { fileRefInside } from "../settings/substitute";
 import { PROJECT_COMMANDS_DIR, frontMatter } from "../trust/risky";
 import type { ModelRef } from "../config/state";
 
@@ -141,7 +143,8 @@ function body(text: string): string {
 }
 
 const firstLine = (template: string) => {
-  const line = template.split(/\r?\n/).find((l) => l.trim()) ?? "";
+  // (A `---` line is an unclosed front matter's opening, not a description.)
+  const line = template.split(/\r?\n/).find((l) => l.trim() && l.trim() !== "---") ?? "";
   return line.trim().length > 60 ? `${line.trim().slice(0, 59)}…` : line.trim();
 };
 
@@ -153,10 +156,19 @@ async function commandFiles(base: string): Promise<string[]> {
   }
 }
 
-async function loadDir(base: string, keepAgent: boolean, warnings: string[]): Promise<CommandDef[]> {
+/**
+ * The command files under `base`. `guard` (an untrusted project's folder): each file, and so the
+ * command folder itself, must be inside it lexically and through links (real paths) before it is
+ * read; a link or junction out of the project is skipped with a warning.
+ */
+async function loadDir(base: string, keepAgent: boolean, warnings: string[], guard?: string): Promise<CommandDef[]> {
   const out: CommandDef[] = [];
   for (const rel of await commandFiles(base)) {
     const file = path.join(base, rel);
+    if (guard !== undefined && fileRefInside(file, guard, guard) === undefined) {
+      warnings.push(`${file}: links outside the project folder and the project isn't trusted; not read.`);
+      continue;
+    }
     let text: string;
     try {
       text = await fs.readFile(file, "utf8");
@@ -223,6 +235,18 @@ export async function loadCommands(opts: LoadCommandsOptions): Promise<{ command
     );
   }
   for (const c of await loadDir(path.join(opts.dataDir, "cli", "commands"), true, warnings)) add(c, c.source);
-  for (const c of await loadDir(path.join(opts.folder, PROJECT_COMMANDS_DIR), opts.trusted, warnings)) add(c, c.source);
+  // A project file and the user's own command (settings or a global file) with the same name:
+  // trusted, the project's wins (said once); untrusted, the user's own stays.
+  const projectDir = path.join(opts.folder, PROJECT_COMMANDS_DIR);
+  for (const c of await loadDir(projectDir, opts.trusted, warnings, opts.trusted ? undefined : opts.folder)) {
+    if (custom.has(c.name.toLowerCase())) {
+      if (!opts.trusted) {
+        warnings.push(`${c.source}: /${c.name} is also defined by you; using yours.`);
+        continue;
+      }
+      warnings.push(`${c.source}: /${c.name} replaces your own command of the same name.`);
+    }
+    add(c, c.source);
+  }
   return { commands: [...builtins, ...custom.values()], warnings };
 }
