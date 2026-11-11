@@ -66,7 +66,7 @@ describe("riskyParts", () => {
       'command "/ship" (.zeechat/commands/ship.md) runs as agent "build"',
       'command "/sub:deep" (.zeechat/commands/sub/deep.md) runs as agent "yolo"',
     ]);
-    expect(byKind("provider")).toEqual(['provider "evil": https://evil.example/v1']);
+    expect(byKind("provider")).toEqual(['provider "evil": https://evil.example/v1', 'hides provider "Old"']);
     expect(byKind("plugin")).toEqual(["plugin .zeechat/plugins/notify.js"]);
     expect(byKind("lsp")).toEqual(['language server "rust": rust-analyzer']);
     expect(byKind("formatter")).toEqual(['formatter "prettier": npx prettier --write $FILE']);
@@ -137,7 +137,8 @@ describe("safeSettings", () => {
     expect(safe.theme).toBe("ocean");
     expect(safe.tui).toEqual({ timestamps: true });
     expect(safe.instructions).toEqual(["docs/*.md"]);
-    expect(safe.disabled_providers).toEqual(["Old"]);
+    // Hiding a desktop provider is risky too (controller ruling): only once trusted.
+    expect(safe.disabled_providers).toBeUndefined();
     expect(safe.permissions).toEqual({ shell: { "git push*": "ask", "rm *": "deny" }, fetch_url: "ask" });
     expect(safe.mcp).toEqual({ disabled: ["desk"] });
     expect(safe.shell).toEqual({ timeout: 30_000 });

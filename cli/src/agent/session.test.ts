@@ -281,6 +281,45 @@ describe("AgentSession", () => {
     expect(saved.messages).toEqual(JSON.parse(JSON.stringify(s.messages)));
   });
 
+  it("provider errors echoing the key or a header value are masked on screen and in the session file", async () => {
+    const seen: Array<{ key?: string; headers?: Record<string, string> }> = [];
+    const adapter: ProviderAdapter = {
+      kind: "openai",
+      listModels: async () => [],
+      async *chat(c, k) {
+        seen.push({ key: k, headers: c.headers });
+        yield { type: "error", message: "401: bad key sk-secret-key-1 (X-Auth: hdr-value-1234, piece env-piece-777)" };
+      },
+    };
+    const base = config();
+    const withSecrets: LoadedConfig = {
+      ...base,
+      providers: [{ cfg: { ...cfg(), headers: { "X-Auth": "hdr-value-1234" } }, apiKey: "sk-secret-key-1" }],
+    };
+    const s = new AgentSession({
+      folder,
+      config: withSecrets,
+      host: client,
+      gate: fakeGate().gate,
+      shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+      model: { providerId: "p", modelId: "m" },
+      dataDir,
+      adapterFor: () => adapter,
+      secrets: new Set(["env-piece-777"]),
+    });
+    const rec = recordingUi();
+    await s.send("hi", rec.ui);
+    await s.dispose();
+    // the provider still got the real values
+    expect(seen[0]).toEqual({ key: "sk-secret-key-1", headers: { "X-Auth": "hdr-value-1234" } });
+    const shown = JSON.stringify([rec.assistants, rec.notices]);
+    const saved = await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8");
+    for (const text of [shown, saved, JSON.stringify(s.messages)]) {
+      expect(text).toContain("••••");
+      for (const secret of ["sk-secret-key-1", "hdr-value-1234", "env-piece-777"]) expect(text).not.toContain(secret);
+    }
+  });
+
   describe("stop while a permission prompt is open", () => {
     const cases: Array<{ kind: string; call: { name: string; args: Record<string, unknown> }; mcp?: boolean }> = [
       { kind: "edit", call: { name: "write", args: { path: "new.txt", content: "x" } } },

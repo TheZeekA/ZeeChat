@@ -34,6 +34,20 @@ describe("settingsProviders", () => {
     expect(JSON.stringify(r)).not.toContain("sk-literal-1234");
   });
 
+  it("a key only partly from a placeholder is refused", () => {
+    const raws = ["sk-live-REALKEY{env:EMPTY}", "sk-{env:X}", "{env:X}tail", "{env:A} literal {file:b}"];
+    for (const raw of raws) {
+      const r = settingsProviders({ providers: { M: { kind: "openai", api_key: "sk-live-REALKEY", models: ["m"] } } }, originsFor({ M: { api_key: raw } }));
+      expect(r.providers, raw).toEqual([]);
+      expect(r.warnings, raw).toEqual([`${FILE}: providers.M.api_key must come from {env:NAME} or {file:path}, not be written in the file.`]);
+    }
+    // placeholders only (with spaces between) are fine
+    for (const raw of [" {env:A} ", "{env:A}{file:k.txt}", "{env:A} {env:B}"]) {
+      const r = settingsProviders({ providers: { M: { kind: "openai", api_key: "v", models: ["m"] } } }, originsFor({ M: { api_key: raw } }));
+      expect(r.providers.map((p) => p.cfg.id), raw).toEqual(["settings:M"]);
+    }
+  });
+
   it("{env:} api_key used", () => {
     const s: ZSettings = {
       providers: { OpenRouter: { kind: "openai-compatible", base_url: "https://openrouter.ai/api/v1", api_key: "sk-from-env", models: ["a/b"] } },

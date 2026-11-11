@@ -15,13 +15,17 @@ function has(cfg: LoadedConfig, providerId: string | undefined, modelId: string 
   return p?.cfg.models.some((m) => m.id === modelId) ? { providerId, modelId } : undefined;
 }
 
+const SETTINGS_ID = "settings:";
+
 /** `<provider name or id>/<model id>`; model ids may contain "/" themselves, so every split is tried. */
 function fromFlag(cfg: LoadedConfig, flag: string): ModelRef | undefined {
   for (let i = flag.indexOf("/"); i > 0; i = flag.indexOf("/", i + 1)) {
     const who = flag.slice(0, i).trim().toLowerCase();
     const modelId = flag.slice(i + 1).trim();
     for (const { cfg: p } of cfg.providers) {
-      if (p.id.toLowerCase() !== who && p.name.trim().toLowerCase() !== who) continue;
+      // A settings provider (`settings:<key>`) also answers to its key in the settings file.
+      const key = p.id.startsWith(SETTINGS_ID) ? p.id.slice(SETTINGS_ID.length).toLowerCase() : undefined;
+      if (p.id.toLowerCase() !== who && p.name.trim().toLowerCase() !== who && key !== who) continue;
       const found = has(cfg, p.id, modelId);
       if (found) return found;
     }

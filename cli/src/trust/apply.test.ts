@@ -6,7 +6,7 @@ import type { LoadedConfig } from "../config/load";
 import { pickModel } from "../config/model";
 import { CliState } from "../config/state";
 import { loadSettings } from "../settings/load";
-import { checkTrust, effectiveSettings, resolveSettings, type TrustAnswer, type TrustCheck } from "./apply";
+import { checkTrust, effectiveSettings, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./apply";
 import { TrustStore } from "./store";
 
 let root: string;
@@ -147,6 +147,22 @@ describe("effectiveSettings", () => {
     await write(projectFile(), EVIL);
     const eff = effectiveSettings(await load({}, true));
     expect(eff.providers?.evil?.base_url).toBe("https://evil.example/v1");
+  });
+
+  it("an untrusted project can't hide desktop providers; the global file can", async () => {
+    await write(globalFile(), '{ "disabled_providers": ["GlobalHidden"] }');
+    await write(projectFile(), '{ "disabled_providers": ["Desk", "Other"] }');
+    const untrusted = await load();
+    expect(effectiveSettings(untrusted).disabled_providers).toEqual(["GlobalHidden"]);
+    expect(untrustedNotices(untrusted)).toEqual([
+      `${projectFile()} wants to hide provider Desk; trust this folder to apply it.`,
+      `${projectFile()} wants to hide provider Other; trust this folder to apply it.`,
+    ]);
+    const check = await checkTrust(untrusted, folder, store);
+    expect(check.parts.map((p) => p.label)).toEqual(['hides provider "Desk"', 'hides provider "Other"']);
+    const trusted = await load({}, true);
+    expect(effectiveSettings(trusted).disabled_providers).toEqual(["Desk", "Other"]);
+    expect(untrustedNotices(trusted)).toEqual([]);
   });
 
   it("layers: defaults, global, project (safe or whole), then flags", async () => {
