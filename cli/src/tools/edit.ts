@@ -99,7 +99,7 @@ export function createEditTool(deps: FileToolDeps): Tool {
         const d = await deps.permissions.askEdit(g.abs, diff);
         if (d.kind === "deny") return denialText(d);
         if (!(await unchangedSince(g.abs, file))) return changedText(g.shown);
-        await writeTextFile(g.abs, out, { bom: file.bom });
+        await writeTextFile(g.abs, out, { bom: file.bom, recorder: deps.recorder });
         const n = args.replace_all === true && count > 1 ? ` (${count} places)` : "";
         return `Edited ${g.shown}${n}: ${changeSummary(added, removed)}`;
       } catch (e) {

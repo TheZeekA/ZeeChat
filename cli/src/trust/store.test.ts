@@ -103,4 +103,31 @@ describe("TrustStore", () => {
     await s.load();
     expect(s.status("C:\\Proj", [allow])).toBe("untrusted");
   });
+
+  it("knows a trusted folder and its subfolders", async () => {
+    const s = new TrustStore(file);
+    await s.load();
+    expect(s.knows("C:\\Work\\Proj")).toBe(false);
+    await s.trust("C:\\Work\\Proj", []);
+    expect(s.knows("C:\\Work\\Proj")).toBe(true);
+    expect(s.knows("c:\\work\\proj\\src\\deep")).toBe(true);
+    // Whole path segments: C:\Work\Proj does not cover C:\Work\Proj2.
+    expect(s.knows("C:\\Work\\Proj2")).toBe(false);
+    expect(s.knows("C:\\Work")).toBe(false);
+    const again = new TrustStore(file);
+    await again.load();
+    expect(again.knows("C:\\Work\\Proj\\x")).toBe(true);
+  });
+
+  it("a record for the home folder or a drive root covers only itself", async () => {
+    const s = new TrustStore(file);
+    await s.load();
+    await s.trust("C:\\Users\\me", []);
+    await s.trust("D:\\", []);
+    expect(s.knows("C:\\Users\\me", "C:\\Users\\me")).toBe(true);
+    expect(s.knows("C:\\Users\\me\\proj", "C:\\Users\\me")).toBe(false);
+    expect(s.knows("c:\\users\\ME", "C:\\Users\\me")).toBe(true);
+    expect(s.knows("D:\\")).toBe(true);
+    expect(s.knows("D:\\proj")).toBe(false);
+  });
 });

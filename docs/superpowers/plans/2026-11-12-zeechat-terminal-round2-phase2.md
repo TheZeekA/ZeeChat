@@ -268,3 +268,65 @@ Behaviour: agent `prompt` appended after project instructions in the system prom
 - [ ] **Step 2:** Guide: new sections for sessions (`-c`, `--session`, `/sessions`, `/export`, `sessions.keep_days`), undo/redo (what's covered, hand-edit prompt, commands not undone, `snapshots`, storage cap), agents (build, plan, custom, files, front matter, `tools`, `permissions`, `temperature`, `max_steps`, Shift+Tab, `/plan`, `/build`, `/agent`, `default_agent`), compaction (`/compact`, settings and defaults); remove these from "Coming later"; keys table (Ctrl+R, Ctrl+Z, Shift+Tab now active). README terminal section: one bullet each.
 - [ ] **Step 3:** `npm test`, `npm run typecheck`, `npm run build:cli` — all pass.
 - [ ] **Step 4: Commit** `docs(cli): sessions, undo, agents and compaction in the guide; smoke test`.
+
+### Task 13: One-time trust prompt for every new folder (user request 2026-11-12)
+
+The user asked for a Claude Code-style "do you trust this folder?" prompt the first time `zeechat` starts in a folder, even when the folder has no ZeeChat settings (today the trust screen only appears when a project has risky settings). Everything else about trust stays as phase 1 built it.
+
+**Files:**
+- Modify: `cli/src/trust/store.ts`, `cli/src/trust/apply.ts`, `cli/src/ui/TrustScreen.tsx`, `cli/src/main.tsx` (+ tests: `trust/store.test.ts`, `trust/apply.test.ts`, `ui/TrustScreen.test.tsx`)
+
+**Interfaces:**
+- Produces:
+  - `TrustStore.knows(folder: string, home?: string): boolean` — true when `folder` or any parent folder has a record, except that a record for the user folder (`os.homedir()`) or a drive root only covers that exact folder.
+  - `TrustCheck.firstVisit?: boolean` — set when the folder has no risky parts and `!store.knows(check.folder)`.
+  - `resolveSettings`: with no risky parts and an unknown folder, calls `ask(check)` with `firstVisit: true`; `"trust"` → `store.trust(check.folder, [])` and outcome `"trusted"`; `"cancel"` → undefined (main quits as today). A save failure keeps the session going with the existing notice. Folders with risky parts behave exactly as before (their trust screen is the first-visit prompt too: trusting records the folder).
+  - Trust screen when `firstVisit`: title `Do you trust the files in this folder?`, the folder path, the line `ZeeChat will read files here, and can edit them and run commands after asking you.`, options `1. Yes, trust this folder` / `2. No, exit` (no "safe settings", no "Show the file"); Esc = No.
+  - `main.tsx` quit text for a first-visit No: `zeechat: not trusted; nothing was done in <folder>.` (exit code 0).
+
+- [ ] **Step 1: Failing tests:**
+  - store: `"knows a trusted folder and its subfolders"`; `"a record for the home folder or a drive root covers only itself"`.
+  - apply: `"an unknown folder without settings asks once (firstVisit) and is remembered"` (second resolveSettings with the same store doesn't ask); `"No exits without loading anything"`; `"a subfolder of a trusted folder doesn't ask"`; `"a folder with risky settings still shows the full trust screen and trusting it also counts as a visit"`; `"/config reload in a folder trusted this session doesn't ask again"`.
+  - TrustScreen: first-visit text and the two options; Esc answers No.
+- [ ] **Step 2:** Run — FAIL. **Step 3: Implement.** **Step 4:** Run, `npm test`, `npm run typecheck` — PASS.
+- [ ] **Step 5:** Guide (`docs/zeechat-terminal-guide.md` "The trust screen" and the security section) and README terminal section: the first-visit prompt. **Commit** `feat(cli): ask once before working in a new folder`.
+
+### Task 14: Code colours everywhere it is shown (user request 2026-11-12)
+
+The user sees code in black and white while ZeeChat works: today only fenced code blocks in answers are highlighted (`ui/Markdown.tsx` → `codeLines`). Diffs (edit/write prompts, the transcript's diff view, `addedLines` for new files) colour only the +/− markers and backgrounds.
+
+**Files:**
+- Modify: `cli/src/ui/Diff.tsx` (+ tests), `cli/src/ui/highlight.ts` (+ tests), callers that pass a file path (`ui/PermissionPrompt.tsx`, `ui/ToolLine.tsx` / `ui/Transcript.tsx`, undo prompt)
+
+**Interfaces:**
+- Produces: `langForPath(file: string): string | undefined` in `highlight.ts` (extension → fence label: `.ts .tsx .js .jsx .mjs .cjs .json .yml .yaml .py .rs .go .cs .ps1 .psm1 .sh .bash .sql .html .htm .css .md`); `DiffOptions.lang?: string`; diff and added-file lines highlight the code part of each line by `lang` (token colours from the theme's `code_*` roles, on top of the existing add/remove background), plain when no grammar or the highlighter isn't ready (redraw when it is, like `codeLines`).
+
+- [ ] **Step 1: Failing tests:** `langForPath` cases (incl. upper-case `.PY`, unknown → undefined); `"a TypeScript diff colours a keyword with code_keyword and keeps the add/remove background"` (using `_setHighlighterFactory` like the existing highlight tests); `"no grammar → today's plain diff"`; `"a new .py file's preview is highlighted"`.
+- [ ] **Step 2:** Run — FAIL. **Step 3: Implement**, highlighting each side of the diff as one block per hunk (so multi-line strings/comments colour correctly), then mapping tokens back to lines.
+- [ ] **Step 4:** Check the SEA: `npm run build:cli`, then with a scratch `ZEECHAT_DATA_DIR` render one highlighted line through the bundled code (a small `--self-test-highlight` debug flag is NOT wanted; instead add a vitest that imports the built bundle if the build exposes one, else record in the report that the highlighter is statically bundled per `highlight.ts`'s header and confirm by searching `cli/dist` for a grammar name). Run `npm test`, `npm run typecheck` — PASS.
+- [ ] **Step 5: Commit** `feat(cli): colour code in diffs and file previews`.
+
+### Task 15: "Always allow" on every prompt, and auto-approve mode (user request 2026-11-12)
+
+The user is asked to approve every command in a trusted folder. Decision (user, 2026-11-12): offer "Always allow" on every prompt in a trusted folder and add a per-project auto-approve mode. Deny and ask rules from settings always still win, everywhere.
+
+**Files:**
+- Modify: `cli/src/permissions/gate.ts`, `cli/src/permissions/store.ts`, `cli/src/permissions/match.ts` (+ tests), `cli/src/ui/App.tsx`, `cli/src/ui/Footer.tsx`, `cli/src/ui/Header.tsx`, `cli/src/commands/registry.ts`, `cli/src/main.tsx` (+ tests)
+
+**Interfaces:**
+- Produces:
+  - store (`permissions.json` per project folder, Task 8 of phase 1 + the 2.1.0 project key): `FolderRules` gains `exact?: string[]` (whole commands allowed verbatim), `edits?: true` (all edits inside the folder allowed), `auto?: true` (auto-approve mode). Old files load unchanged.
+  - `Gate.isTrustedFolder: boolean` (constructor option `trusted`; main passes whether the folder is trusted: a trust record (phase-1 store `knows`) and not "safe settings").
+  - Prompt options in a trusted folder:
+    - edit/write inside the folder: `once`, `session`, `always` "Always allow edits in this project", `deny`. Outside the folder: unchanged (no always).
+    - shell, splittable and not a blanket runtime rule: unchanged (`Always allow \`<rules>\` in this project`).
+    - shell otherwise (unsplittable, or a runtime/code-flag part, or a git `--output` part): `always` "Always allow this exact command in this project" → saved in `exact`; later only the identical command text (trimmed, whitespace-normalised, case-sensitive) is auto-allowed.
+    - MCP: unchanged.
+    - An `ask` rule from settings still removes every always option (as today).
+  - In an untrusted folder (or safe settings): no new options.
+  - Auto-approve mode: `/auto` toggles it for the project (`/auto on`, `/auto off`, `/auto` shows the state); only offered in a trusted folder (`Auto-approve needs a trusted folder.` otherwise). While on, every prompt that a settings deny/ask rule doesn't decide is answered allow without showing it — edits, writes, shell, MCP, web tools — but never: paths outside the folder (still ask), and the first-run of a turn is unaffected otherwise. The header shows `auto` in the warning colour next to the agent; the footer hint starts with `auto-approve on · /auto off`. Saved in the store's `auto` so it survives restarts; `/permissions` lists it as `auto-approve (saved)` and `d` turns it off. Plan mode stays read-only even with auto-approve on.
+- Rulings recorded for this task: exact-command approvals match byte-for-byte text after trimming and collapsing spaces (no patterns), so a saved `python -c "…"` can't widen; auto-approve never covers outside-the-folder paths (those always ask); deny/ask rules beat every saved approval and auto-approve.
+
+- [ ] **Step 1: Failing tests:** gate: edits always-allow saved and reused (inside only); an unsplittable command offers exact always and is reused only verbatim; `python metaedit.py --fix` (runtime) offers exact always; an `ask` rule removes always options; untrusted folder → no new options; auto mode allows edit/shell/MCP without prompting, still asks for an outside path, still obeys deny/ask rules; store round-trips `exact`/`edits`/`auto` and loads an old file. App: `/auto on|off`, header/footer markers, `/permissions` shows and removes auto. Plan + auto: edit still unavailable.
+- [ ] **Step 2:** Run — FAIL. **Step 3: Implement.** **Step 4:** Run, `npm test`, `npm run typecheck` — PASS.
+- [ ] **Step 5:** Guide (Approvals, Permissions in depth, a new "Auto-approve mode" section with its risks, keys/commands tables, quick reference) and README terminal section. **Commit** `feat(cli): always-allow on every prompt and auto-approve mode`.

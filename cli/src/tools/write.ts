@@ -45,7 +45,7 @@ export function createWriteTool(deps: FileToolDeps): Tool {
           const d = await deps.permissions.askEdit(g.abs, lf, "write");
           if (d.kind === "deny") return denialText(d);
           if (!(await unchangedSince(g.abs, undefined))) return changedText(g.shown);
-          await writeTextFile(g.abs, lf, { bom: false });
+          await writeTextFile(g.abs, lf, { bom: false, recorder: deps.recorder });
           return `Created ${g.shown} (${lineCount(lf)} lines)`;
         }
 
@@ -55,7 +55,7 @@ export function createWriteTool(deps: FileToolDeps): Tool {
         const d = await deps.permissions.askEdit(g.abs, diff, "write");
         if (d.kind === "deny") return denialText(d);
         if (!(await unchangedSince(g.abs, existing))) return changedText(g.shown);
-        await writeTextFile(g.abs, text, { bom: existing.bom });
+        await writeTextFile(g.abs, text, { bom: existing.bom, recorder: deps.recorder });
         return `Wrote ${g.shown}: ${changeSummary(added, removed)}`;
       } catch (e) {
         return `Error: ${errMessage(e)}`;

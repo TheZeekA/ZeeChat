@@ -108,6 +108,7 @@ function assistantLines(id: string, m: Message, width: number, view: TranscriptV
           ...(elapsed !== undefined ? { elapsed } : {}),
           frame: view.frame ?? 0,
           focused,
+          pending,
           ...(view.diffStyle ? { diffStyle: view.diffStyle } : {}),
         }),
       );

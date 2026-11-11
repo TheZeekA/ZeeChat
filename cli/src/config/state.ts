@@ -17,12 +17,12 @@ interface StateFile {
 const isModelRef = (v: unknown): v is ModelRef =>
   !!v && typeof v === "object" && typeof (v as ModelRef).providerId === "string" && typeof (v as ModelRef).modelId === "string";
 
-/** Writes `text` to `file` atomically: a temp file beside it, then a rename. */
-export async function writeFileAtomic(file: string, text: string): Promise<void> {
+/** Writes `text` (or raw bytes) to `file` atomically: a temp file beside it, then a rename. */
+export async function writeFileAtomic(file: string, text: string | Uint8Array): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    await fs.writeFile(tmp, text, "utf8");
+    await fs.writeFile(tmp, text, typeof text === "string" ? "utf8" : undefined);
     await fs.rename(tmp, file);
   } catch (e) {
     await fs.rm(tmp, { force: true }).catch(() => {});

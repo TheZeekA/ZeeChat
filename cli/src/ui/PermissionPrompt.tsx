@@ -11,7 +11,8 @@
 // selection stays on Deny; they are picked with the arrows or their number.
 
 import { Box } from "ink";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { highlightVersion, langForPath, onHighlighted } from "./highlight";
 import type { PromptAnswer, PromptChoice, PromptRequest } from "../permissions/types";
 import { addedLines, diffLines } from "./Diff";
 import { createHeldEnterFilter, isTyping, typedHint, useKeys } from "./keys";
@@ -44,13 +45,18 @@ function choices(req: PromptRequest): Choice[] {
   return list;
 }
 
-const isAllow = (c: Choice) => c.value !== "deny" && c.value !== "reason";
+/** Options that let something happen (an undo's "Restore anyway" too); the rest keep things as they are. */
+const isAllow = (c: Choice) => c.value !== "deny" && c.value !== "reason" && c.value !== "skip" && c.value !== "cancel";
 
 const looksLikeDiff = (s: string) => /^(Index: |={10,}|--- |@@ )/m.test(s);
 
 /** The whole detail, uncut (a diff already wrapped to `width`, under its line numbers). */
 function detailLines(req: PromptRequest, width: number): Line[] {
-  if (req.kind === "edit") return looksLikeDiff(req.detail) ? diffLines(req.detail, Infinity, undefined, { width }) : addedLines(req.detail, Infinity, undefined, { width });
+  if (req.kind === "edit" || req.kind === "undo") {
+    const lang = langForPath(req.path);
+    const opts = { width, ...(lang ? { lang } : {}) };
+    return looksLikeDiff(req.detail) ? diffLines(req.detail, Infinity, undefined, opts) : addedLines(req.detail, Infinity, undefined, opts);
+  }
   return req.detail.replace(/\r\n/g, "\n").split("\n").map((l) => [seg(clean(l), req.kind === "shell" ? { bold: true } : {})]);
 }
 
@@ -62,7 +68,10 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   const theme = useTheme();
   const all = choices(request);
   const inner = Math.max(10, width - 4);
-  const detail = useMemo(() => wrapLines(detailLines(request, inner), inner), [request, inner]);
+  // The code's colours arrive after the first draw (plain): draw again then.
+  const highlighted = useSyncExternalStore(onHighlighted, highlightVersion);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const detail = useMemo(() => wrapLines(detailLines(request, inner), inner), [request, inner, highlighted]);
 
   // Rows for the detail: what is left once the title and every option have theirs. When it is cut,
   // one of them shows where the view is.
@@ -86,14 +95,17 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   // the list. When they do (the end was scrolled to, or a resize made the detail fit) it goes back
   // to Deny: Enter keeps meaning "deny" until an allow option is picked on purpose.
   // `fallback` is where typing-ahead puts the selection back: the first option, Deny once unlocked.
-  const [fallback, setFallback] = useState<Choice["value"]>(() => list[0].value);
+  // `safe`: Deny, or for an undo prompt "Skip this file", which is also where an undo prompt starts
+  // (overwriting a hand edit is only ever picked on purpose).
+  const safe = all.find((c) => !isAllow(c))?.value ?? "deny";
+  const [fallback, setFallback] = useState<Choice["value"]>(() => (request.kind === "undo" ? safe : list[0].value));
   const [sel, setSel] = useState<Choice["value"]>(fallback);
   const [wasLocked, setWasLocked] = useState(!unlocked);
   if (wasLocked !== !unlocked) {
     setWasLocked(!unlocked);
     if (unlocked) {
-      setSel("deny");
-      setFallback("deny");
+      setSel(safe);
+      setFallback(safe);
     }
   }
   const at = Math.max(0, list.findIndex((c) => c.value === sel));

@@ -285,6 +285,7 @@ describe("loadSettings", () => {
   });
 
   it("phase-2+ keys are accepted silently", async () => {
+    await write(path.join(folder, ".zeechat", "prompts", "none.md"), "Review.");
     await write(
       projectFile,
       JSON.stringify({
@@ -306,6 +307,8 @@ describe("loadSettings", () => {
   it("the spec's full example loads with no warnings", async () => {
     const example = await fs.readFile(path.join(import.meta.dirname, "fixtures", "spec-example.jsonc"), "utf8");
     await write(projectFile, example);
+    // Agents are substituted like every other key: the example's prompt file must exist.
+    await write(path.join(folder, ".zeechat", "prompts", "reviewer.md"), "Review the diff.");
     const r = await load({ OPENROUTER_API_KEY: "sk-or-1234", PW_DEBUG: "1" });
     expect(r.warnings).toEqual([]);
     expect(merged(r).shell?.timeout).toBe(120_000);
@@ -357,6 +360,43 @@ describe("untrusted project file (R4)", () => {
     const r = await load({}, false);
     expect(r.sources[0].settings.model).toBe("");
     expect(r.warnings[0]).toContain("{file:link/key.txt} is outside this folder");
+  });
+
+  it("agents are substituted under the same trust rules as every other key", async () => {
+    await write(path.join(folder, "prompts", "rev.md"), "Review carefully.");
+    await write(path.join(root, "outside.md"), "outside-prompt-text");
+    await write(globalFile, JSON.stringify({ agents: { mine: { prompt: "{env:ZC_G}" } } }));
+    await write(
+      projectFile,
+      JSON.stringify({
+        agents: {
+          rev: { prompt: "{file:prompts/rev.md}" },
+          env: { prompt: "{env:ZC_P}" },
+          out: { prompt: "{file:../outside.md}" },
+        },
+      }),
+    );
+    const r = await load({ ZC_G: "global-agent-prompt", ZC_P: "project-env-prompt" }, false);
+    const project = r.sources.find((s) => s.scope === "project")!;
+    expect(project.settings.agents?.rev.prompt).toBe("Review carefully.");
+    expect(project.settings.agents?.env.prompt).toBe("");
+    expect(project.settings.agents?.out.prompt).toBe("");
+    expect(r.sources.find((s) => s.scope === "global")!.settings.agents?.mine.prompt).toBe("global-agent-prompt");
+    expect(r.warnings).toEqual([
+      `${projectFile}: {env:ZC_P} is used only after you trust this folder`,
+      `${projectFile}: {file:../outside.md} is outside this folder and is used only after you trust it`,
+    ]);
+    expect(JSON.stringify(r)).not.toContain("outside-prompt-text");
+    expect(JSON.stringify(r)).not.toContain("project-env-prompt");
+    // A prompt read from a file is the agent's text, not a secret; an {env:} value still is.
+    expect(r.secretValues.has("Review carefully.")).toBe(false);
+    expect(r.secretValues.has("global-agent-prompt")).toBe(true);
+
+    const trusted = await load({ ZC_P: "project-env-prompt" }, true);
+    const tp = trusted.sources.find((s) => s.scope === "project")!.settings.agents;
+    expect(tp?.env.prompt).toBe("project-env-prompt");
+    expect(tp?.out.prompt).toBe("outside-prompt-text");
+    expect(trusted.secretValues.has("outside-prompt-text")).toBe(false);
   });
 
   it("a .zeechat/settings.json may read files anywhere in the project folder", async () => {

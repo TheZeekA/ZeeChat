@@ -30,8 +30,11 @@ const INTERPRETERS = new Set([
 
 /** Quotes and dashes PowerShell also accepts ("smart" quotes, en/em dashes). Rejected outright. */
 const LOOKALIKES = /[\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2013\u2014\u2015]/;
-/** Control characters other than tab, LF and CR. */
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+/**
+ * Control characters other than tab, LF and CR, and U+0085 (NEL): PowerShell breaks words on it
+ * but JS `\s` doesn't, so `git diff HEAD<NEL>--output=x` would look like one word to the checks.
+ */
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085]/;
 
 /**
  * Splits a command into its parts on `;`, `&&`, `||`, `|` and newlines outside quotes.
@@ -262,8 +265,53 @@ function codeFlagIn(part: string[]): boolean {
   });
 }
 
+/**
+ * True for a git command with an option that writes its output to a file (`git diff --output=x`,
+ * `git format-patch --output-directory d`): never auto-allowed, whatever rule covers the command.
+ * Quotes and backticks are removed first (PowerShell drops them: `"--output=x"` reaches git as
+ * `--output=x`), and any abbreviation git would accept (`--out=x`) counts.
+ */
+export function hasGitOutputOption(part: string): boolean {
+  return gitOutputIn(words(part));
+}
+
+const OUTPUT_LONG = "--output-directory";
+
+function gitOutputIn(part: string[]): boolean {
+  if (part.length === 0 || commandName(part[0]) !== "git") return false;
+  return part.slice(1).some((raw) => {
+    const name = raw.replace(/["'`]/g, "").toLowerCase().split("=")[0];
+    return name.length >= "--ou".length && OUTPUT_LONG.startsWith(name);
+  });
+}
+
+/**
+ * The rules "Always allow `<rules>` in this project" offers for `command`, or undefined when no
+ * first-words rule could cover it safely: it can't be split, a part's rule would name a whole
+ * runtime (`python`, `node`), or a part has an option no rule ever allows (`node -e`,
+ * `npm --script-shell`, `git diff --output`). Then only the exact text can be approved.
+ */
+export function alwaysRules(command: string): string[] | undefined {
+  const parts = splitCommand(command);
+  if (!parts || parts.length === 0) return undefined;
+  if (parts.some((p) => hasRunnerOption(p) || hasCodeFlag(p) || hasGitOutputOption(p))) return undefined;
+  const rules = [...new Set(parts.map(suggestRule).filter(Boolean))];
+  if (rules.length === 0 || rules.some(isBlanketRule)) return undefined;
+  return rules;
+}
+
+/**
+ * The text an exact-command approval is saved and compared as: trimmed, runs of spaces and tabs
+ * collapsed to one space, nothing else changed (case, quotes, line breaks and other characters
+ * stay), so a saved approval never covers a different command. A line break separates commands in
+ * PowerShell, so it is never folded into a space.
+ */
+export function exactCommand(command: string): string {
+  return command.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "").replace(/[ \t]+/g, " ");
+}
+
 function matches(part: string[], rule: string[]): boolean {
-  if (runnerOptionIn(part) || codeFlagIn(part)) return false;
+  if (runnerOptionIn(part) || codeFlagIn(part) || gitOutputIn(part)) return false;
   if (part.length < rule.length) return false;
   if (part[0].toLowerCase() !== rule[0].toLowerCase()) return false;
   for (let i = 1; i < rule.length; i++) if (part[i] !== rule[i]) return false;

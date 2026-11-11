@@ -6,6 +6,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { SnapshotRecorder } from "../snapshots/recorder";
 
 export interface TextFile {
   text: string;
@@ -68,8 +69,25 @@ export async function unchangedSince(abs: string, read: Pick<TextFile, "text" | 
 export const changedText = (shown: string) =>
   `Error: ${shown} changed on disk while waiting for approval, so nothing was written. Read it again and redo the change against its current contents.`;
 
-/** Writes `text` as UTF-8 exactly as given (plus a BOM when asked), creating parent folders. */
-export async function writeTextFile(abs: string, text: string, opts: { bom: boolean }): Promise<void> {
-  await fs.mkdir(path.dirname(abs), { recursive: true });
-  await fs.writeFile(abs, (opts.bom ? "﻿" : "") + text, "utf8");
+/**
+ * Writes `text` as UTF-8 exactly as given (plus a BOM when asked), creating parent folders. The
+ * recorder (undo snapshots) sees the file before and after; its failure never fails the write.
+ */
+export async function writeTextFile(abs: string, text: string, opts: { bom: boolean; recorder?: SnapshotRecorder }): Promise<void> {
+  try {
+    await opts.recorder?.before(abs);
+  } catch {
+    // A recorder reports its own errors; the write goes ahead.
+  }
+  try {
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    await fs.writeFile(abs, (opts.bom ? "﻿" : "") + text, "utf8");
+  } finally {
+    // Also after a failed write, so the record says what is really on disk.
+    try {
+      await opts.recorder?.after(abs);
+    } catch {
+      // As above.
+    }
+  }
 }

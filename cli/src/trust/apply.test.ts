@@ -6,7 +6,7 @@ import type { LoadedConfig } from "../config/load";
 import { pickModel } from "../config/model";
 import { CliState } from "../config/state";
 import { loadSettings } from "../settings/load";
-import { checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./apply";
+import { approvalsTrustedFor, checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./apply";
 import { TrustStore } from "./store";
 
 let root: string;
@@ -205,7 +205,8 @@ describe("resolveSettings", () => {
     return { seen, ask };
   };
 
-  it("nothing risky → no question", async () => {
+  it("nothing risky, folder already answered for → no question", async () => {
+    await store.trust(folder, []);
     await write(projectFile(), '{ "theme": "paper" }');
     const { seen, ask } = asker([]);
     const r = await resolveSettings(opts(), store, ask);
@@ -361,5 +362,82 @@ describe("gitTrustedFor", () => {
     expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf("C:/p"), "C:/p/sub")).toBe(true);
     expect(gitTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf(), "C:/p")).toBe(true);
     expect(gitTrustedFor({ outcome: "safe", check: check("C:/p") }, storeOf("C:/p"), "C:/p")).toBe(false);
+  });
+});
+
+describe("approvalsTrustedFor", () => {
+  const check = (f: string) => ({ folder: f }) as TrustCheck;
+  const storeOf = (...known: string[]) => ({ knows: (f: string) => known.includes(f) });
+
+  it("trusted when the user trusted it now, or it has a trust record and safe settings weren't chosen", () => {
+    expect(approvalsTrustedFor({ outcome: "trusted", check: check("C:/p") }, storeOf())).toBe(true);
+    expect(approvalsTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf("C:/p"))).toBe(true);
+    expect(approvalsTrustedFor({ outcome: "none", check: check("C:/p") }, storeOf())).toBe(false);
+    expect(approvalsTrustedFor({ outcome: "safe", check: check("C:/p") }, storeOf("C:/p"))).toBe(false);
+  });
+});
+
+describe("resolveSettings, first visit", () => {
+  const opts = () => ({ folder, dataDir, env: {} });
+  const asker = (answers: TrustAnswer[]) => {
+    const seen: TrustCheck[] = [];
+    return { seen, ask: async (c: TrustCheck) => (seen.push(c), answers[seen.length - 1] ?? "cancel") };
+  };
+
+  it("an unknown folder without settings asks once (firstVisit) and is remembered", async () => {
+    const first = asker(["trust"]);
+    const r = await resolveSettings(opts(), store, first.ask);
+    expect(first.seen).toHaveLength(1);
+    expect(first.seen[0].firstVisit).toBe(true);
+    expect(r?.outcome).toBe("trusted");
+    expect(store.knows(folder)).toBe(true);
+    const second = asker([]);
+    const again = await resolveSettings(opts(), store, second.ask);
+    expect(second.seen).toEqual([]);
+    expect(again?.outcome).toBe("none");
+    // A new store on the same file remembers too.
+    const fresh = new TrustStore(path.join(dataDir, "cli", "trust.json"));
+    await fresh.load();
+    expect(fresh.knows(folder)).toBe(true);
+  });
+
+  it("No exits without loading anything", async () => {
+    const { ask } = asker(["cancel"]);
+    expect(await resolveSettings(opts(), store, ask)).toBeUndefined();
+    expect(store.knows(folder)).toBe(false);
+  });
+
+  it("a subfolder of a trusted folder doesn't ask", async () => {
+    await store.trust(folder, []);
+    const sub = path.join(folder, "packages", "a");
+    await fs.mkdir(sub, { recursive: true });
+    const { seen, ask } = asker([]);
+    const r = await resolveSettings({ folder: sub, dataDir, env: {} }, store, ask);
+    expect(seen).toEqual([]);
+    expect(r?.outcome).toBe("none");
+  });
+
+  it("a folder with risky settings still shows the full trust screen and trusting it also counts as a visit", async () => {
+    await write(projectFile(), '{ "permissions": { "shell": { "npm test*": "allow" } } }');
+    const { seen, ask } = asker(["trust"]);
+    const r = await resolveSettings(opts(), store, ask);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].firstVisit).toBeFalsy();
+    expect(seen[0].parts).toHaveLength(1);
+    expect(r?.outcome).toBe("trusted");
+    expect(store.knows(folder)).toBe(true);
+  });
+
+  it("/config reload in a folder trusted this session doesn't ask again", async () => {
+    // Saving fails (the data dir's cli entry is a file), so the trust lives in memory only.
+    await write(path.join(dataDir, "cli"), "not a folder");
+    const first = asker(["trust"]);
+    const r = await resolveSettings(opts(), store, first.ask);
+    expect(r?.outcome).toBe("trusted");
+    expect(r?.notices.join("\n")).toContain("Couldn't save the trust");
+    const reload = asker([]);
+    const again = await resolveSettings(opts(), store, reload.ask);
+    expect(reload.seen).toEqual([]);
+    expect(again).toBeDefined();
   });
 });

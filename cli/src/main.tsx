@@ -14,15 +14,17 @@ import { contextLimitFor } from "../../src/engine/params";
 import { hasMcpServers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE, type Args } from "./args";
+import { checkDefaultAgent, loadAgents } from "./agents/registry";
 import { loadCommands } from "./commands/registry";
 import { loadConfig, type LoadedConfig } from "./config/load";
-import { agentConvParams, pickModel } from "./config/model";
+import { agentConvParams, modelName, pickModel, smallModelOf } from "./config/model";
 import { settingsOrigins } from "./config/settingsProviders";
 import { CliState, type ModelRef } from "./config/state";
 import { HostClient, hostExePath, type HostError } from "./host/client";
 import { loadInstructionsSync } from "./instructions/load";
 import { Gate } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
+import { deleteSession, findSession, listSessions, loadSession, pruneSessions, type StoredSession } from "./sessions/store";
 import { PermissionStore } from "./permissions/store";
 import { globalSettingsPath, projectRoot } from "./settings/discover";
 import { configInit, configPathLines, writeStarter } from "./settings/init";
@@ -32,12 +34,13 @@ import { SETTINGS_FILE } from "./settings/schema";
 import { writeThemeSetting } from "./settings/writeTheme";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
-import { checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
+import { approvalsTrustedFor, checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
 import { openInEditor } from "./trust/open";
 import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
 import { App, type ConfigControl, type ModelChoice, type ThemeControl } from "./ui/App";
 import { renderConfig } from "./ui/ConfigView";
+import { entriesFromMessages } from "./ui/history";
 import { mouseEnabled, resolveKeybinds } from "./ui/keybinds";
 import { gitStatus } from "./ui/gitStatus";
 import { PromptBridge } from "./ui/promptBridge";
@@ -156,6 +159,7 @@ function askTrust(check: TrustCheck, look: Look, onMount: (screen: Instance | un
         <TrustScreen
           parts={check.parts}
           changed={check.status === "changed" ? check.changed : undefined}
+          firstVisit={check.firstVisit}
           file={check.file}
           width={Math.max(40, process.stdout.columns || 80)}
           maxRows={Math.max(12, process.stdout.rows || 24)}
@@ -354,14 +358,19 @@ async function main(argv: string[]): Promise<number> {
     ...(args.config ? { configPath: args.config } : {}),
     flags: { model: args.model, theme: args.theme },
   };
+  let declinedFolder: string | undefined;
   const resolved = await resolveSettings(settingsOpts, trustStore, async (check) => {
     await yogaReady;
     if (exiting) return "cancel";
     enterScreen();
     muteConsole();
-    return askTrust(check, look, (i) => (app = i));
+    const answer = await askTrust(check, look, (i) => (app = i));
+    if (answer === "cancel" && check.firstVisit) declinedFolder = check.folder;
+    return answer;
   });
   if (exiting) return exiting;
+  // The first-visit No is an answer, not an interruption: exit code 0.
+  if (!resolved && declinedFolder !== undefined) return quit(0, `zeechat: not trusted; nothing was done in ${declinedFolder}.`);
   if (!resolved) return quit(130, "zeechat: stopped at the trust screen; nothing from the folder's settings was used.");
   trustNotices.push(...resolved.notices);
   const safeNotice = (file: string) =>
@@ -400,9 +409,53 @@ async function main(argv: string[]): Promise<number> {
     const some = models.slice(0, 5).map((m) => `  ${m.provider}/${m.ref.modelId}`);
     return quit(2, masked(`zeechat: no model "${args.model}". Use --model <provider>/<model>, for example:\n${some.join("\n")}`));
   }
-  void state.setLastModel(initial).catch(() => {});
 
-  const notices = [...loadedSettings.warnings, ...trustNotices, ...untrustedNotices(loadedSettings), ...config.warnings, ...modelNotices].map(masked);
+  // ---- -c / --session: the session to carry on, and the old sessions to clear out ----
+  let resume: StoredSession | undefined;
+  let resumedTitle = "";
+  let initialModel = initial;
+  const sessionNotices: string[] = [];
+  if (args.continue || args.session !== undefined) {
+    let listed: Awaited<ReturnType<typeof listSessions>>;
+    try {
+      listed = await listSessions(dataDir, folder);
+    } catch (e) {
+      return quit(1, masked(`zeechat: couldn't read the saved sessions: ${errText(e)}`));
+    }
+    sessionNotices.push(...listed.warnings);
+    const found = args.session !== undefined ? findSession(listed.sessions, args.session) : listed.sessions[0];
+    if (found === "ambiguous") return quit(1, masked(`zeechat: "${args.session}" matches more than one session in this folder; give more of the id.`));
+    if (!found) {
+      if (args.session !== undefined) return quit(1, masked(`zeechat: no session "${args.session}" in this folder`));
+      sessionNotices.push("No earlier session in this folder to continue; starting a new one.");
+    } else {
+      resumedTitle = found.title;
+      try {
+        // The file name is the id (a copied file may say another inside).
+        resume = { ...(await loadSession(found.file)), id: found.id };
+      } catch (e) {
+        return quit(1, masked(`zeechat: couldn't read that session: ${errText(e)}`));
+      }
+      // --model wins; otherwise the session's own model, or the usual pick when it's gone.
+      if (args.model === undefined) {
+        const own = models.find((m) => m.ref.providerId === resume!.providerId && m.ref.modelId === resume!.modelId);
+        if (own) initialModel = own.ref;
+        else sessionNotices.push(`The model ${resume.modelId} from that session isn't available; using ${modelName(config, initial)}.`);
+      }
+    }
+  }
+  void state.setLastModel(initialModel).catch(() => {});
+  try {
+    const keepDays = settings.sessions?.keep_days ?? 90;
+    const removed = await pruneSessions(dataDir, folder, keepDays, new Set(resume ? [resume.id] : []));
+    if (removed > 0) sessionNotices.push(`Removed ${removed} sessions older than ${keepDays} days.`);
+  } catch {
+    // A folder that can't be cleaned this time is cleaned at the next start.
+  }
+  const initialEntries = resume ? entriesFromMessages(resume.messages) : undefined;
+  if (resume) sessionNotices.push(`Resumed "${resumedTitle}" (${resume.messages.length} messages).`);
+
+  const notices = [...loadedSettings.warnings, ...trustNotices, ...untrustedNotices(loadedSettings), ...config.warnings, ...modelNotices, ...sessionNotices].map(masked);
   const store = new PermissionStore(path.join(dataDir, "cli", "permissions.json"));
   try {
     await store.load();
@@ -426,7 +479,13 @@ async function main(argv: string[]): Promise<number> {
   // Only PowerShell commands can be allowed without asking (cmd and other shells always ask).
   // "Always allow" approvals belong to the project (its settings file's folder or git root), not the exact start folder.
   const approvalsFolder = await projectRoot(folder, args.config ? undefined : resolved.check.project?.path);
-  const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shell.family, projectFolder: approvalsFolder });
+  // "Always allow" on every prompt and auto-approve need a trusted folder (a trust record, not safe settings).
+  const gate = new Gate(folder, store, prompts.ask, {
+    layers: ruleLayers,
+    shellFamily: shell.family,
+    projectFolder: approvalsFolder,
+    trusted: approvalsTrustedFor(resolved, trustStore),
+  });
 
   // Project instructions are read once per session (the system prompt stays byte-stable); /new rereads.
   const readInstructions = () => loadInstructionsSync({ folder, dataDir, settings, sources: loadedSettings.sources });
@@ -435,9 +494,9 @@ async function main(argv: string[]): Promise<number> {
   // Slash commands: the project's command files sit with its settings (the trust check's folder);
   // untrusted, they load without their `agent`. Each file's `commands` are passed separately (never
   // the merged view), so a project's entry can't rewrite part of the user's own.
-  const readCommands = (r: ResolvedSettings) => {
+  const customSources = (r: ResolvedSettings) => {
     const projectSource = r.check.project;
-    return loadCommands({
+    return {
       folder: r.check.folder,
       dataDir,
       settings: r.loaded.sources.find((s) => s.scope === "global")?.settings ?? {},
@@ -445,10 +504,19 @@ async function main(argv: string[]): Promise<number> {
         ? { projectSettings: { path: projectSource.path, settings: projectSource.trusted ? projectSource.settings : safeSettings(projectSource.settings) } }
         : {}),
       trusted: r.outcome === "trusted",
-    });
+    };
   };
+  const readCommands = (r: ResolvedSettings) => loadCommands(customSources(r));
+  // Agents come from the same places, with the same trust rules.
+  const readAgents = (r: ResolvedSettings) => loadAgents(customSources(r));
   const { commands, warnings: commandWarnings } = await readCommands(resolved);
   notices.push(...commandWarnings.map(masked));
+  const firstAgents = await readAgents(resolved);
+  let agents = firstAgents.agents;
+  notices.push(...firstAgents.warnings.map(masked));
+  // An unknown default_agent is said now (not with the first turn), and the session starts in build.
+  const defaultAgentWarning = checkDefaultAgent(agents, settings.default_agent).warning;
+  if (defaultAgentWarning) notices.push(masked(defaultAgentWarning));
   // Themes: built-in, the user's, the project's (only colours, so trust doesn't matter; files are
   // read only inside the project folder).
   let { themes, warnings: themeWarnings } = await loadThemes({ dataDir, folder: resolved.check.folder });
@@ -475,13 +543,41 @@ async function main(argv: string[]): Promise<number> {
   const keyWarnings: string[] = [];
   const keybinds = resolveKeybinds(settings.keybinds, (w) => keyWarnings.push(w));
   notices.push(...keyWarnings.map(masked));
-  const createSession = (model: ModelRef) => {
+  /** The stored session the first `createSession` carries on (`-c` / `--session`); /new starts empty. */
+  let startResume = resume;
+  /** The session the screen took last (the one whose agent rules the gate holds). */
+  let latestSession: AgentSession | undefined;
+  const createSession =(model: ModelRef, resumeFrom?: StoredSession, agent?: string) => {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
     firstInstructions = undefined;
-    const s = new AgentSession({ folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions });
+    const resumed = resumeFrom ?? startResume;
+    startResume = undefined;
+    const small = smallModelOf(config, settings);
+    const s = new AgentSession({
+      folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions,
+      agents,
+      ...(small ? { smallModel: small } : {}),
+      // A resumed session restores its own agent (passing one would override it); a new one starts
+      // in the screen's agent, else `default_agent`.
+      ...(resumed ? { resume: resumed } : { agent: agent ?? checkDefaultAgent(agents, settings.default_agent).agent }),
+    });
     sessions.add(s);
+    latestSession = s;
     return s;
+  };
+  // `/sessions`: the folder's saved sessions. Opening one builds its session (the stored model; the
+  // screen swaps in the current one when that model is gone) and carries its approvals nowhere:
+  // AgentSession clears the gate's session approvals itself.
+  const sessionsControl = {
+    list: async () => (await listSessions(dataDir, folder)).sessions,
+    open: async (id: string) => {
+      const listed = (await listSessions(dataDir, folder)).sessions.find((s) => s.id === id);
+      if (!listed) throw new Error("That session is gone.");
+      const stored = { ...(await loadSession(listed.file)), id: listed.id };
+      return createSession({ providerId: stored.providerId, modelId: stored.modelId }, stored);
+    },
+    remove: (id: string) => deleteSession(dataDir, folder, id),
   };
   const contextLimit = (m: ModelRef) => {
     const p = config.providers.find((x) => x.cfg.id === m.providerId)?.cfg;
@@ -572,6 +668,7 @@ async function main(argv: string[]): Promise<number> {
       // Permission rules: now.
       const layers = ruleLayersOf(loadedSettings);
       gate.setLayers(layers);
+      gate.setTrusted(approvalsTrustedFor(r, trustStore));
       for (const l of layers) if (l.trusted) out.push(...validateRules(l));
       // Providers: from /new (the desktop's own settings stay as started: the MCP servers are those).
       let models: ModelChoice[] | undefined;
@@ -589,6 +686,14 @@ async function main(argv: string[]): Promise<number> {
       // Commands, themes, keys: now. Instructions: the next session rereads them.
       const cmds = await readCommands(r);
       out.push(...cmds.warnings);
+      // Agents: now. The open session looks its agent up again, so its rules are the reloaded ones
+      // (a trusted project switched to safe settings must not keep its agents' allow rules).
+      const ags = await readAgents(r);
+      out.push(...ags.warnings);
+      agents = ags.agents;
+      if (latestSession) out.push(...latestSession.updateAgents(agents));
+      const dw = checkDefaultAgent(agents, settings.default_agent).warning;
+      if (dw) out.push(dw);
       const th = await loadThemes({ dataDir, folder: r.check.folder });
       themes = th.themes;
       out.push(...th.warnings);
@@ -605,8 +710,9 @@ async function main(argv: string[]): Promise<number> {
       redraw();
       return {
         notices: out.map(masked),
-        summary: "Settings reloaded: permission rules, commands, keys and the look apply now; providers, instructions and shell env from /new.",
+        summary: "Settings reloaded: permission rules, agents, commands, keys and the look apply now; providers, instructions and shell env from /new.",
         commands: cmds.commands,
+        agents: ags.agents,
         ...(models ? { models } : {}),
         tui: {
           keybinds: kb,
@@ -625,15 +731,20 @@ async function main(argv: string[]): Promise<number> {
       <App
         folder={folder}
         models={models}
-        initialModel={initial}
-        createSession={createSession}
+        initialModel={initialModel}
+        createSession={(m, agent) => createSession(m, undefined, agent)}
+        agents={agents}
+        sessions={sessionsControl}
+        {...(initialEntries ? { initialEntries } : {})}
         prompts={prompts}
         contextLimit={contextLimit}
         onModelChange={(m) => void state.setLastModel(m).catch(() => {})}
         onExit={() => exitWith(0)}
         notices={notices}
         laterNotices={laterNotices}
+        mask={masked}
         permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
+        autoApprove={{ on: () => gate.autoApprove, trusted: () => gate.isTrustedFolder, set: (on) => gate.setAutoApprove(on) }}
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
         gitStatus={() => gitStatus(folder, { trusted: gitTrusted })}

@@ -1,6 +1,6 @@
 import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
-import { Footer, contextText } from "./Footer";
+import { Footer, contextText, keysHint } from "./Footer";
 
 describe("Footer", () => {
   it("shows the keys on the left", () => {
@@ -31,5 +31,25 @@ describe("Footer", () => {
     const frame = render(<Footer width={80} hint="Press Ctrl+C again to exit" />).lastFrame() ?? "";
     expect(frame).toContain("Press Ctrl+C again to exit");
     expect(frame).not.toContain("Esc stop");
+  });
+});
+
+describe("Footer agent hint", () => {
+  it("leads with the key and the next agent", () => {
+    const frame = render(<Footer width={80} nextAgent="plan" cycleKey="Shift+Tab" />).lastFrame() ?? "";
+    expect(frame).toContain("Shift+Tab plan · / commands · @ files · Esc stop");
+  });
+
+  it("starts with auto-approve while it is on", () => {
+    const frame = render(<Footer width={100} nextAgent="plan" cycleKey="Shift+Tab" auto />).lastFrame() ?? "";
+    expect(frame).toContain("auto-approve on · /auto off · Shift+Tab plan · / commands");
+    expect(keysHint("Esc", undefined, true)).toBe("auto-approve on · /auto off · / commands · @ files · Esc stop");
+  });
+
+  it("a passing hint while auto-approve is on still starts with it", () => {
+    const frame = render(<Footer width={80} hint="Press Ctrl+C again to exit" auto />).lastFrame() ?? "";
+    expect(frame).toContain("auto-approve on · Press Ctrl+C again to exit");
+    const off = render(<Footer width={80} hint="Press Ctrl+C again to exit" />).lastFrame() ?? "";
+    expect(off).not.toContain("auto-approve on");
   });
 });

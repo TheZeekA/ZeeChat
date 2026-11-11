@@ -20,6 +20,7 @@ export type RiskyKind =
   | "mcp-server"
   | "shell"
   | "command-agent"
+  | "agent-file"
   | "provider"
   | "plugin"
   | "lsp"
@@ -45,7 +46,10 @@ const PLACEHOLDER = /\{(env|file):([^{}]*)\}/g;
 /** Where project command files live, relative to the project folder. */
 export const PROJECT_COMMANDS_DIR = path.join(".zeechat", "commands");
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** Where project agent files live, relative to the project folder. */
+export const PROJECT_AGENTS_DIR = path.join(".zeechat", "agents");
+
+const isPlainObject =(v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const q = (s: string) => JSON.stringify(s);
 
 /** JSON with sorted keys, so the fingerprint does not depend on key order. */
@@ -156,6 +160,54 @@ async function commandFileParts(folder: string): Promise<RiskyPart[]> {
   return out;
 }
 
+/** The allow rules in a `permissions` value, as short phrases (`shell "*"`, `edit (every use)`). */
+function allowPhrases(perms: unknown): string[] {
+  const out: string[] = [];
+  if (!isPlainObject(perms)) return out;
+  for (const [tool, rule] of Object.entries(perms)) {
+    if (rule === "allow") out.push(`${tool} (every use)`);
+    else if (isPlainObject(rule)) for (const [pattern, effect] of Object.entries(rule)) if (effect === "allow") out.push(`${tool} ${q(pattern)}`);
+  }
+  return out;
+}
+
+/**
+ * `.zeechat/agents/*.md` whose front matter `permissions` (inline JSON) holds an allow rule. One
+ * part per agent, keyed by its name; the label lists the rules, so editing them asks again. A
+ * `permissions` value that isn't valid JSON grants nothing (the agent loader skips such a file).
+ */
+async function agentFileParts(folder: string): Promise<RiskyPart[]> {
+  const base = path.join(folder, PROJECT_AGENTS_DIR);
+  let entries: string[];
+  try {
+    entries = (await fs.readdir(base)).map(String);
+  } catch {
+    return [];
+  }
+  const out: RiskyPart[] = [];
+  for (const file of entries.filter((e) => e.toLowerCase().endsWith(".md")).sort()) {
+    let text: string;
+    try {
+      text = await fs.readFile(path.join(base, file), "utf8");
+    } catch {
+      continue;
+    }
+    const raw = frontMatter(text).permissions;
+    if (!raw) continue;
+    let perms: unknown;
+    try {
+      perms = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const allows = allowPhrases(perms);
+    if (!allows.length) continue;
+    const name = file.slice(0, -".md".length).toLowerCase();
+    out.push({ kind: "agent-file", key: `agent-file:${name}`, label: `agent ${q(name)} (${[".zeechat", "agents", file].join("/")}) allows: ${allows.join(", ")}` });
+  }
+  return out;
+}
+
 export interface RiskyOptions {
   /** The file as written: labels show it (placeholders kept) and fingerprints use it. */
   raw?: unknown;
@@ -236,6 +288,7 @@ export async function riskyParts(project: ZSettings, folder: string, opts: Risky
     }
   }
   for (const p of await commandFileParts(folder)) add(p.kind, p.key, p.label);
+  for (const p of await agentFileParts(folder)) add(p.kind, p.key, p.label);
 
   for (const [name, p] of Object.entries(project.providers ?? {})) {
     const url = p.base_url === undefined ? `the default ${p.kind} address` : str(p.base_url, "providers", name, "base_url");
@@ -260,7 +313,7 @@ export async function riskyParts(project: ZSettings, folder: string, opts: Risky
   return parts;
 }
 
-function withoutAllow(perms: Permissions): Permissions {
+export function withoutAllow(perms: Permissions): Permissions {
   const out: Permissions = {};
   for (const [tool, rule] of Object.entries(perms)) {
     if (rule === "allow") continue;

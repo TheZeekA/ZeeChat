@@ -83,6 +83,39 @@ export function grammarFor(lang: string | undefined): Grammar | undefined {
   return lang ? ALIASES[lang.trim().toLowerCase()] : undefined;
 }
 
+/** File extension (lower case) to the fence label for its grammar. */
+const EXTENSIONS: Record<string, string> = {
+  ts: "ts",
+  tsx: "tsx",
+  js: "js",
+  jsx: "jsx",
+  mjs: "mjs",
+  cjs: "cjs",
+  json: "json",
+  yml: "yml",
+  yaml: "yaml",
+  py: "py",
+  rs: "rs",
+  go: "go",
+  cs: "cs",
+  ps1: "ps1",
+  psm1: "ps1",
+  sh: "sh",
+  bash: "bash",
+  sql: "sql",
+  html: "html",
+  htm: "htm",
+  css: "css",
+  md: "md",
+};
+
+/** The fence label for a file's extension (`src/a.TS` is `ts`), or undefined (shown plain). */
+export function langForPath(file: string | undefined): string | undefined {
+  const name = file?.split(/[\\/]/).pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  return dot > 0 || (dot === 0 && name.length > 1) ? EXTENSIONS[name.slice(dot + 1).toLowerCase()] : undefined;
+}
+
 /** Scope selectors per role (shiki applies TextMate's most-specific-wins rule). */
 const SCOPES: Array<[Role | undefined, string[]]> = [
   ["code_comment", ["comment", "punctuation.definition.comment"]],
@@ -163,17 +196,36 @@ function highlighter(): Promise<HighlighterCore | undefined> {
   created ??= (async () => {
     try {
       return await (factory ?? createDefault)();
-    } catch {
+    } catch (e) {
+      // Every block is then plain, which would otherwise look like a bug in the colours.
+      failed = (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 200) || "unknown error";
+      notify?.(failed);
       return undefined;
     }
   })();
   return created;
 }
 
+let failed: string | undefined;
+let notify: ((reason: string) => void) | undefined;
+
+/**
+ * Calls `fn` once with the reason if the highlighter couldn't be made (at once if it already
+ * couldn't), so the screen can say code is shown plain. `undefined` removes the listener.
+ */
+export function onHighlightFailure(fn: ((reason: string) => void) | undefined): void {
+  notify = fn;
+  if (fn && failed !== undefined) {
+    notify = undefined;
+    fn(failed);
+  }
+}
+
 /** Tests: replace how the highlighter is made (undefined: the real one), and forget all results. */
 export function _setHighlighterFactory(f: Factory | undefined): void {
   factory = f;
   created = undefined;
+  failed = undefined;
   cache.clear();
   streamCache.clear();
   recent.length = 0;
@@ -249,11 +301,13 @@ async function tokenize(h: HighlighterCore, code: string, lang: Grammar): Promis
       continue;
     }
     // A grammar's regexes are compiled on first use, which eats into a line's limit: a grammar's
-    // first block gets a longer limit, and one more try.
+    // first block gets a longer limit, and one more try. A warm grammar can still meet a rule it
+    // hasn't compiled yet (`const` after `let`: the line then came out plain, and was kept so), so
+    // a line that ran out of time gets one more try with the long limit; the regexes it compiled
+    // stay compiled. A crafted line still costs at most both limits, inside the block's budget.
     const cold = !warmed.get(h)?.has(lang);
-    const limit = cold ? COLD_LINE_LIMIT_MS : LINE_LIMIT_MS;
-    let r = grammar.tokenizeLine2(line, state, limit);
-    if (r.stoppedEarly && cold) r = grammar.tokenizeLine2(line, state, limit);
+    let r = grammar.tokenizeLine2(line, state, cold ? COLD_LINE_LIMIT_MS : LINE_LIMIT_MS);
+    if (r.stoppedEarly) r = grammar.tokenizeLine2(line, state, COLD_LINE_LIMIT_MS);
     state = r.ruleStack;
     out.push(r.stoppedEarly ? [seg(line)] : toLine(line, r.tokens, colorMap));
   }

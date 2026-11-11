@@ -4,6 +4,7 @@ import { resolveParams } from "../../../src/engine/params";
 import { isOllamaCloud } from "../../../src/engine/providers";
 import type { GenParams, ProviderConfig, Settings } from "../../../src/engine/types";
 import type { LoadedConfig } from "./load";
+import type { ZSettings } from "../settings/schema";
 import type { CliState, ModelRef } from "./state";
 
 /** Local context windows below this get a warning: too small for reading files and running tools. */
@@ -18,7 +19,7 @@ function has(cfg: LoadedConfig, providerId: string | undefined, modelId: string 
 const SETTINGS_ID = "settings:";
 
 /** `<provider name or id>/<model id>`; model ids may contain "/" themselves, so every split is tried. */
-function fromFlag(cfg: LoadedConfig, flag: string): ModelRef | undefined {
+export function resolveModelName(cfg: LoadedConfig, flag: string): ModelRef | undefined {
   for (let i = flag.indexOf("/"); i > 0; i = flag.indexOf("/", i + 1)) {
     const who = flag.slice(0, i).trim().toLowerCase();
     const modelId = flag.slice(i + 1).trim();
@@ -33,17 +34,23 @@ function fromFlag(cfg: LoadedConfig, flag: string): ModelRef | undefined {
   return undefined;
 }
 
+/** The settings' `small_model` (summaries, titles): undefined when unset or naming nothing available. */
+export function smallModelOf(cfg: LoadedConfig, settings: ZSettings): ModelRef | undefined {
+  const name = settings.small_model?.trim();
+  return name ? resolveModelName(cfg, name) : undefined;
+}
+
 /**
- * Launch model: `--model <provider>/<model>` (undefined when it names nothing known), else the
+ * Launch model:`--model <provider>/<model>` (undefined when it names nothing known), else the
  * settings files' `model`, else the model last used in the terminal, else the desktop default,
  * else the first enabled model. A settings `model` that names nothing available (its provider was
  * hidden, skipped or not trusted) falls through, with one `notice` saying so.
  */
 export function pickModel(cfg: LoadedConfig, state: CliState, flag?: string, notice?: (text: string) => void): ModelRef | undefined {
-  if (flag !== undefined) return fromFlag(cfg, flag);
+  if (flag !== undefined) return resolveModelName(cfg, flag);
   const wanted = cfg.settingsModel;
   if (wanted) {
-    const found = fromFlag(cfg, wanted.name);
+    const found = resolveModelName(cfg, wanted.name);
     if (found) return found;
     const next = fallback(cfg, state);
     if (next && notice) notice(`Model "${wanted.name}" from ${wanted.source} isn't available; using ${modelName(cfg, next)}.`);
