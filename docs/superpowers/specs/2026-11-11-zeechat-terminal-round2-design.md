@@ -1,6 +1,6 @@
 # ZeeChat in the terminal, round 2: design
 
-Date: 2026-11-11. Status: awaiting approval (providers-in-settings decided by the user).
+Date: 2026-11-11. Status: approved by the user 2026-11-11.
 Builds on: `docs/superpowers/specs/2026-11-11-zeechat-terminal-design.md` (round 1, shipped
 to `feat/app` as 7f4615c). Everything round 1 promised still holds unless this document
 says otherwise.
