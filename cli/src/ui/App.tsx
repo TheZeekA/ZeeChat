@@ -94,6 +94,8 @@ export interface AppProps {
   notices?: string[];
   /** Shown when they arrive (MCP servers that failed to start). */
   laterNotices?: Promise<string[]>;
+  /** Masks known secrets in text from outside (the highlighter's failure reason). */
+  mask?: (text: string) => string;
   /** `/permissions`: the gate's active rules, and removing a saved one. */
   permissions?: { list(): ListedRule[]; remove(rule: ListedRule): Promise<void> };
   /** The slash commands: built-ins and custom ones (default: the built-ins). */
@@ -304,8 +306,9 @@ export function App(props: AppProps) {
 
   // If code highlighting can't start, every code block and diff is plain: say so once.
   useEffect(() => {
-    onHighlightFailure((reason) => addNotice(`Code highlighting isn't available: ${reason}`, "warn"));
+    onHighlightFailure((reason) => addNotice(`Code highlighting isn't available: ${props.mask ? props.mask(reason) : reason}`, "warn"));
     return () => onHighlightFailure(undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addNotice]);
 
   useEffect(() => {
