@@ -96,7 +96,7 @@ const forest = theme("forest", {
   accent: v("#5FD068", "#1E6B2A"),
   text: v("#DDE8D5", "#14210F"),
   muted: v("#B0BFA6", "#34402C"),
-  border: v("#3A5233", "#B5C9A8"),
+  border: v("#4A6342", "#B5C9A8"),
   user: v("#B8E6A0", "#1E4A12"),
   assistant: v("#DDE8D5", "#14210F"),
   thinking: v("#B0BFA6", "#34402C"),
