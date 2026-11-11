@@ -39,6 +39,23 @@ describe("built-in themes", () => {
     expect(failures).toEqual([]);
   });
 
+  it("rules, accents and code colours never vanish into the console background in 16 colours", () => {
+    // Background roles (diff_*_bg, selection) may map to the background; nothing drawn as text or a line may.
+    const drawn = ROLES.filter((r) => !r.endsWith("_bg") && r !== "selection");
+    const backgroundName: Record<Background, string> = { dark: "black", light: "brightWhite" };
+    const failures: string[] = [];
+    for (const t of BUILTIN_THEMES) {
+      for (const bg of ["dark", "light"] as const) {
+        for (const role of drawn) {
+          const c = roleColor(t, role, bg);
+          if (c === undefined) continue;
+          if (ansiName(toDepth(c, 16)) === backgroundName[bg]) failures.push(`${t.name}.${role} (${bg}): ${c} → ${toDepth(c, 16)}`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
   it("are readable in full colour too", () => {
     const failures: string[] = [];
     for (const t of BUILTIN_THEMES) {
