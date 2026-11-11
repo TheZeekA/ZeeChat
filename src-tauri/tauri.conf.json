@@ -67,12 +67,13 @@
     "resources": {
       "../cli/dist/zeechat.exe": "cli/zeechat.exe",
       "target/release/zeechat-host.exe": "cli/zeechat-host.exe",
-      "../cli/schema/zeechat-terminal-settings.schema.json": "cli/zeechat-terminal-settings.schema.json"
+      "../cli/schema/zeechat-terminal-settings.schema.json": "cli/zeechat-terminal-settings.schema.json",
+      "../cli/dist/zeechat-guide.html": "cli/zeechat-guide.html"
     },
     "windows": {
       "wix": {
         "fragmentPaths": ["installer/path.wxs"],
-        "componentRefs": ["ZeeChatCliPath"]
+        "componentRefs": ["ZeeChatCliPath", "ZeeChatGuideShortcut"]
       },
       "nsis": {
         "installMode": "perMachine",

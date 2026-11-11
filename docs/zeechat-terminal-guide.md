@@ -4,6 +4,14 @@ This guide covers `zeechat`, the coding agent that comes with ZeeChat for Window
 
 Everything here describes the version in this repository. Features that are planned but not built yet are listed only in [Coming later](#16-coming-later).
 
+**Opening this guide.** ZeeChat installs it as a web page that works offline, with a contents sidebar, a search box and light and dark looks. To open it in your browser:
+
+- type `/guide` inside `zeechat`,
+- run `zeechat --guide` in any terminal (it also prints where the file is),
+- or open **ZeeChat Terminal Guide** from the Start menu (the installer's last page also offers to open it).
+
+The file is `zeechat-guide.html` in the `cli` folder of the ZeeChat install folder. When it can't be found, `/guide` opens this guide on GitHub instead.
+
 ---
 
 ## Contents
@@ -104,6 +112,7 @@ zeechat config path [--config <path>]
 | `--config <path>` | Uses this settings file instead of the project's own. A relative path is taken from the current folder. |
 | `-c`, `--continue` | Carries on the most recent session of this folder (see [Sessions](#sessions-carrying-on-later)). |
 | `--session <id>` | Carries on that session. The start of its id is enough (at least 6 characters, and only one session may match). Not together with `-c`. |
+| `--guide` | Opens this guide in your browser and prints where it is, then exits. Works without an interactive terminal. |
 | `-v`, `--version` | Prints the version and exits. |
 | `-h`, `--help` | Prints the usage and exits. |
 
@@ -202,7 +211,7 @@ From top to bottom the screen has four parts: the **header**, the **transcript**
   - git is found on the PATH,
   - the repository's own git settings contain only common, harmless sections (no filters, includes, partial-clone or unknown sections, which could make git run programs).
 
-  Otherwise the branch shows without a mark. This is on purpose: running git in a copied repository can run programs that repository brings with it. See [Troubleshooting](#the-git-mark--is-missing).
+  Otherwise the branch shows without a mark. This is on purpose: running git in a copied repository can run programs that repository brings with it. See [Troubleshooting](#the-git-mark----is-missing).
 - **`build`** is the name of the agent in use: `build`, `plan` (read-only), or one of your own (see [Agents](#agents-build-plan-and-your-own)). Each has its own colour.
 - The header is refreshed after every reply.
 
@@ -214,7 +223,7 @@ A new session starts with the ZeeChat logo (or just `◆ ZeeChat` in windows nar
 - **Instructions**: the project instruction files in use (see [Project instructions](#7-project-instructions-agentsmd)),
 - **MCP servers**: the MCP servers that started,
 - **Settings**: how many providers came from the settings file,
-- five tips: `/ commands`, `@ files`, `Shift+Tab plan mode`, `/theme looks`, `Ctrl+C twice to quit`.
+- six tips: `/ commands`, `@ files`, `Shift+Tab plan mode`, `/theme looks`, `/guide user guide`, `Ctrl+C twice to quit`.
 
 Any warnings from your settings files appear as notices just below.
 
@@ -470,6 +479,7 @@ Type a command at the start of the message box and press Enter. Commands are not
 | `/config` | Shows the settings in effect and lets you open your settings files in your editor and reload them. See [/config](#the-config-view). |
 | `/config reload` | Rereads the settings files straight away (same as `r` in `/config`). |
 | `/help` | Lists the built-in commands, your custom commands, and the keys in effect. |
+| `/guide` | Opens this guide in your browser (the copy installed with ZeeChat, or the one on GitHub when that isn't found) and shows where it is. |
 | `/exit` (or `/quit`) | Quits. |
 
 Your own commands appear after these (see [Custom commands](#11-custom-commands)).
@@ -2072,6 +2082,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `zeechat --session <id>` | Carry on that session (6+ characters of its id). |
 | `zeechat config init [--project]` | Write a starter settings file (yours / this folder's). |
 | `zeechat config path` | Show which settings files are in effect. |
+| `zeechat --guide` | Open this guide in your browser. |
 | `zeechat --version` / `--help` | Version / usage. |
 
 ### Keys
@@ -2111,6 +2122,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `/config` | Settings in effect; `e` `p` edit, `r` reload |
 | `/config reload` | Reread the settings |
 | `/help` | Commands and keys |
+| `/guide` | This guide, in your browser |
 | `/exit`, `/quit` | Quit |
 
 ### Files

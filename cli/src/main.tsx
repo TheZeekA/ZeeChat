@@ -20,6 +20,7 @@ import { loadConfig, type LoadedConfig } from "./config/load";
 import { agentConvParams, modelName, pickModel, smallModelOf } from "./config/model";
 import { settingsOrigins } from "./config/settingsProviders";
 import { CliState, type ModelRef } from "./config/state";
+import { guideNotice, openUserGuide } from "./guide";
 import { HostClient, hostExePath, type HostError } from "./host/client";
 import { loadInstructionsSync } from "./instructions/load";
 import { Gate } from "./permissions/gate";
@@ -271,6 +272,11 @@ async function main(argv: string[]): Promise<number> {
   }
   if (args.kind === "help") {
     process.stdout.write(USAGE);
+    return 0;
+  }
+  if (args.kind === "guide") {
+    // No terminal or backend needed: print where it is and open it.
+    process.stdout.write(`${clean(guideNotice(await openUserGuide()))}\n`);
     return 0;
   }
   if (args.kind === "error") {

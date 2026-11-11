@@ -42,6 +42,11 @@ describe("parseArgs", () => {
     expect(USAGE).not.toContain("check-settings");
   });
 
+  it("opens the user guide for --guide (listed in the help)", () => {
+    expect(parseArgs(["--guide"])).toEqual({ kind: "guide" });
+    expect(USAGE).toContain("--guide");
+  });
+
   it("prints help for --help and -h", () => {
     expect(parseArgs(["--help"])).toEqual({ kind: "help" });
     expect(parseArgs(["-h"])).toEqual({ kind: "help" });
