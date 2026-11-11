@@ -57,6 +57,8 @@ export interface SessionLike {
   readonly id?: string;
   /** The project instruction files in effect (the welcome view lists them). */
   readonly instructionFiles?: string[];
+  /** `/export`: writes the session as Markdown into the folder; the notice text. */
+  exportMarkdown?(): Promise<string>;
   /** `@file` mentions resolved for a turn on `model` (default: the session's); see resolveMentions. */
   attach?(paths: string[], model?: ModelRef): Promise<{ parts: Part[]; notices: string[]; labels: string[] }>;
 }
@@ -561,6 +563,7 @@ export function App(props: AppProps) {
       else setConfigLines(cfg.lines());
     },
     sendPrompt: (text, shown) => send(text, shown),
+    exportSession: async () => (await session.current!.exportMarkdown?.()) ?? "Export isn't available here.",
     commands,
     keys: {
       submit: keyLabel(keybinds.submit.spec),

@@ -24,6 +24,7 @@ import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
 import { resolveMentions, type ResolvedMentions } from "../mentions/resolve";
 import { maskSecrets } from "../settings/mask";
+import { exportSession } from "../sessions/export";
 import { SESSION_SCHEMA_VERSION, type StoredSession } from "../sessions/store";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import type { ZSettings } from "../settings/schema";
@@ -282,6 +283,22 @@ export class AgentSession {
     } finally {
       if (this.abort === abort) this.abort = undefined;
     }
+  }
+
+  /** `/export`: the session as Markdown in the project folder, asked like an edit. Returns the notice text. */
+  async exportMarkdown(): Promise<string> {
+    await this.running;
+    return exportSession({
+      folder: this.opts.folder,
+      gate: this.gate,
+      id: this.id,
+      title: this._title,
+      createdAt: this.createdAt,
+      providerId: this.model.providerId,
+      modelId: this.model.modelId,
+      messages: this.messages,
+      mask: (t) => this.mask(t),
+    });
   }
 
   private mask(text: string): string {
