@@ -228,15 +228,18 @@ export interface KeyInfo {
 
 /**
  * For prompts: a key that is typing, not answering - text (typed, typed-ahead or pasted) other than
- * one lone digit, Backspace, or a new line. Prompts go back to their safe choice on it.
+ * one lone digit, Backspace, or a new line. Prompts go back to their safe choice on it. While a
+ * prompt is already in its "typed" state (`typed`), a lone digit and Tab count as typing too, so
+ * "step 1" or a tab-completion can't pick an option: only Up/Down end that state (ruling R18).
  */
-export function isTyping(k: Key, alone: boolean): boolean {
-  if (k.kind === "text") return !(alone && !k.paste && /^[1-9]$/.test(k.text));
+export function isTyping(k: Key, alone: boolean, typed = false): boolean {
+  if (k.kind === "text") return typed || !(alone && !k.paste && /^[1-9]$/.test(k.text));
+  if (k.kind === "tab") return typed;
   return k.kind === "backspace" || k.kind === "newline" || k.kind === "clearline";
 }
 
-/** Shown by a prompt in its "typed" state (ruling R17): Enter answers nothing until the selection moves. */
-export const typedHint = (g: { up: string; down: string }) => `Your typing went to this prompt. Choose with ${g.up}/${g.down} (or a number), then Enter.`;
+/** Shown by a prompt in its "typed" state (rulings R17, R18): Enter answers nothing until Up/Down moves the selection. */
+export const typedHint = (g: { up: string; down: string }) => `Your typing went to this prompt. Choose with ${g.up}/${g.down}, then Enter.`;
 
 /** Calls `handler` with every key while `active` (raw mode on meanwhile). */
 export function useKeys(handler: (k: Key, info: KeyInfo) => void, active = true): void {

@@ -92,12 +92,69 @@ describe("PermissionPrompt", () => {
     await tick();
     expect(onAnswer).not.toHaveBeenCalled();
     expect(lastFrame()).toContain("Your typing went to this prompt.");
-    stdin.write("1");
+    stdin.write("\x1b[B");
+    await tick();
+    stdin.write("\x1b[A");
     await tick(150);
     expect(lastFrame()).not.toContain("Your typing went to this prompt.");
     stdin.write("\r");
     await tick();
     expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+  });
+
+  it('slow type-ahead ending in a digit ("step 2") then Enter answers nothing; an arrow then Enter answers', async () => {
+    const onAnswer = vi.fn();
+    const { stdin, lastFrame } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
+    await tick(150);
+    for (const ch of "step 2") {
+      stdin.write(ch);
+      await tick(150);
+    }
+    expect(lastFrame()).toContain("> 1. Allow once");
+    stdin.write("\r");
+    await tick();
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("Your typing went to this prompt.");
+    stdin.write("\x1b[B");
+    await tick(150);
+    expect(lastFrame()).not.toContain("Your typing went to this prompt.");
+    expect(lastFrame()).toContain("> 2. Always allow");
+    stdin.write("\r");
+    await tick();
+    expect(onAnswer).toHaveBeenCalledWith({ option: "always" });
+  });
+
+  it("Tab after typing is more typing: Enter still answers nothing", async () => {
+    const onAnswer = vi.fn();
+    const { stdin, lastFrame } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} guardMs={0} />);
+    await tick(150);
+    stdin.write("x");
+    await tick(150);
+    stdin.write("\t");
+    await tick(150);
+    expect(lastFrame()).toContain("> 1. Allow once");
+    stdin.write("\r");
+    await tick();
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("Your typing went to this prompt.");
+  });
+
+  it("typing in the reason box shows no hint and Enter there still denies", async () => {
+    const onAnswer = vi.fn();
+    const { stdin, lastFrame } = render(<PermissionPrompt request={shell(false)} width={80} onAnswer={onAnswer} guardMs={0} />);
+    await tick(150);
+    stdin.write("3");
+    await tick(30);
+    stdin.write("\r");
+    await tick(30);
+    for (const ch of "no 1") {
+      stdin.write(ch);
+      await tick(30);
+    }
+    expect(lastFrame()).not.toContain("Your typing went to this prompt.");
+    stdin.write("\r");
+    await tick();
+    expect(onAnswer).toHaveBeenCalledWith({ option: "deny", reason: "no 1" });
   });
 
   it("Enter without typing first still answers the opening default", async () => {
@@ -212,9 +269,14 @@ describe("PermissionPrompt", () => {
       await tick(20);
     }
     expect(onAnswer).not.toHaveBeenCalled();
+    // Typed state: a digit is more typing (R18); only an arrow makes Enter answer.
     stdin.write("2");
     await tick(150);
+    stdin.write("\r");
+    await tick(20);
     expect(onAnswer).not.toHaveBeenCalled();
+    stdin.write("\x1b[B");
+    await tick(150);
     stdin.write("\r");
     await tick(20);
     expect(onAnswer).toHaveBeenCalledWith({ option: "always" });
@@ -437,6 +499,23 @@ describe("PermissionPrompt", () => {
       expect(frame).not.toContain("+new40");
       expect(frame).not.toContain("Allow all edits");
       expect(frame).toMatch(/\/41 lines/);
+    });
+
+    it("typing never cuts a detail that just fits", async () => {
+      // The longest detail that fits uncut in 14 rows.
+      let n = 1;
+      while (!(render(<PermissionPrompt request={long(n + 1)} width={80} maxRows={14} onAnswer={() => {}} />).lastFrame() ?? "").includes("PgUp/PgDn")) n++;
+      const { stdin, lastFrame } = render(<PermissionPrompt request={long(n)} width={80} maxRows={14} onAnswer={() => {}} guardMs={0} />);
+      expect(lastFrame()).not.toContain("PgUp/PgDn");
+      expect(lastFrame()).toContain("1. Allow once");
+      await tick(150);
+      stdin.write("x");
+      await tick(30);
+      expect(lastFrame()).toContain("Your typing went to this prompt.");
+      expect(lastFrame()).not.toContain("PgUp/PgDn");
+      expect(lastFrame()).toContain("1. Allow once");
+      expect(lastFrame()).toContain(`echo line${n}`);
+      expect((lastFrame() ?? "").split("\n").length).toBeLessThanOrEqual(14);
     });
 
     it("needs no scrolling when everything fits", () => {

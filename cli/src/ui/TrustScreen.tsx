@@ -3,8 +3,8 @@
 // Trust, Use safe settings only (the default) and Show the file. Keys follow PermissionPrompt's
 // rules: nothing counts for PROMPT_GUARD_MS after it appears, Enter only as a key of its own (not
 // an auto-repeat), a digit only moves the selection, and any other typing or pasting puts it back
-// on Use safe settings only and makes Enter answer nothing (with a hint) until the selection is
-// moved on purpose (ruling R17). Ctrl+C cancels at once.
+// on Use safe settings only and makes Enter answer nothing (with a hint) until Up/Down moves the
+// selection (rulings R17, R18; digits and Tab meanwhile count as typing). Ctrl+C cancels at once.
 
 import { Box } from "ink";
 import { useEffect, useState } from "react";
@@ -41,7 +41,7 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   const g = useGlyphs();
   const theme = useTheme();
   const [sel, setSel] = useState(DEFAULT);
-  // Typed at: Enter does nothing until the selection is moved (arrows, Tab or a digit).
+  // Typed at: Enter does nothing until Up/Down moves the selection (ruling R18).
   const [typed, setTyped] = useState(false);
   const move = (next: number | ((s: number) => number)) => {
     setTyped(false);
@@ -65,8 +65,9 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
     if (k.kind === "enter" && heldEnter(now, inGuard)) return;
     if (inGuard) return;
     // Typing (anything but a lone digit) means the keys were meant for a message: back to the safe
-    // choice, so the Enter that ends "1. fix the build" can't trust the folder.
-    if (isTyping(k, alone)) {
+    // choice, so the Enter that ends "1. fix the build" can't trust the folder. Once typed, a digit
+    // or Tab is more typing ("step 1" must not pick Trust); only Up/Down end it (ruling R18).
+    if (isTyping(k, alone, typed)) {
       setSel(DEFAULT);
       setTyped(true);
       return;
