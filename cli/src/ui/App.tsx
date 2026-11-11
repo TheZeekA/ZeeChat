@@ -781,8 +781,8 @@ export function App(props: AppProps) {
   const welcome = useMemo(() => {
     if (!fresh) return [];
     const extras = { instructions: instructionFiles ?? [], mcp: mcpNames, providers };
-    return welcomeLines({ width, model: modelLabel, folder, extras }, g).flatMap((l) => wrapLine(l, width));
-  }, [fresh, width, modelLabel, folder, instructionFiles, mcpNames, providers, g]);
+    return welcomeLines({ width, model: modelLabel, folder, extras, agentKey: keyLabel(keybinds.agent_cycle.spec) }, g).flatMap((l) => wrapLine(l, width));
+  }, [fresh, width, modelLabel, folder, instructionFiles, mcpNames, providers, g, keybinds]);
   const { focus, flipped } = blockFocus;
   const { tick, elapsed } = shells;
   // A code block's highlighting arrives after it is first drawn (plain): draw again then.
@@ -994,7 +994,7 @@ export function App(props: AppProps) {
       </Box>
       {inputRule}
       <Box paddingX={1}>
-        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} nextAgent={nextAgentName} cycleKey={keyLabel(keybinds.agent_cycle.spec)}limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
+        <Footer width={width} used={used} stopKey={keyLabel(keybinds.stop.spec)} nextAgent={nextAgentName} cycleKey={keyLabel(keybinds.agent_cycle.spec)} limit={contextLimit(model)} hint={hint ?? (scrolled ? "Scrolled up · PgDn to follow" : undefined)} />
       </Box>
     </Box>
   );

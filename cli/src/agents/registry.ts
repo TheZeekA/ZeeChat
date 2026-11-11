@@ -222,3 +222,14 @@ export async function loadAgents(opts: LoadAgentsOptions): Promise<{ agents: Age
   }
   return { agents: [...builtins, ...custom.values()], warnings };
 }
+
+/**
+ * Settings `default_agent` against the agents loaded: a name that isn't a primary agent gives a
+ * start warning and `agent: "build"` to start the session in (so the session doesn't warn again).
+ */
+export function checkDefaultAgent(agents: AgentDef[], wanted: string | undefined): { agent?: string; warning?: string } {
+  if (wanted === undefined) return {};
+  const n = wanted.trim().toLowerCase();
+  if (primaryAgents(agents).some((a) => a.name === n)) return {};
+  return { agent: "build", warning: `default_agent "${wanted}" isn't an agent here; using build.` };
+}
