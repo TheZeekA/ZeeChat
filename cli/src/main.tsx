@@ -20,6 +20,7 @@ import { loadConfig, type LoadedConfig } from "./config/load";
 import { agentConvParams, modelName, pickModel, smallModelOf } from "./config/model";
 import { settingsOrigins } from "./config/settingsProviders";
 import { CliState, type ModelRef } from "./config/state";
+import { guideNotice, openUserGuide } from "./guide";
 import { HostClient, hostExePath, type HostError } from "./host/client";
 import { loadInstructionsSync } from "./instructions/load";
 import { Gate } from "./permissions/gate";
@@ -271,6 +272,11 @@ async function main(argv: string[]): Promise<number> {
   }
   if (args.kind === "help") {
     process.stdout.write(USAGE);
+    return 0;
+  }
+  if (args.kind === "guide") {
+    // No terminal or backend needed: print where it is and open it.
+    process.stdout.write(`${clean(guideNotice(await openUserGuide()))}\n`);
     return 0;
   }
   if (args.kind === "error") {
@@ -720,6 +726,7 @@ async function main(argv: string[]): Promise<number> {
           timestamps: settings.tui?.timestamps ?? false,
           showThinking: settings.tui?.show_thinking ?? "collapsed",
           diffStyle: settings.tui?.diff_style ?? "unified",
+          textWidth: settings.tui?.text_width ?? 100,
         },
       };
     },
@@ -751,6 +758,7 @@ async function main(argv: string[]): Promise<number> {
         welcome={welcome}
         showThinking={startTui.show_thinking ?? "collapsed"}
         diffStyle={startTui.diff_style ?? "unified"}
+        textWidth={startTui.text_width ?? 100}
         keybinds={keybinds}
         {...(startTui.scroll_speed !== undefined ? { scrollSpeed: startTui.scroll_speed } : {})}
         timestamps={startTui.timestamps ?? false}

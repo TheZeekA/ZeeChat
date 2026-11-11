@@ -19,6 +19,6 @@ export default defineConfig({
   test: {
     name: "cli",
     environment: "node",
-    include: ["src/**/*.test.{ts,tsx}"],
+    include: ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"],
   },
 });

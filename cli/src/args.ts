@@ -1,5 +1,6 @@
 // The command line: `zeechat [--model <provider>/<model>] [--theme <name>] [--config <path>]`,
-// `zeechat config init [--project]`, `zeechat config path`, `zeechat --version`, `zeechat --help`.
+// `zeechat config init [--project]`, `zeechat config path`, `zeechat --guide`, `zeechat --version`,
+// `zeechat --help`.
 
 // Hidden (not in USAGE): `--check-settings` loads the settings files, prints their warnings and the
 // folder's trust status, and exits, without needing an interactive terminal (a build check).
@@ -8,6 +9,7 @@ export type Args =
   | { kind: "run"; model?: string; theme?: string; config?: string; continue?: true; session?: string }
   | { kind: "version" }
   | { kind: "help" }
+  | { kind: "guide" }
   | { kind: "check-settings" }
   | { kind: "config-init"; project: boolean }
   | { kind: "config-path"; config?: string }
@@ -26,6 +28,7 @@ export const USAGE = [
   "  --config <path>              use this settings file instead of the project's",
   "  -c, --continue               carry on the last session in this folder",
   "  --session <id>               carry on this session (the start of its id is enough)",
+  "  --guide                      open the user guide in your browser",
   "  -v, --version                print the version",
   "  -h, --help                   print this help",
   "",
@@ -81,6 +84,7 @@ export function parseArgs(argv: string[]): Args {
     const a = argv[i];
     if (a === "--version" || a === "-v") return { kind: "version" };
     if (a === "--help" || a === "-h") return { kind: "help" };
+    if (a === "--guide") return { kind: "guide" };
     if (a === "--check-settings") return { kind: "check-settings" };
     if (a === "--continue" || a === "-c") {
       run.continue = true;

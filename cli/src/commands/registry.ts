@@ -10,6 +10,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { guideNotice, openUserGuide } from "../guide";
 import { INIT_PROMPT } from "../instructions/load";
 import type { ZSettings } from "../settings/schema";
 import { fileRefInside } from "../settings/substitute";
@@ -49,6 +50,8 @@ export interface CommandCtx {
   commands: CommandDef[];
   /** The keys in effect (settings `keybinds`), for /help's key lines. */
   keys?: HelpKeys;
+  /** `/guide`: opens the user guide; the notice text. Default: the real browser (cli/src/guide.ts). */
+  openGuide?: () => Promise<string>;
 }
 
 /** /help's key names (`keyLabel` of each spec). */
@@ -83,7 +86,7 @@ export interface CommandDef {
 /** Built-in names a custom command can never take: this phase's and the ones later phases add. */
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions", "auto",
-  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "exit", "quit",
+  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit",
 ]);
 
 /** Other names for a built-in. */
@@ -125,6 +128,9 @@ export function builtinCommands(): CommandDef[] {
       ctx.showConfig(sub === "reload");
     }),
     b("help", "show this help", (_a, ctx) => ctx.notice(helpText(ctx.commands, ctx.keys))),
+    b("guide", "open the user guide in your browser", async (_a, ctx) =>
+      ctx.notice(await (ctx.openGuide ?? (async () => guideNotice(await openUserGuide())))()),
+    ),
     b("exit", "quit", (_a, ctx) => ctx.exit()),
   ];
 }
@@ -148,6 +154,7 @@ export function helpText(commands: CommandDef[], keys: HelpKeys = DEFAULT_HELP_K
     ...builtin.map(row),
     ...(custom.length ? ["Custom commands:", ...custom.map(row)] : []),
     ...keysHelp(keys),
+    "Full guide: /guide (opens in your browser)",
   ].join("\n");
 }
 

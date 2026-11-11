@@ -1,5 +1,5 @@
 // The welcome view that fills an empty transcript: the logo (block letters from 60 columns, else
-// the plain name), the folder and model, one line per loaded extra, and five tips.
+// the plain name), the folder and model, one line per loaded extra, and six tips.
 
 import { middleTruncate } from "./Header";
 import { StyledLines, clean, seg, textWidth, truncate, type Line } from "./lines";
@@ -50,6 +50,7 @@ const tips = (agentKey: string): Array<[key: string, what: string]> => [
   ["@", "files"],
   [agentKey, "plan mode"],
   ["/theme", "looks"],
+  ["/guide", "user guide"],
   ["Ctrl+C", "twice to quit"],
 ];
 

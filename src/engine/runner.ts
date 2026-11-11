@@ -68,6 +68,10 @@ import type {
  */
 export const MAX_TOOL_ROUNDS = 8;
 
+/** An empty reply that stopped at its output limit (RunnerDeps.retryEmptyReply only). */
+export const OUT_OF_TOKENS_MESSAGE =
+  "The model used its whole output limit (max_tokens) before writing a reply, usually on thinking. Raise the model's max tokens in the desktop app (Settings → Models), or ask for a smaller step.";
+
 /** Sent once after the tool results when a tool round came back empty (RunnerDeps.retryEmptyReply). */
 export const CONTINUE_NOTE = "Please continue: use the tool results above to carry on with the task, or answer if you have what you need.";
 /** Rounds with malformed tool calls (bad JSON, unknown tool, invalid arguments) the model may retry per turn. */
@@ -770,6 +774,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     }
     // Nothing at all (no text, reasoning or calls) would leave a blank reply. Finalization explains its own.
     if (!finalizing && !sawToolCall && !textPart && !reasoningPart) {
+      // Out of output tokens (hidden thinking can use them all): asking again would hit the same cap.
+      const outOfTokens = finishReason === "max_tokens" || finishReason === "length";
+      if (deps.retryEmptyReply && outOfTokens) return { end: await finish({ error: OUT_OF_TOKENS_MESSAGE, finishReason: "error" }) };
       if (deps.retryEmptyReply && round > 1 && !nudged) return streamRound(round, finalizing, overflowRetried, true);
       const why = deps.retryEmptyReply && finishReason !== "end_turn" && finishReason !== "stop" ? ` (stop reason: ${finishReason})` : "";
       return { end: await finish({ error: why ? `${EMPTY_REPLY_MESSAGE.replace(/.$/, "")}${why}.` : EMPTY_REPLY_MESSAGE, finishReason: "error" }) };
