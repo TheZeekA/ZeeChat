@@ -15,6 +15,10 @@ import type { Decision, PermissionGate, PromptAnswer } from "../permissions/type
 import type { LoadedConfig } from "../config/load";
 import { startMcp, stopMcp } from "./mcp";
 import { AgentSession, sessionDir, type SessionUi } from "./session";
+import { windowsPowerShellPath } from "../tools/shell";
+
+/** The shell by absolute path (a bare name is refused: R19). */
+const PS = windowsPowerShellPath();
 
 let tmp: string;
 let folder: string;
@@ -59,7 +63,7 @@ function config(tools?: boolean, settings: Record<string, unknown> = {}): Loaded
   return {
     settings: normalizeSettings({
       tools: { calculator: { enabled: false } },
-      mcpServers: [{ id: "srv", name: "Server", command: "srv.exe", args: [], env: {}, envKeys: ["TOKEN"], enabled: true }],
+      mcpServers: [{ id: "srv", name: "Server", command: "C:\\fake\\srv.exe", args: [], env: {}, envKeys: ["TOKEN"], enabled: true }],
       ...settings,
     }),
     providers: [{ cfg: cfg(tools), apiKey: "sk-test" }],
@@ -115,7 +119,7 @@ function session(
     config: opts.config ?? config(opts.tools),
     host: client,
     gate: opts.gate ?? fakeGate().gate,
-    shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+    shell: { exe: PS, name: "PowerShell 7" },
     model: { providerId: "p", modelId: "m" },
     dataDir,
     runTurn: opts.runTurn ?? fakeRunTurn().run,
@@ -152,6 +156,28 @@ describe("AgentSession", () => {
     expect(seen[1].systemPrompt).toBe(d.systemPrompt);
     expect(seen[1].messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
     expect(seen[1].messages[2].parentId).toBe("a1");
+    await s.dispose();
+  });
+
+  it("shell and tool_output settings reach the tools", async () => {
+    const { run, seen } = fakeRunTurn();
+    const s = new AgentSession({
+      folder,
+      config: config(),
+      host: client,
+      gate: fakeGate().gate,
+      shell: { exe: "C:\\Windows\\System32\\cmd.exe", name: "cmd.exe", family: "cmd" },
+      settings: { shell: { timeout: 45_000, env: { CI: "1" } }, tool_output: { max_lines: 99_999, max_bytes: 4096 } },
+      model: { providerId: "p", modelId: "m" },
+      dataDir,
+      runTurn: run,
+    });
+    expect(s.caps).toEqual({ maxLines: 20_000, maxBytes: 4096, shellChars: 4096 });
+    await s.send("hi", recordingUi().ui);
+    const byName = (n: string) => seen[0].tools.find((t) => t.definition.name === n)!;
+    expect(byName("shell").definition.description).toMatch(/cmd\.exe/);
+    expect(byName("shell").definition.description).toContain("Default timeout 45000 ms");
+    expect(byName("read").definition.description).toContain("up to 20000 lines");
     await s.dispose();
   });
 
@@ -195,6 +221,31 @@ describe("AgentSession", () => {
     expect(allowed.calls).toHaveLength(1);
     await s.dispose();
     await s2.dispose();
+  });
+
+  it("fetch_url and web_search ask the gate with the URL / query before running", async () => {
+    const asked: Array<[string, string]> = [];
+    const gate: PermissionGate = {
+      ...fakeGate().gate,
+      askTool: async (tool, subject) => {
+        asked.push([tool, subject]);
+        return { kind: "deny", text: `This action is not allowed by the user's settings (rule "${tool}" in s.json).` };
+      },
+    };
+    const { run, seen } = fakeRunTurn();
+    const s = session({ runTurn: run, gate });
+    await s.send("look", recordingUi().ui);
+    const byName = (n: string) => seen[0].tools.find((t) => t.definition.name === n)!;
+    expect(await byName("fetch_url").run({ url: " https://example.com " }, { settings: config().settings })).toBe(
+      `This action is not allowed by the user's settings (rule "fetch_url" in s.json).`,
+    );
+    expect(await byName("web_search").run({ query: "zeechat" }, { settings: config().settings })).toContain('rule "web_search"');
+    expect(asked).toEqual([
+      ["fetch_url", "https://example.com"],
+      ["web_search", "zeechat"],
+    ]);
+    expect(fake.requests.filter((r) => /fetch|search/i.test(r.cmd))).toEqual([]);
+    await s.dispose();
   });
 
   it("a server that fails to start is reported, not fatal", async () => {
@@ -243,7 +294,7 @@ describe("AgentSession", () => {
       config: config(),
       host: client,
       gate: fakeGate().gate,
-      shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+      shell: { exe: PS, name: "PowerShell 7" },
       model: { providerId: "p", modelId: "m" },
       dataDir,
       adapterFor: () => adapter,
@@ -254,6 +305,45 @@ describe("AgentSession", () => {
     expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
     const saved = JSON.parse(await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8"));
     expect(saved.messages).toEqual(JSON.parse(JSON.stringify(s.messages)));
+  });
+
+  it("provider errors echoing the key or a header value are masked on screen and in the session file", async () => {
+    const seen: Array<{ key?: string; headers?: Record<string, string> }> = [];
+    const adapter: ProviderAdapter = {
+      kind: "openai",
+      listModels: async () => [],
+      async *chat(c, k) {
+        seen.push({ key: k, headers: c.headers });
+        yield { type: "error", message: "401: bad key sk-secret-key-1 (X-Auth: hdr-value-1234, piece env-piece-777)" };
+      },
+    };
+    const base = config();
+    const withSecrets: LoadedConfig = {
+      ...base,
+      providers: [{ cfg: { ...cfg(), headers: { "X-Auth": "hdr-value-1234" } }, apiKey: "sk-secret-key-1" }],
+    };
+    const s = new AgentSession({
+      folder,
+      config: withSecrets,
+      host: client,
+      gate: fakeGate().gate,
+      shell: { exe: PS, name: "PowerShell 7" },
+      model: { providerId: "p", modelId: "m" },
+      dataDir,
+      adapterFor: () => adapter,
+      secrets: new Set(["env-piece-777"]),
+    });
+    const rec = recordingUi();
+    await s.send("hi", rec.ui);
+    await s.dispose();
+    // the provider still got the real values
+    expect(seen[0]).toEqual({ key: "sk-secret-key-1", headers: { "X-Auth": "hdr-value-1234" } });
+    const shown = JSON.stringify([rec.assistants, rec.notices]);
+    const saved = await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8");
+    for (const text of [shown, saved, JSON.stringify(s.messages)]) {
+      expect(text).toContain("••••");
+      for (const secret of ["sk-secret-key-1", "hdr-value-1234", "env-piece-777"]) expect(text).not.toContain(secret);
+    }
   });
 
   describe("stop while a permission prompt is open", () => {
@@ -285,7 +375,7 @@ describe("AgentSession", () => {
           config: config(),
           host: client,
           gate,
-          shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+          shell: { exe: PS, name: "PowerShell 7" },
           model: { providerId: "p", modelId: "m" },
           dataDir,
           adapterFor: () => adapter,
@@ -336,7 +426,7 @@ describe("AgentSession", () => {
       config: config(),
       host: client,
       gate: hanging,
-      shell: { exe: "pwsh.exe", name: "PowerShell 7" },
+      shell: { exe: PS, name: "PowerShell 7" },
       model: { providerId: "p", modelId: "m" },
       dataDir,
       adapterFor: () => adapter,
@@ -394,6 +484,65 @@ describe("AgentSession", () => {
     s.stop();
     await p;
     expect(signal?.aborted).toBe(true);
+    await s.dispose();
+  });
+
+  it("runShell (a command template's !cmd) asks the gate with the command and returns the denial text", async () => {
+    const asked: string[] = [];
+    const gate: PermissionGate = {
+      ...fakeGate().gate,
+      askShell: async (c) => {
+        asked.push(c);
+        return { kind: "deny", reason: "not now" };
+      },
+    };
+    const s = session({ gate });
+    expect(await s.runShell("git diff")).toBe("The user declined this action. Reason: not now");
+    expect(asked).toEqual(["git diff"]);
+    await s.dispose();
+  });
+
+  it("send with a model uses it for that turn only", async () => {
+    const two: LoadedConfig = { ...config(), providers: [{ cfg: { ...cfg(), models: [{ id: "m", label: "M" }, { id: "m2", label: "M2" }] }, apiKey: "sk-test" }] };
+    const { run, seen } = fakeRunTurn();
+    const s = session({ runTurn: run, config: two });
+    await s.send("one", recordingUi().ui, { model: { providerId: "p", modelId: "m2" } });
+    await s.send("two", recordingUi().ui);
+    expect(seen.map((d) => d.conv.modelId)).toEqual(["m2", "m"]);
+    expect(s.currentModel).toEqual({ providerId: "p", modelId: "m" });
+    await s.dispose();
+  });
+
+  it("attachments join the user message; attach resolves mentions with the turn model's vision", async () => {
+    const two: LoadedConfig = {
+      ...config(),
+      providers: [{ cfg: { ...cfg(), models: [{ id: "m", label: "M" }, { id: "eyes", label: "Eyes", vision: true }] }, apiKey: "sk-test" }],
+    };
+    await fs.writeFile(path.join(folder, "a.txt"), "alpha\n");
+    await fs.writeFile(path.join(folder, "p.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const { run, seen } = fakeRunTurn();
+    const s = session({ runTurn: run, config: two });
+    const blind = await s.attach(["a.txt", "p.png"]);
+    expect(blind.labels).toEqual(["a.txt (1 line)"]);
+    expect(blind.notices).toEqual(["@p.png is an image, and this model can't see images; not attached"]);
+    const eyes = await s.attach(["p.png"], { providerId: "p", modelId: "eyes" });
+    expect(eyes.parts[0]).toMatchObject({ type: "image", mime: "image/png" });
+    await s.send("look @a.txt", recordingUi().ui, { attachments: blind.parts });
+    const user = seen[0].messages[seen[0].messages.length - 1];
+    expect(user.parts).toEqual([{ type: "text", text: "look @a.txt" }, ...blind.parts]);
+    await s.dispose();
+  });
+
+  it("stop() during attach closes the open mention prompt and asks about no further mention", async () => {
+    const asked: string[] = [];
+    const gate: PermissionGate = { ...fakeGate().gate, askOutside: (_t, p) => (asked.push(p), new Promise<Decision>(() => {})) };
+    const s = session({ gate });
+    const pending = s.attach(["../a.txt", "../b.txt"]);
+    await new Promise((r) => setTimeout(r, 20));
+    s.stop();
+    const r = await pending;
+    expect(asked).toHaveLength(1);
+    expect(r.parts).toEqual([]);
     await s.dispose();
   });
 });

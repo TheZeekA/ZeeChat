@@ -1,11 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Tool, ToolContext } from "../../../src/engine/tools/types";
 import type { Decision, PermissionGate } from "../permissions/types";
 import { createFileTools, type FileToolDeps } from "./files";
+import { Gate } from "../permissions/gate";
+import { PermissionStore } from "../permissions/store";
 import { globLiteral } from "./grep";
+import { outputCaps } from "./common";
 
 let tmp: string;
 let root: string;
@@ -265,6 +268,24 @@ describe("read", () => {
     expect(big).toMatch(/\(showing lines 1–\d+ of 1000\)$/);
   });
 
+  it("tool_output limits applied and clamped", async () => {
+    expect(outputCaps(undefined)).toEqual({ maxLines: 2000, maxBytes: 256 * 1024, shellChars: 30_000 });
+    expect(outputCaps({ max_lines: 50, max_bytes: 4096 })).toEqual({ maxLines: 50, maxBytes: 4096, shellChars: 4096 });
+    expect(outputCaps({ max_lines: 999_999, max_bytes: 50_000_000 })).toEqual({ maxLines: 20_000, maxBytes: 1024 * 1024, shellChars: 1024 * 1024 });
+    expect(outputCaps({ max_lines: 10 })).toEqual({ maxLines: 10, maxBytes: 256 * 1024, shellChars: 30_000 });
+
+    await put("many.txt", Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
+    const read = createFileTools({ root, host: { invoke: noHost }, permissions: fakeGate(), caps: outputCaps({ max_lines: 5, max_bytes: 4096 }) })[0];
+    expect(read.definition.description).toContain("up to 5 lines");
+    const out = await read.run({ path: "many.txt" }, {} as ToolContext);
+    expect(out).toBe("1\tline 1\n2\tline 2\n3\tline 3\n4\tline 4\n5\tline 5\n\n(showing lines 1–5 of 30)");
+    await put("wide.txt", ("z".repeat(500) + "\n").repeat(100));
+    const small = createFileTools({ root, host: { invoke: noHost }, permissions: fakeGate(), caps: outputCaps({ max_bytes: 2000 }) })[0];
+    const wide = await small.run({ path: "wide.txt" }, {} as ToolContext);
+    expect(Buffer.byteLength(wide)).toBeLessThanOrEqual(2000 + 100);
+    expect(wide).toMatch(/\(showing lines 1–3 of 100\)$/);
+  });
+
   it("asks before reading outside the folder, and returns the denial", async () => {
     await fs.writeFile(path.join(outside, "s.txt"), "secret\n");
     const gate = fakeGate({ kind: "deny" });
@@ -278,6 +299,37 @@ describe("read", () => {
     const gate = fakeGate({ kind: "deny" });
     expect(await tools(gate).run("read", { path: "a.txt" })).toBe("1\ta");
     expect(gate.calls).toEqual([]);
+  });
+
+  it("inside the folder the read-only tools check read rules (askRead); edit and write don't", async () => {
+    const p = await put(".env", "KEY=1");
+    const seen: Array<[string, string]> = [];
+    const gate: PermissionGate = {
+      ...fakeGate(),
+      async askRead(tool, file) {
+        seen.push([tool, file]);
+        return { kind: "deny", text: "refused by rule" };
+      },
+    };
+    expect(await tools(gate).run("read", { path: ".env" })).toBe("refused by rule");
+    expect(await tools(gate).run("list", { path: "." })).toBe("refused by rule");
+    expect(seen).toEqual([
+      ["read", p],
+      ["list", root],
+    ]);
+    await tools(gate).run("write", { path: "n.txt", content: "x" });
+    expect(seen).toHaveLength(2);
+  });
+});
+
+describe("write passes its tool name to askEdit", () => {
+  it("so write rules (falling back to edit rules) apply", async () => {
+    const tools3: string[] = [];
+    const gate: PermissionGate = { ...fakeGate(), askEdit: async (_p, _d, tool) => (tools3.push(tool ?? "edit"), { kind: "allow" }) };
+    await tools(gate).run("write", { path: "n.txt", content: "x" });
+    await tools(gate).run("write", { path: "n.txt", content: "y" });
+    await tools(gate).run("edit", { path: "n.txt", old_string: "y", new_string: "z" });
+    expect(tools3).toEqual(["write", "write", "edit"]);
   });
 });
 
@@ -370,5 +422,168 @@ describe("glob and grep", () => {
     const gate = fakeGate({ kind: "deny" });
     expect(await tools(gate).run("grep", { pattern: "x", path: "..\\elsewhere" })).toBe("The user declined this action.");
     expect(gate.calls[0]).toMatchObject({ kind: "outside", a: "grep" });
+  });
+});
+
+describe("searches respect read rules", () => {
+  async function ruleGate(rules: Record<string, "allow" | "ask" | "deny">) {
+    const store = new PermissionStore(path.join(tmp, "data", "permissions.json"));
+    await store.load();
+    return new Gate(root, store, async () => ({ option: "deny" }), { layers: [{ source: "s.json", trusted: true, rules: { read: rules } }] });
+  }
+  const SEARCHED = "(Files hidden by your settings are not searched.)";
+  const LISTED = "(Files hidden by your settings are not listed.)";
+  const grepWith = (matches: Array<{ file: string; line: number; text: string }>) => (async () => ({ matches, truncated: false })) as Invoke;
+
+  it("grep over . leaves out files under a read deny or ask rule; the output is the same whether they matched or not", async () => {
+    const gate = await ruleGate({ "secrets/**": "deny", "*.pem": "ask" });
+    const visible = { file: "src/a.ts", line: 1, text: "key = 1" };
+    const withHidden = await tools(gate, grepWith([visible, { file: "secrets/k.txt", line: 1, text: "key = hunter2" }, { file: "certs/server.pem", line: 2, text: "key" }])).run("grep", { pattern: "key" });
+    const without = await tools(gate, grepWith([visible])).run("grep", { pattern: "key" });
+    expect(withHidden).toBe(`src/a.ts:1: key = 1\n\n${SEARCHED}`);
+    expect(without).toBe(withHidden);
+    // Nothing visible: also the same either way.
+    const onlyHidden = await tools(gate, grepWith([{ file: "secrets/k.txt", line: 1, text: "x" }])).run("grep", { pattern: "x" });
+    const none = await tools(gate, grepWith([])).run("grep", { pattern: "x" });
+    expect(onlyHidden).toBe(`No matches found.\n\n${SEARCHED}`);
+    expect(none).toBe(onlyHidden);
+  });
+
+  it("no note without read deny/ask rules", async () => {
+    const gate = await ruleGate({ "src/**": "allow" });
+    expect(await tools(gate, grepWith([{ file: "a.ts", line: 1, text: "x" }])).run("grep", { pattern: "x" })).toBe("a.ts:1: x");
+  });
+
+  it("glob and list leave hidden entries out with a fixed note", async () => {
+    const gate = await ruleGate({ secrets: "deny", ".env": "deny" });
+    const globOut = (files: string[]) => tools(gate, (async () => ({ files, truncated: false })) as Invoke).run("glob", { pattern: "**/*" });
+    expect(await globOut(["src/a.ts", "secrets/k.txt", "config/.env"])).toBe(`src/a.ts\n\n${LISTED}`);
+    expect(await globOut(["src/a.ts"])).toBe(`src/a.ts\n\n${LISTED}`);
+    await put("a.txt", "x");
+    const before = await tools(gate).run("list", {});
+    await put("secrets/k.txt", "x");
+    await put(".env", "x");
+    expect(await tools(gate).run("list", {})).toBe(before);
+    expect(before).toBe(`a.txt\n\n${LISTED}`);
+  });
+});
+
+describe("UNC and device paths are asked about before any file-system access", () => {
+  const UNC = "\\\\zc-no-such-host.invalid\\share\\x.txt";
+  const FS_CALLS = ["realpath", "lstat", "readlink", "stat", "readFile", "readdir", "open"] as const;
+
+  /** Records every fs call (and the prompt) in order; calls on UNC paths fail fast (never reach a network). */
+  function spyFs(events: string[]) {
+    const spies = FS_CALLS.map((name) => {
+      const real = (fs as unknown as Record<string, (...a: unknown[]) => unknown>)[name].bind(fs);
+      return vi.spyOn(fs as unknown as Record<string, (...a: unknown[]) => unknown>, name).mockImplementation((...a: unknown[]) => {
+        const p = String(a[0]);
+        events.push(`fs:${name}:${p}`);
+        if (/^[\\/]{2}/.test(p)) return Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+        return real(...a);
+      });
+    });
+    return () => spies.forEach((s) => s.mockRestore());
+  }
+
+  function orderedGate(events: string[], answer: Decision): PermissionGate {
+    return {
+      ...fakeGate(answer),
+      async askOutside(tool, p) {
+        events.push(`ask:${tool}:${p}`);
+        return answer;
+      },
+    };
+  }
+
+  for (const p of [UNC, "//zc-no-such-host.invalid/share/x.txt", "\\\\?\\UNC\\zc-no-such-host.invalid\\share\\x.txt", "\\\\.\\pipe\\x"]) {
+    it(`read ${p}: denied, no fs call at all`, async () => {
+      const events: string[] = [];
+      const restore = spyFs(events);
+      try {
+        expect(await tools(orderedGate(events, { kind: "deny" })).run("read", { path: p })).toBe("The user declined this action.");
+      } finally {
+        restore();
+      }
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatch(/^ask:read:/);
+    });
+  }
+
+  it("read of a UNC path: the prompt comes before any fs call on it", async () => {
+    const events: string[] = [];
+    const restore = spyFs(events);
+    try {
+      await tools(orderedGate(events, { kind: "allow" })).run("read", { path: UNC });
+    } finally {
+      restore();
+    }
+    expect(events[0]).toBe(`ask:read:${UNC}`);
+    expect(events.filter((e) => e.startsWith("ask:"))).toHaveLength(1);
+  });
+
+  it("..\..\ out of the folder is asked about before its real path is looked up", async () => {
+    const events: string[] = [];
+    const restore = spyFs(events);
+    try {
+      await tools(orderedGate(events, { kind: "deny" })).run("read", { path: "..\\..\\x.txt" });
+    } finally {
+      restore();
+    }
+    const ask = events.findIndex((e) => e.startsWith("ask:"));
+    expect(ask).toBeGreaterThanOrEqual(0);
+    // Only the project folder itself may be looked up before the prompt.
+    expect(events.slice(0, ask)).toEqual([`fs:realpath:${root}`]);
+    expect(events.slice(ask + 1)).toEqual([]);
+  });
+});
+
+describe("an outside path through a link is re-checked by its real target", () => {
+  const slash = (p: string) => p.split(path.sep).join("/");
+  let tools2: string;
+  let secret: string;
+  let link: string;
+
+  beforeEach(async () => {
+    tools2 = path.join(tmp, "tools");
+    secret = path.join(tmp, "ssh");
+    await fs.mkdir(tools2);
+    await fs.mkdir(secret);
+    await fs.writeFile(path.join(secret, "id_rsa"), "PRIVATE KEY\n");
+    link = path.join(tools2, "x");
+    await fs.symlink(secret, link, "junction");
+  });
+
+  async function ruleGate(rules: Record<string, "allow" | "ask" | "deny">, answer: "once" | "deny" = "deny") {
+    const store = new PermissionStore(path.join(tmp, "data", "permissions.json"));
+    await store.load();
+    const asked: string[] = [];
+    const gate = new Gate(root, store, async (req) => (asked.push(req.detail), { option: answer }), {
+      layers: [{ source: "s.json", trusted: true, rules: { read: rules } }],
+    });
+    return { gate, asked };
+  }
+
+  it("an allow rule on the link's folder doesn't beat a deny rule on the target", async () => {
+    const { gate, asked } = await ruleGate({ [`${slash(tools2)}/**`]: "allow", [`${slash(secret)}/**`]: "deny" });
+    const out = await tools(gate).run("read", { path: path.join(link, "id_rsa") });
+    expect(out).toContain("not allowed by the user's settings");
+    expect(out).not.toContain("PRIVATE KEY");
+    expect(asked).toEqual([]);
+  });
+
+  it("allowing the link asks again, naming link → target", async () => {
+    const { gate, asked } = await ruleGate({}, "once");
+    const given = path.join(link, "id_rsa");
+    const target = path.join(secret, "id_rsa");
+    expect(await tools(gate).run("read", { path: given })).toBe("1\tPRIVATE KEY");
+    expect(asked).toEqual([given, `${given} → ${target}`]);
+  });
+
+  it("a plain outside file (no link) asks only once", async () => {
+    const { gate, asked } = await ruleGate({}, "once");
+    const plain = path.join(secret, "id_rsa");
+    expect(await tools(gate).run("read", { path: plain })).toBe("1\tPRIVATE KEY");
+    expect(asked).toEqual([plain]);
   });
 });

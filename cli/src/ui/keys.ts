@@ -12,9 +12,13 @@ import { useEffect, useRef } from "react";
 export type Key =
   | { kind: "text"; text: string; paste?: boolean }
   | { kind: "enter"; trailing?: boolean }
+  /** Ctrl+J (a line feed), or Alt+Enter (`alt`). */
+  | { kind: "newline"; alt?: boolean }
+  /** Any other Ctrl+letter (lower case), for keybinds. */
+  | { kind: "ctrl"; letter: string }
   | {
       kind:
-        | "newline"
+        | "backtab"
         | "backspace"
         | "delete"
         | "left"
@@ -33,12 +37,12 @@ export type Key =
         | "clearline";
     };
 
-type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" }>["kind"];
+type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" } | { kind: "newline" } | { kind: "ctrl" }>["kind"];
 
 const SEQUENCES: Record<string, Simple> = {
   "\x1b": "escape",
   "\x1b\x1b": "escape",
-  "\x1b\r": "newline",
+  "\x1b[Z": "backtab",
   "\x1b\x7f": "backspace",
   "\x1b[3~": "delete",
   "\x1b[5~": "pageup",
@@ -70,8 +74,13 @@ export function createKeyDecoder() {
   let pasting = false;
   let buf = "";
   let pasteStart = 0;
+  // A terminal's OSC reply (main asks for the background colour with OSC 11; a late answer would
+  // otherwise be typed): "ESC ]" (as Ink splits it), "<digits>;<payload>", then BEL or "ESC \".
+  let osc: "none" | "opened" | "payload" = "none";
+  let oscStart = 0;
 
   function sequence(ev: string): Key[] {
+    if (ev === "\x1b\r") return [{ kind: "newline", alt: true }];
     const simple = SEQUENCES[ev];
     if (simple) return [{ kind: simple }];
     const arrow = /^\x1b(?:\[|O|\[1;\d+)([ABCDHF])$/.exec(ev);
@@ -116,6 +125,7 @@ export function createKeyDecoder() {
       else if (ch === "\x15") out.push({ kind: "clearline" });
       else if (ch === "\x01") out.push({ kind: "home" });
       else if (ch === "\x05") out.push({ kind: "end" });
+      else if (code >= 1 && code <= 26) out.push({ kind: "ctrl", letter: String.fromCharCode(code + 96) });
     }
     flush();
     return out;
@@ -138,6 +148,29 @@ export function createKeyDecoder() {
         buf += ev;
         return buf.length > PASTE_MAX_CHARS ? endPaste() : [];
       }
+      if (osc !== "none") {
+        const state = osc;
+        osc = "none";
+        if (now - oscStart <= PASTE_MAX_MS) {
+          if (state === "payload" && ev === "\x1b\\") return [];
+          const m = /^([0-9A-Za-z:;/]*)(\x07?)([\s\S]*)$/.exec(ev);
+          const fits = m && (state === "payload" || /^\d+;/.test(m[1]));
+          if (fits && m[2]) return m[3] ? api.decode(m[3], now) : [];
+          if (fits && !m[3]) {
+            osc = "payload";
+            return [];
+          }
+        }
+        // Not a reply after all: a lone Alt+] passes through as the key it is (decoded exactly as
+        // before OSC replies were recognised), then this event is decoded normally.
+        if (state === "opened") return [...sequence("\x1b]"), ...api.decode(ev, now)];
+        // A reply that never ended: keys again.
+      }
+      if (ev === "\x1b]") {
+        osc = "opened";
+        oscStart = now;
+        return [];
+      }
       if (ev === "\x1b[200~") {
         pasting = true;
         pasteStart = now;
@@ -151,11 +184,62 @@ export function createKeyDecoder() {
   return api;
 }
 
+/**
+ * Enters closer together than this are one held key's auto-repeat (a keyboard's repeat interval is
+ * ~33 ms; a deliberate second press takes longer).
+ */
+export const ENTER_REPEAT_MS = 100;
+
+/** When the last Enter came in, through any `useKeys` listener (the app's own is always on). */
+let lastEnter = -Infinity;
+
+export function lastEnterAt(): number {
+  return lastEnter;
+}
+
+/** Forgets every Enter so far (for tests). */
+export function forgetEnters(): void {
+  lastEnter = -Infinity;
+}
+
+/**
+ * For a view that appears while a key may be held down (a permission prompt): `held(now)` is true
+ * for an Enter that is the auto-repeat of an Enter held since before the view appeared — each one
+ * under ENTER_REPEAT_MS after the one before, the first of them from before the view (`before`,
+ * the last Enter then). `startsChain` makes this Enter the start of such a chain too (one the view
+ * ignores anyway, e.g. inside a prompt's guard time, so its auto-repeat cannot answer once the
+ * guard is over). Once the chain breaks, every later Enter is a real one.
+ */
+export function createHeldEnterFilter(before: number = lastEnterAt()): (now?: number, startsChain?: boolean) => boolean {
+  let prev = before;
+  let holding = Number.isFinite(before);
+  return (now = Date.now(), startsChain = false) => {
+    holding = startsChain || (holding && now - prev < ENTER_REPEAT_MS);
+    prev = now;
+    return holding;
+  };
+}
+
 /** About the input event a key came in. */
 export interface KeyInfo {
   /** The event held only this key: a real keypress, not part of typed-ahead or pasted text. */
   alone: boolean;
 }
+
+/**
+ * For prompts: a key that is typing, not answering - text (typed, typed-ahead or pasted) other than
+ * one lone digit, Backspace, or a new line. Prompts go back to their safe choice on it. While a
+ * prompt is already in its "typed" state (`typed`), a lone digit and Tab count as typing too, so
+ * "step 1" or a tab-completion can't pick an option: only Up/Down end that state (ruling R18).
+ */
+export function isTyping(k: Key, alone: boolean, typed = false): boolean {
+  if (k.kind === "text") return typed || !(alone && !k.paste && /^[1-9]$/.test(k.text));
+  if (k.kind === "tab") return typed;
+  return k.kind === "backspace" || k.kind === "newline" || k.kind === "clearline";
+}
+
+/** Shown by a prompt in its "typed" state (rulings R17, R18): Enter answers nothing until Up/Down moves the selection. */
+export const typedHint = (g: { up: string; down: string }) => `Your typing went to this prompt. Choose with ${g.up}/${g.down}, then Enter.`;
 
 /** Calls `handler` with every key while `active` (raw mode on meanwhile). */
 export function useKeys(handler: (k: Key, info: KeyInfo) => void, active = true): void {
@@ -173,6 +257,7 @@ export function useKeys(handler: (k: Key, info: KeyInfo) => void, active = true)
     const onInput = (data: string) => {
       const keys = decoder.decode(data);
       const alone = keys.length === 1 && !(keys[0].kind === "text" && keys[0].paste);
+      if (keys.some((k) => k.kind === "enter")) lastEnter = Date.now();
       for (const k of keys) ref.current(k, { alone });
     };
     events.on("input", onInput);

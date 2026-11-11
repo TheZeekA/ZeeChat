@@ -1,4 +1,5 @@
-// The terminal's own small state, `<data dir>\cli\state.json`: the model last used.
+// The terminal's own small state, `<data dir>\cli\state.json`: the model last used and the
+// one-time tips already shown.
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,6 +11,7 @@ export interface ModelRef {
 
 interface StateFile {
   lastModel?: ModelRef;
+  tipsShown?: string[];
 }
 
 const isModelRef = (v: unknown): v is ModelRef =>
@@ -46,14 +48,33 @@ export class CliState {
     try {
       const parsed = JSON.parse(await fs.readFile(this.file, "utf8")) as unknown;
       const last = (parsed as StateFile | null)?.lastModel;
-      this.data = isModelRef(last) ? { lastModel: { providerId: last.providerId, modelId: last.modelId } } : {};
+      const tips = (parsed as StateFile | null)?.tipsShown;
+      this.data = {
+        ...(isModelRef(last) ? { lastModel: { providerId: last.providerId, modelId: last.modelId } } : {}),
+        ...(Array.isArray(tips) ? { tipsShown: tips.filter((t): t is string => typeof t === "string").slice(0, 50) } : {}),
+      };
     } catch {
       this.data = {};
     }
   }
 
+  /** Whether a one-time tip was shown before. */
+  tipShown(id: string): boolean {
+    return this.data.tipsShown?.includes(id) ?? false;
+  }
+
+  async markTipShown(id: string): Promise<void> {
+    if (this.tipShown(id)) return;
+    this.data = { ...this.data, tipsShown: [...(this.data.tipsShown ?? []), id] };
+    await this.save();
+  }
+
   async setLastModel(m: ModelRef): Promise<void> {
     this.data = { ...this.data, lastModel: { providerId: m.providerId, modelId: m.modelId } };
+    await this.save();
+  }
+
+  private async save(): Promise<void> {
     const text = JSON.stringify(this.data, null, 2) + "\n";
     const run = this.writing.then(() => writeFileAtomic(this.file, text));
     this.writing = run.catch(() => {});

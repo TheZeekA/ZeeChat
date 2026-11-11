@@ -75,9 +75,17 @@ export function displayPath(root: string, abs: string, inside: boolean): string 
 
 export type Guarded = { ok: true; abs: string; inside: boolean; shown: string } | { ok: false; result: string };
 
+/** A UNC (`\\server\share`, `//server/share`) or device (`\\?\`, `\\.\`) path: touching it can reach the network. */
+export const isUncOrDevice = (p: string) => /^[\\/]{2}/.test(p);
+
 /**
- * Resolves a tool's path argument; outside the folder it asks the user (even for reads) and turns a
- * denial into the tool result.
+ * Resolves a tool's path argument; outside the folder it asks the user (even for reads), inside it
+ * checks read rules for the read-only tools, and turns a denial into the tool result.
+ *
+ * A path that is outside the folder as written (`..\..\x`, another drive, a UNC or device path)
+ * is asked about before the file system is touched at all, so a denied `\\server\share\x` is
+ * never contacted (no credentials leak to it); its real path is resolved only after an allow.
+ * Paths inside as written are still checked on their real path (a junction out is caught).
  */
 export async function guardPath(
   root: string,
@@ -85,11 +93,57 @@ export async function guardPath(
   tool: string,
   p: string,
 ): Promise<Guarded> {
-  const realRoot = (await realish(path.resolve(root))) ?? path.resolve(root);
-  const { abs, inside } = await resolvePath(root, p);
+  const lexRoot = path.resolve(root);
+  const given = path.resolve(root, p);
+  let askedOutside = false;
+  const askOutside = async (file: string, via?: string): Promise<Guarded | undefined> => {
+    askedOutside = true;
+    const d = await (via === undefined ? permissions.askOutside(tool, file) : permissions.askOutside(tool, file, via));
+    return d.kind === "deny" ? { ok: false, result: denialText(d) } : undefined;
+  };
+  // No file-system call before this check: a UNC or device path outside the root is asked first.
+  if (isUncOrDevice(given) && !isInside(lexRoot, given)) {
+    const denied = await askOutside(given);
+    if (denied) return denied;
+  }
+  const realRoot = (await realish(lexRoot)) ?? lexRoot;
+  if (!askedOutside && !isInside(lexRoot, given) && !isInside(realRoot, given)) {
+    const denied = await askOutside(given);
+    if (denied) return denied;
+  }
+  const real = await realish(given);
+  const abs = real ?? given;
+  const inside = real !== null && isInside(realRoot, real);
   if (!inside) {
-    const d = await permissions.askOutside(tool, abs);
+    if (!askedOutside) {
+      const denied = await askOutside(abs);
+      if (denied) return denied;
+    } else if (real !== null && norm(real) !== norm(given)) {
+      // The allow was for the path as given; it leads through a link elsewhere. The target is
+      // checked on its own (its rules, or a prompt naming `link → target`), and a deny wins.
+      const denied = await askOutside(real, given);
+      if (denied) return denied;
+    }
+  } else if (tool !== "edit" && tool !== "write" && permissions.askRead) {
+    // Inside the folder reads are allowed unless a settings read rule denies or asks.
+    const d = await permissions.askRead(tool, abs);
     if (d.kind === "deny") return { ok: false, result: denialText(d) };
   }
   return { ok: true, abs, inside, shown: displayPath(realRoot, abs, inside) };
+}
+
+/**
+ * Leaves out of a search or listing the entries a read deny or ask rule covers (`absOf` gives each
+ * one's path). The note (`verb`: "searched" or "listed") depends only on whether such rules exist,
+ * never on what was found or left out, so the output can't reveal whether a hidden file matched.
+ */
+export function withoutHidden<T>(
+  permissions: PermissionGate,
+  items: T[],
+  absOf: (item: T) => string,
+  verb: "searched" | "listed",
+): { kept: T[]; note: string } {
+  const kept = permissions.readHidden ? items.filter((i) => !permissions.readHidden!(absOf(i))) : items;
+  const note = permissions.hasReadLimits?.() ? `(Files hidden by your settings are not ${verb}.)` : "";
+  return { kept, note };
 }

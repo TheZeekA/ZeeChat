@@ -6,6 +6,9 @@
 //   adds reasoning_content deltas; mentioning "code" streams a python fence + table.
 //   With the terminal agent's tools (read/edit/shell) and "agent-smoke" in the last user message:
 //   read hello.txt, edit world → ZeeChat, shell `Get-Content hello.txt`, then "Done." (one per round).
+//   "round2-smoke" (same tools): shell `Get-Content hello.txt`, then "Done." plus whether the system
+//   prompt holds the AGENTS.md written by `cli-smoke.ps1 -Round2` ("round2-agents-marker").
+//   "long-smoke" in the user's message streams a long markdown reply (≈ 14 s) for flicker checks.
 import http from "node:http";
 
 const sse = (res, obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
@@ -49,7 +52,23 @@ http
       }
       const toolNames = hasTools ? json.tools.map((t) => t.function?.name) : [];
       const agentTools = ["read", "edit", "shell"].every((n) => toolNames.includes(n));
-      if (agentTools && /agent-smoke/i.test(text)) {
+      if (agentTools && /round2-smoke/i.test(text)) {
+        // Round 2 settings smoke (cli-smoke.ps1 -Round2): one shell call, then the answer.
+        const system = msgs.filter((m) => m.role === "system").map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
+        const agentsMd = /round2-agents-marker/.test(system) ? "yes" : "no";
+        const lastUserIdx = msgs.lastIndexOf(lastUser);
+        const results = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "tool");
+        if (results.length === 0) {
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_r2smoke1", type: "function", function: { name: "shell", arguments: "" } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify({ command: "Get-Content hello.txt" }) } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        const lastResult = typeof last?.content === "string" ? last.content : "";
+        await say(`Done. Shell result: ${lastResult.slice(0, 60).replace(/\s+/g, " ")}\n\nAGENTS.md in the system prompt: ${agentsMd}`);
+      } else if (agentTools && /agent-smoke/i.test(text)) {
         // Terminal agent smoke (scripts/dev/cli-smoke.ps1): one tool call per round, chosen by how
         // many tool results follow the last user message; a declined call ends the turn.
         const lastUserIdx = msgs.lastIndexOf(lastUser);
@@ -76,6 +95,12 @@ http
         }
       } else if (/title/i.test(text) && json.max_tokens && json.max_tokens <= 64) {
         await say("Mock Chat Title");
+      } else if (last?.role === "user" && /long-smoke/i.test(text)) {
+        // A long reply (≈ 14 s of streaming, far taller than a terminal) for flicker checks.
+        const lines = Array.from({ length: 120 }, (_, i) =>
+          i % 15 === 0 ? `\n## Section ${i / 15 + 1}\n` : `- Line ${i + 1}: the quick brown fox jumps over the lazy dog, **steadily**.`,
+        );
+        await say(lines.join("\n"), 10);
       } else if (last?.role === "tool") {
         await say("Based on the search results, here is a summary: **the tool loop works**. Sources: " + (last.content ?? "").slice(0, 80));
       } else if (hasTools && /search/i.test(text)) {

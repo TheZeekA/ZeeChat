@@ -58,5 +58,9 @@ execFileSync(
   { stdio: "inherit" },
 );
 
+// The settings schema sits next to the exe: `zeechat config init` points `$schema` at it.
+const schemaName = "zeechat-terminal-settings.schema.json";
+fs.copyFileSync(path.join(cliDir, "schema", schemaName), path.join(dist, schemaName));
+
 const mb = (fs.statSync(exe).size / 1024 / 1024).toFixed(1);
-console.log(`built ${path.relative(repoDir, exe)} (${mb} MB, unsigned)`);
+console.log(`built ${path.relative(repoDir, exe)} (${mb} MB, unsigned) and ${schemaName}`);

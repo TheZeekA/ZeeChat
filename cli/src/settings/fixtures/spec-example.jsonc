@@ -1,0 +1,116 @@
+{
+  "$schema": "file:///C:/Program%20Files/ZeeChat/cli/zeechat-terminal-settings.schema.json",
+
+  // Model ----------------------------------------------------------------
+  "model": "Claude/claude-opus-5-5",        // <provider name or id>/<model id>
+  "small_model": "Claude/claude-haiku-5-5", // summaries, session titles, sub-agent "explore"
+  "default_agent": "build",                 // build | plan | <custom agent>
+
+  // Providers (see "Providers in the settings file") ---------------------
+  "disabled_providers": ["Old Ollama"],
+  "providers": {
+    "OpenRouter": {
+      "kind": "openai-compatible",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key": "{env:OPENROUTER_API_KEY}",
+      "models": ["anthropic/claude-opus-5-5", "qwen/qwen3-coder"]
+    }
+  },
+
+  // What the agent is told ----------------------------------------------
+  "instructions": ["CONTRIBUTING.md", "docs/guidelines/*.md"],
+
+  // Permissions (see "Permissions") --------------------------------------
+  "permissions": {
+    "shell":   { "npm test*": "allow", "git push*": "ask", "Remove-Item*": "deny" },
+    "edit":    { "*.lock": "deny", "src/**": "allow" },
+    "read":    { "C:/Users/me/notes/**": "allow" },
+    "mcp":     { "mcp__github__*": "allow" },
+    "fetch_url": "ask",
+    "web_search": "allow"
+  },
+
+  // Custom slash commands ------------------------------------------------
+  "commands": {
+    "review": {
+      "description": "Review my uncommitted changes",
+      "template": "Review the output of `git diff` for bugs. Focus on: $ARGUMENTS",
+      "agent": "plan",
+      "model": "Claude/claude-opus-5-5"
+    }
+  },
+
+  // Agents and sub-agents ------------------------------------------------
+  "agents": {
+    "reviewer": {
+      "description": "Reviews code for bugs; use after making changes",
+      "mode": "subagent",                  // primary | subagent | all
+      "model": "Claude/claude-opus-5-5",
+      "prompt": "{file:.zeechat/prompts/reviewer.md}",
+      "tools": { "edit": false, "write": false, "shell": false },
+      "permissions": { "shell": { "git diff*": "allow" } }
+    }
+  },
+
+  // Shell ----------------------------------------------------------------
+  "shell": {
+    "program": "pwsh",                     // pwsh | powershell | cmd | <path to exe>
+    "timeout": "2m",                       // default per command, max 10m
+    "env": { "CI": "1" }
+  },
+
+  // MCP servers used only by the terminal (added to the desktop's) -------
+  "mcp": {
+    "servers": {
+      "playwright": {
+        "command": ["npx", "@playwright/mcp@latest"],
+        "env": { "DEBUG": "{env:PW_DEBUG}" },
+        "enabled": true,
+        "timeout": "30s"
+      }
+    },
+    "disabled": ["desktop-server-id-to-hide"]
+  },
+
+  // Language servers (code intelligence) ---------------------------------
+  "lsp": {
+    "typescript": { "enabled": true },      // built-in definitions can be switched off
+    "my-lang": {
+      "command": ["my-lang-server", "--stdio"],
+      "extensions": [".ml"],
+      "root_markers": ["my.project"]
+    }
+  },
+
+  // Formatters run after edit/write --------------------------------------
+  "formatter": {
+    "prettier": { "command": ["npx", "prettier", "--write", "$FILE"], "extensions": [".ts", ".tsx", ".json"] }
+  },
+
+  // Plugins ----------------------------------------------------------------
+  "plugins": ["./.zeechat/plugins/notify.js", { "path": "C:/tools/zc-jira", "options": { "project": "WEB" } }],
+
+  // Context ----------------------------------------------------------------
+  "compaction": { "auto": true, "keep_tokens": 15000, "buffer": "15%" },
+  "tool_output": { "max_lines": 2000, "max_bytes": 51200 },
+  "snapshots": true,                         // needed for /undo
+
+  // Look and feel ----------------------------------------------------------
+  "theme": "scarlet",
+  "tui": {
+    "mouse": true,
+    "scroll_speed": 3,
+    "show_thinking": "collapsed",          // collapsed | expanded | hidden
+    "diff_style": "unified",               // unified | split (split only when wide enough)
+    "timestamps": false
+  },
+  "keybinds": {
+    "submit": "enter",
+    "newline": "ctrl+j",
+    "stop": "escape",
+    "agent_cycle": "shift+tab",
+    "details": "tab",
+    "sessions": "ctrl+r",
+    "undo": "ctrl+z"
+  }
+}
