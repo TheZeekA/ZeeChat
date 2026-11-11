@@ -8,6 +8,7 @@ import type { ListedRule } from "../permissions/gate";
 import type { PromptAnswer, PromptRequest } from "../permissions/types";
 import type { UndoResult } from "../snapshots/undo";
 import { App, type ModelChoice, type SessionLike } from "./App";
+import { builtinAgents, type AgentDef } from "../agents/registry";
 import { builtinCommands } from "../commands/registry";
 import type { TrustAnswer, TrustCheck } from "../trust/apply";
 import { resolveKeybinds } from "./keybinds";
@@ -1039,5 +1040,138 @@ describe("App: /undo and /redo", () => {
     // The command stays in the box to run once the reply is done.
     expect(lastFrame()).toContain("> /undo");
     finish();
+  });
+});
+
+describe("agents on screen", () => {
+  const AGENTS = [
+    ...builtinAgents(),
+    { name: "reviewer", source: "settings", mode: "primary", trusted: true } as AgentDef,
+    { name: "helper", source: "settings", mode: "subagent", trusted: true } as AgentDef,
+  ];
+
+  /** A session that keeps its agent like AgentSession (unknown and sub-agent names refused). */
+  function agentSession(start = "build") {
+    let name = start;
+    const sentWith: Array<{ text: string; agent?: string; during: string }> = [];
+    let finish = () => {};
+    let hold = false;
+    const s = {
+      get agent() {
+        return AGENTS.find((a) => a.name === name)!;
+      },
+      setAgent: vi.fn((n: string) => {
+        const a = AGENTS.find((x) => x.name === n.trim().toLowerCase());
+        if (!a || a.mode === "subagent") return `No agent named "${n.trim()}". Agents: build, plan, reviewer.`;
+        name = a.name;
+        return undefined;
+      }),
+      send(text: string, _ui: SessionUi, opts?: { agent?: string }): Promise<void> {
+        sentWith.push({ text, ...(opts?.agent ? { agent: opts.agent } : {}), during: name });
+        return hold ? new Promise<void>((res) => (finish = res)) : Promise.resolve();
+      },
+      stop() {},
+      setModel() {},
+      async dispose() {},
+    };
+    return { s, sentWith, holdTurns: () => (hold = true), finish: () => finish() };
+  }
+
+  function agentApp(a: ReturnType<typeof agentSession>, extra: Partial<ComponentProps<typeof App>> = {}) {
+    return render(
+      <App
+        folder="C:\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => a.s as never}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        agents={AGENTS}
+        {...extra}
+      />,
+    );
+  }
+  const header = (f: string | undefined) => f!.split("\n")[0];
+
+  it("Shift+Tab cycles build, plan, custom primary agents, build (never a sub-agent)", async () => {
+    const a = agentSession();
+    const { stdin, lastFrame } = agentApp(a);
+    await tick(20);
+    expect(header(lastFrame())).toMatch(/build · m1$/);
+    expect(lastFrame()).toContain("Shift+Tab plan · / commands");
+    for (const next of ["plan", "reviewer", "build"]) {
+      stdin.write("\x1b[Z");
+      await tick(40);
+      expect(header(lastFrame())).toMatch(new RegExp(`${next} · m1$`));
+    }
+    expect(a.s.setAgent.mock.calls.map((c) => c[0])).toEqual(["plan", "reviewer", "build"]);
+  });
+
+  it("/plan, /build and /agent switch; /agent lists; unknown names say so", async () => {
+    const a = agentSession();
+    const { stdin, lastFrame } = agentApp(a);
+    await tick(10);
+    await type(stdin, "/plan");
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+    await type(stdin, "/agent");
+    expect(lastFrame()).toContain("Agents: build, plan, reviewer");
+    await type(stdin, "/agent nope");
+    expect(lastFrame()).toContain('No agent named "nope". Agents: build, plan, reviewer');
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+    await type(stdin, "/agent reviewer");
+    expect(header(lastFrame())).toMatch(/reviewer · m1$/);
+    await type(stdin, "/build");
+    expect(header(lastFrame())).toMatch(/build · m1$/);
+  });
+
+  it("a switch while a reply runs applies from the next message", async () => {
+    const a = agentSession();
+    a.holdTurns();
+    const { stdin, lastFrame } = agentApp(a);
+    await tick(10);
+    await type(stdin, "go");
+    stdin.write("\x1b[Z");
+    await tick(40);
+    expect(lastFrame()).toContain("Switches to plan from the next message.");
+    // The turn already running was sent as build.
+    expect(a.sentWith).toEqual([{ text: "go", during: "build" }]);
+    a.finish();
+    await tick(20);
+  });
+
+  it("a custom command's agent runs that turn only; the screen keeps its agent", async () => {
+    const a = agentSession("plan");
+    const { stdin, lastFrame } = agentApp(a, { commands: [...builtinCommands(), { name: "ship", description: "Ship", source: "settings", template: "Ship it", agent: "build" }] });
+    await tick(10);
+    await type(stdin, "/ship");
+    await tick(40);
+    expect(a.sentWith).toEqual([{ text: "Ship it", agent: "build", during: "plan" }]);
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+    expect(a.s.setAgent).not.toHaveBeenCalled();
+  });
+
+  it("starts in the session's agent (default_agent: plan)", async () => {
+    const a = agentSession("plan");
+    const { lastFrame } = agentApp(a);
+    await tick(20);
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
+    expect(lastFrame()).toContain("Shift+Tab reviewer · / commands");
+  });
+
+  it("/new keeps the agent in use", async () => {
+    const made: Array<string | undefined> = [];
+    const a = agentSession();
+    const { stdin, lastFrame } = agentApp(a, {
+      createSession: ((_m: ModelRef, agent?: string) => {
+        made.push(agent);
+        return agentSession(agent ?? "build").s as never;
+      }) as never,
+    });
+    await tick(10);
+    await type(stdin, "/plan");
+    await type(stdin, "/new");
+    expect(made).toEqual([undefined, "plan"]);
+    expect(header(lastFrame())).toMatch(/plan · m1$/);
   });
 });

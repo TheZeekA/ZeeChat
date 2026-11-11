@@ -2,7 +2,7 @@ import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
 import { ThemeProvider } from "../theme/context";
 import { BUILTIN_THEMES } from "../theme/builtin";
-import { Header, headerLine, middleTruncate } from "./Header";
+import { Header, agentRole, headerLine, middleTruncate } from "./Header";
 import { plain, textWidth } from "./lines";
 import { GLYPHS } from "./theme";
 
@@ -62,5 +62,15 @@ describe("Header", () => {
     expect(frame).toMatch(/^\* ZeeChat {2,}C:\\p {2}· {2}dev \*/);
     const line = headerLine({ width: 80, folder: "C:\\p", model: "m1", agent: "build" }, GLYPHS.fancy);
     expect(line.filter((s) => s.role === "accent").map((s) => s.text)).toEqual(["◆ ZeeChat"]);
+  });
+});
+
+describe("agent colour", () => {
+  it("build and plan have their own roles, custom agents the accent", () => {
+    expect([agentRole("build"), agentRole("plan"), agentRole("reviewer")]).toEqual(["agent_build", "agent_plan", "accent"]);
+    const seg = (agent: string) => headerLine({ width: 80, folder: "C:\p", model: "m1", agent }, GLYPHS.fancy).find((s) => s.text === agent);
+    expect(seg("plan")?.role).toBe("agent_plan");
+    expect(seg("reviewer")?.role).toBe("accent");
+    expect(plain(headerLine({ width: 80, folder: "C:\p", model: "m1", agent: "plan" }, GLYPHS.fancy))).toMatch(/plan · m1$/);
   });
 });

@@ -181,3 +181,21 @@ describe("command lines", () => {
     expect(resolveModel(models, "Local/zz")).toBeUndefined();
   });
 });
+
+describe("agent commands", () => {
+  const ctx = () => {
+    const calls: string[] = [];
+    return { calls, ctx: { switchAgent: (n: string) => calls.push(`switch:${n}`), listAgents: () => calls.push("list") } as never };
+  };
+  it("/plan and /build switch, /agent lists or switches", () => {
+    const cmds = builtinCommands();
+    const { calls, ctx: c } = ctx();
+    findCommand(cmds, "plan")!.run!("", c);
+    findCommand(cmds, "build")!.run!("", c);
+    findCommand(cmds, "agent")!.run!("", c);
+    findCommand(cmds, "agent")!.run!("reviewer", c);
+    expect(calls).toEqual(["switch:plan", "switch:build", "list", "switch:reviewer"]);
+    expect(findCommand(cmds, "plan")!.description).toBe("switch to the plan agent (read-only)");
+    expect(findCommand(cmds, "plan")!.idle).toBeUndefined();
+  });
+});

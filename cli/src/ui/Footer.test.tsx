@@ -33,3 +33,10 @@ describe("Footer", () => {
     expect(frame).not.toContain("Esc stop");
   });
 });
+
+describe("Footer agent hint", () => {
+  it("leads with the key and the next agent", () => {
+    const frame = render(<Footer width={80} nextAgent="plan" cycleKey="Shift+Tab" />).lastFrame() ?? "";
+    expect(frame).toContain("Shift+Tab plan · / commands · @ files · Esc stop");
+  });
+});
