@@ -44,13 +44,14 @@ function choices(req: PromptRequest): Choice[] {
   return list;
 }
 
-const isAllow = (c: Choice) => c.value !== "deny" && c.value !== "reason";
+/** Options that let something happen (an undo's "Restore anyway" too); the rest keep things as they are. */
+const isAllow = (c: Choice) => c.value !== "deny" && c.value !== "reason" && c.value !== "skip" && c.value !== "cancel";
 
 const looksLikeDiff = (s: string) => /^(Index: |={10,}|--- |@@ )/m.test(s);
 
 /** The whole detail, uncut (a diff already wrapped to `width`, under its line numbers). */
 function detailLines(req: PromptRequest, width: number): Line[] {
-  if (req.kind === "edit") return looksLikeDiff(req.detail) ? diffLines(req.detail, Infinity, undefined, { width }) : addedLines(req.detail, Infinity, undefined, { width });
+  if (req.kind === "edit" || req.kind === "undo") return looksLikeDiff(req.detail) ? diffLines(req.detail, Infinity, undefined, { width }) : addedLines(req.detail, Infinity, undefined, { width });
   return req.detail.replace(/\r\n/g, "\n").split("\n").map((l) => [seg(clean(l), req.kind === "shell" ? { bold: true } : {})]);
 }
 
@@ -86,14 +87,17 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   // the list. When they do (the end was scrolled to, or a resize made the detail fit) it goes back
   // to Deny: Enter keeps meaning "deny" until an allow option is picked on purpose.
   // `fallback` is where typing-ahead puts the selection back: the first option, Deny once unlocked.
-  const [fallback, setFallback] = useState<Choice["value"]>(() => list[0].value);
+  // `safe`: Deny, or for an undo prompt "Skip this file", which is also where an undo prompt starts
+  // (overwriting a hand edit is only ever picked on purpose).
+  const safe = all.find((c) => !isAllow(c))?.value ?? "deny";
+  const [fallback, setFallback] = useState<Choice["value"]>(() => (request.kind === "undo" ? safe : list[0].value));
   const [sel, setSel] = useState<Choice["value"]>(fallback);
   const [wasLocked, setWasLocked] = useState(!unlocked);
   if (wasLocked !== !unlocked) {
     setWasLocked(!unlocked);
     if (unlocked) {
-      setSel("deny");
-      setFallback("deny");
+      setSel(safe);
+      setFallback(safe);
     }
   }
   const at = Math.max(0, list.findIndex((c) => c.value === sel));

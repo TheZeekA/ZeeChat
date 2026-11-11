@@ -33,6 +33,10 @@ export interface CommandCtx {
   showConfig(reload?: boolean): void;
   /** Sends `text` as a user turn, shown in the transcript as `shown`. */
   sendPrompt(text: string, shown: string): void;
+  /** `/undo`: puts back the agent's file changes of the last turn that made any, and removes the turn. */
+  undo(): void;
+  /** `/redo`: re-applies what the last `/undo` took back. */
+  redo(): void;
   /** Every command, for /help. */
   commands: CommandDef[];
   /** The keys in effect (settings `keybinds`), for /help's key lines. */
@@ -46,9 +50,10 @@ export interface HelpKeys {
   stop: string;
   details: string;
   sessions?: string;
+  undo?: string;
 }
 
-const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab", sessions: "Ctrl+R" };
+const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab", sessions: "Ctrl+R", undo: "Ctrl+Z" };
 
 export interface CommandDef {
   /** Without the slash; `folder:name` for a file in a sub-folder. */
@@ -91,6 +96,8 @@ export function builtinCommands(): CommandDef[] {
     b("new", "start a fresh session in this folder", (_a, ctx) => ctx.newSession()),
     b("sessions", "list earlier sessions in this folder; Enter resumes", (_a, ctx) => ctx.openSessionPicker()),
     b("init", "write an AGENTS.md for this project", (_a, ctx) => ctx.sendPrompt(INIT_PROMPT, "/init"), { idle: true }),
+    b("undo", "put back the files the agent changed in the last turn, and remove the turn", (_a, ctx) => ctx.undo(), { idle: true }),
+    b("redo", "re-apply what /undo took back", (_a, ctx) => ctx.redo(), { idle: true }),
     b("export", "save this session as a Markdown file in the folder", async (_a, ctx) => ctx.notice(await ctx.exportSession()), { idle: true }),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
     b("theme", "choose the colour theme (previews as you move)", (_a, ctx) => ctx.openThemePicker()),
@@ -108,7 +115,8 @@ const keysHelp = (k: HelpKeys) => [
   "Keys:",
   `  ${k.submit} send · ${k.newline} or a trailing \\ adds a line · ${k.stop} stops the reply`,
   `  / lists the commands · PgUp/PgDn or the mouse wheel scroll · ${k.details} shows thinking and diffs`,
-  `  ${k.sessions ?? "Ctrl+R"} opens earlier sessions · Ctrl+C twice quits · hold Shift to select text with the mouse`,
+  `  ${k.sessions ?? "Ctrl+R"} opens earlier sessions · ${k.undo ?? "Ctrl+Z"} in an empty box undoes · Ctrl+C twice quits`,
+  "  hold Shift to select text with the mouse",
 ];
 
 /** /help: the built-ins, then the custom commands, each with its description, then the keys in effect. */
