@@ -206,13 +206,15 @@ export function forgetEnters(): void {
  * For a view that appears while a key may be held down (a permission prompt): `held(now)` is true
  * for an Enter that is the auto-repeat of an Enter held since before the view appeared — each one
  * under ENTER_REPEAT_MS after the one before, the first of them from before the view (`before`,
- * the last Enter then). Once the chain breaks, every later Enter is a real one.
+ * the last Enter then). `startsChain` makes this Enter the start of such a chain too (one the view
+ * ignores anyway, e.g. inside a prompt's guard time, so its auto-repeat cannot answer once the
+ * guard is over). Once the chain breaks, every later Enter is a real one.
  */
-export function createHeldEnterFilter(before: number = lastEnterAt()): (now?: number) => boolean {
+export function createHeldEnterFilter(before: number = lastEnterAt()): (now?: number, startsChain?: boolean) => boolean {
   let prev = before;
   let holding = Number.isFinite(before);
-  return (now = Date.now()) => {
-    holding = holding && now - prev < ENTER_REPEAT_MS;
+  return (now = Date.now(), startsChain = false) => {
+    holding = startsChain || (holding && now - prev < ENTER_REPEAT_MS);
     prev = now;
     return holding;
   };
