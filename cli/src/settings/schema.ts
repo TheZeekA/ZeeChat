@@ -144,6 +144,11 @@ export const SettingsShape = {
     })
     .optional(),
   snapshots: z.boolean().optional(),
+  sessions: z
+    .strictObject({
+      keep_days: z.number().int().min(1).optional().meta({ description: "Sessions not updated for this many days are deleted at start (default 90)." }),
+    })
+    .optional(),
   theme: z.string().optional().meta({ description: "scarlet, ember, ocean, forest, graphite, paper, high-contrast, terminal, auto, or a custom theme." }),
   tui: z
     .strictObject({
