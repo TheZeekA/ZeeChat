@@ -1017,6 +1017,14 @@ describe("App: /undo and /redo", () => {
     expect(lastFrame()).toContain("first reply");
   });
 
+  it("tells when the session couldn't be saved after an undo", async () => {
+    const s = undoSession(async () => ({ kind: "done", restored: ["a.txt"], skipped: [], commands: [], saveError: "EPERM: operation not permitted" }));
+    const { stdin, lastFrame } = app(s);
+    await tick(10);
+    await type(stdin, "/undo");
+    expect(lastFrame()).toContain("Couldn't save the session: EPERM: operation not permitted");
+  });
+
   it("/undo and Ctrl+Z while a reply runs show the busy notice", async () => {
     let finish = () => {};
     const s = { ...undoSession(async () => ({ kind: "nothing" })), send: () => new Promise<void>((res) => (finish = res)) };

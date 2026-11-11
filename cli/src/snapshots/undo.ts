@@ -26,6 +26,8 @@ export type UndoResult =
       userText?: string;
       /** Files that could not be put back (deleted since, a folder now, unreadable…), with why. */
       failed?: { path: string; reason: string }[];
+      /** The session file couldn't be saved afterwards (masked reason): the stored session is stale. */
+      saveError?: string;
     };
 
 export type UndoAsk = (req: PromptRequest) => Promise<PromptAnswer>;
