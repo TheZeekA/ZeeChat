@@ -1,7 +1,7 @@
 // Opt-in RunnerDeps / ToolContext parameters for agent turns (terminal client). Defaults keep chat behaviour.
 
 import { estimateMessageTokens, estimateSystemTokens, estimateToolTokens, PRUNED_TOOL_RESULT } from "./context";
-import { runTurn, CONTEXT_FULL_MESSAGE, CONTINUE_NOTE, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
+import { runTurn, CONTEXT_FULL_MESSAGE, CONTINUE_NOTE, OUT_OF_TOKENS_MESSAGE, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
 import type { Tool, ToolContext } from "./tools/types";
@@ -432,4 +432,12 @@ describe("retryEmptyReply", () => {
     expect((await runTurn(makeDeps(first, { tools: [tool], retryEmptyReply: true }))).meta?.error).toBe("The model returned an empty reply.");
     expect(first.requests).toHaveLength(1);
   });
+});
+
+test("retryEmptyReply: an empty reply cut off by max_tokens isn't re-asked and says why", async () => {
+  const { tool } = recordingTool();
+  const adapter = fakeAdapter([callTool("r0", JSON.stringify({ path: "a.ts" })), [{ type: "done", finishReason: "max_tokens" }]]);
+  const final = await runTurn(makeDeps(adapter, { tools: [tool], retryEmptyReply: true }));
+  expect(adapter.requests).toHaveLength(2);
+  expect(final.meta?.error).toBe(OUT_OF_TOKENS_MESSAGE);
 });
