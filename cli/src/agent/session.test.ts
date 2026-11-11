@@ -17,6 +17,10 @@ import { startMcp, stopMcp } from "./mcp";
 import { fallbackTitle } from "../../../src/engine/title";
 import { AgentSession, sessionDir, type AgentSessionOptions, type SessionUi } from "./session";
 import { windowsPowerShellPath } from "../tools/shell";
+import { endReasoning } from "../../../src/engine/providers/openai";
+
+// Only the llama-server "Answer now" call is replaced.
+vi.mock("../../../src/engine/providers/openai", async (orig) => ({ ...(await orig<typeof import("../../../src/engine/providers/openai")>()), endReasoning: vi.fn() }));
 
 /** The shell by absolute path (a bare name is refused: R19). */
 const PS = windowsPowerShellPath();
@@ -698,6 +702,85 @@ describe("AgentSession", () => {
       expect(ui.titles[0]).not.toContain("sk-test");
       expect(s.title).not.toContain("sk-test");
       expect(await fs.readFile(sessionFile(s.id), "utf8")).not.toContain("sk-test");
+    });
+  });
+
+  describe("round-1 leftovers", () => {
+    const withFlavor = (flavor?: "llamacpp"): LoadedConfig => {
+      const c = config();
+      c.providers = [{ cfg: { ...cfg(), ...(flavor ? { flavor } : {}), baseUrl: "http://127.0.0.1:1/v1" }, apiKey: "sk-test" }];
+      return c;
+    };
+    const BUDGET = "Thinking passed the model's reasoning budget; press Esc to stop it.";
+
+    it("a reasoning budget hit on a llama-server model calls endReasoning with the live completion id", async () => {
+      vi.mocked(endReasoning).mockResolvedValue("ok");
+      const { ui, notices } = recordingUi();
+      const s = session({
+        config: withFlavor("llamacpp"),
+        runTurn: async (d) => {
+          d.onLive?.({ completionId: "c-1" });
+          d.onReasoningBudget?.(500);
+          await Promise.resolve();
+          return fakeRunTurn().run(d);
+        },
+      });
+      await s.send("hi", ui);
+      expect(endReasoning).toHaveBeenCalledTimes(1);
+      expect(endReasoning).toHaveBeenCalledWith(expect.objectContaining({ id: "p" }), "sk-test", "c-1", "m");
+      expect(notices).not.toContain(BUDGET);
+      await s.dispose();
+    });
+
+    it("elsewhere it shows 'Thinking passed the model's reasoning budget; press Esc to stop it.' once per turn", async () => {
+      vi.mocked(endReasoning).mockClear();
+      const { ui, notices } = recordingUi();
+      let turns = 0;
+      const s = session({
+        config: withFlavor(),
+        runTurn: async (d) => {
+          turns++;
+          d.onReasoningBudget?.(500);
+          d.onReasoningBudget?.(500);
+          return fakeRunTurn().run(d);
+        },
+      });
+      await s.send("hi", ui);
+      expect(notices.filter((n) => n === BUDGET)).toHaveLength(1);
+      await s.send("again", ui);
+      expect(notices.filter((n) => n === BUDGET)).toHaveLength(2);
+      expect(turns).toBe(2);
+      expect(endReasoning).not.toHaveBeenCalled();
+      await s.dispose();
+    });
+
+    it("an assistant message that ended in context_overflow is not sent back in later turns", async () => {
+      const seen: RunnerDeps[] = [];
+      const s = session({
+        runTurn: async (d) => {
+          seen.push(d);
+          const m: Message = {
+            id: `a${seen.length}`,
+            conversationId: d.conv.id,
+            role: "assistant",
+            createdAt: 2,
+            parentId: d.messages[d.messages.length - 1].id,
+            parts: [{ type: "text", text: seen.length === 1 ? "The context is full." : "fine" }],
+            ...(seen.length === 1 ? { meta: { finishReason: "context_overflow", error: "too long" } } : {}),
+          };
+          d.onAssistant(m);
+          await d.persist(m);
+          return m;
+        },
+      });
+      await s.send("one", recordingUi().ui);
+      await s.send("two", recordingUi().ui);
+      expect(seen[1].messages.map((m) => m.role)).toEqual(["user", "user"]);
+      expect(JSON.stringify(seen[1].messages)).not.toContain("The context is full.");
+      // the transcript (and the saved file) keep it
+      expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+      expect(await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8")).toContain("The context is full.");
+      await s.dispose();
     });
   });
 });
