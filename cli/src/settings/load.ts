@@ -58,7 +58,10 @@ export interface LoadedSettings {
   /** Every source, lowest first. Merge with `effectiveSettings()` (trust/apply.ts), never by hand. */
   sources: SettingsSource[];
   warnings: string[];
-  /** Every resolved string in an `api_key`, `headers.*` or `env.*` field, to be masked on screen. */
+  /**
+   * To be masked on screen: every resolved string in an `api_key`, `headers.*` or `env.*` field, and
+   * every `{env:}`/`{file:}` value (≥ 4 characters) substituted into any field (R20).
+   */
   secretValues: Set<string>;
 }
 
@@ -308,9 +311,13 @@ export function isSecretPath(p: readonly (string | number)[]): boolean {
   return false;
 }
 
-/** Each piece substituted into a secret field is a secret too (an error may echo just the token). */
+/**
+ * Every piece substituted anywhere (≥ 4 characters) is a secret (ruling R20): `{env:}`/`{file:}` is
+ * how a token gets into a file, whatever the field (`--token {env:GH_TOKEN}` in an MCP command, a
+ * key in a base URL's query), and an error may echo just the token.
+ */
 function collectSecretPieces(pieces: SubstitutedPiece[], into: Set<string>): void {
-  for (const piece of pieces) if (piece.value.length >= 4 && isSecretPath(piece.path)) into.add(piece.value);
+  for (const piece of pieces) if (piece.value.length >= 4) into.add(piece.value);
 }
 
 // --- files --------------------------------------------------------------------------------------
