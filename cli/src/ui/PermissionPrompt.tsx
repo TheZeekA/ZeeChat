@@ -11,7 +11,8 @@
 // selection stays on Deny; they are picked with the arrows or their number.
 
 import { Box } from "ink";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { highlightVersion, langForPath, onHighlighted } from "./highlight";
 import type { PromptAnswer, PromptChoice, PromptRequest } from "../permissions/types";
 import { addedLines, diffLines } from "./Diff";
 import { createHeldEnterFilter, isTyping, typedHint, useKeys } from "./keys";
@@ -51,7 +52,11 @@ const looksLikeDiff = (s: string) => /^(Index: |={10,}|--- |@@ )/m.test(s);
 
 /** The whole detail, uncut (a diff already wrapped to `width`, under its line numbers). */
 function detailLines(req: PromptRequest, width: number): Line[] {
-  if (req.kind === "edit" || req.kind === "undo") return looksLikeDiff(req.detail) ? diffLines(req.detail, Infinity, undefined, { width }) : addedLines(req.detail, Infinity, undefined, { width });
+  if (req.kind === "edit" || req.kind === "undo") {
+    const lang = langForPath(req.path);
+    const opts = { width, ...(lang ? { lang } : {}) };
+    return looksLikeDiff(req.detail) ? diffLines(req.detail, Infinity, undefined, opts) : addedLines(req.detail, Infinity, undefined, opts);
+  }
   return req.detail.replace(/\r\n/g, "\n").split("\n").map((l) => [seg(clean(l), req.kind === "shell" ? { bold: true } : {})]);
 }
 
@@ -63,7 +68,10 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   const theme = useTheme();
   const all = choices(request);
   const inner = Math.max(10, width - 4);
-  const detail = useMemo(() => wrapLines(detailLines(request, inner), inner), [request, inner]);
+  // The code's colours arrive after the first draw (plain): draw again then.
+  const highlighted = useSyncExternalStore(onHighlighted, highlightVersion);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const detail = useMemo(() => wrapLines(detailLines(request, inner), inner), [request, inner, highlighted]);
 
   // Rows for the detail: what is left once the title and every option have theirs. When it is cut,
   // one of them shows where the view is.

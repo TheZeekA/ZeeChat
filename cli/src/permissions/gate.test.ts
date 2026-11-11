@@ -619,3 +619,12 @@ describe("Gate.wouldAllowShell", () => {
     expect(cmd.gate.wouldAllowShell("git status")).toBe(false);
   });
 });
+
+describe("Gate edit prompts name the file", () => {
+  it("passes the path so the prompt can colour the code", async () => {
+    const { gate, asked } = await makeGate({ option: "once" });
+    const a = path.join(folder, "a.py");
+    await gate.askEdit(a, "d");
+    expect(asked[0].path).toBe(a);
+  });
+});

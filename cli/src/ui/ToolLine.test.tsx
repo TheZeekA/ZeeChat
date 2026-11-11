@@ -4,6 +4,7 @@ import type { ToolCall } from "./ToolLine";
 import { ToolLine, canExpand, toolLines, toolSummary } from "./ToolLine";
 import { plain, textWidth } from "./lines";
 import { SPINNER_FRAMES } from "./Spinner";
+import { highlight } from "./highlight";
 import { GLYPHS } from "./theme";
 
 const call = (name: string, args: Record<string, unknown>, result?: string, status: ToolCall["status"] = "done"): ToolCall => ({
@@ -89,5 +90,24 @@ describe("ToolLine", () => {
     expect(canExpand(call("read", { path: "a" }, "1\ta"))).toBe(false);
     expect(toolLines(c, false, 80, GLYPHS.fancy, { focused: true })[0].some((s) => s.inverse)).toBe(true);
     expect(toolLines(c, false, 80)[0].some((s) => s.inverse)).toBe(false);
+  });
+});
+
+describe("ToolLine code colours", () => {
+  it("an expanded edit's diff is coloured by the file's language, and says when that is still coming", async () => {
+    const c = call("edit", { path: "src/a.ts", old_string: "let a = 1;", new_string: "const a = 2;" }, "Edited src/a.ts: +1 −1 lines");
+    // The first block of a grammar pays for compiling it; warm it so this checks the colours, not that.
+    await highlight("let warm = 1;", "ts");
+    let lines = toolLines(c, true, 100, GLYPHS.fancy, { pending: { value: false } });
+    for (let i = 0; i < 100; i++) {
+      const pending = { value: false };
+      lines = toolLines(c, true, 100, GLYPHS.fancy, { pending });
+      if (!pending.value) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(lines.flat().some((s) => s.role === "code_keyword" && s.text.includes("const"))).toBe(true);
+    // A file with no known language stays as it was.
+    const other = toolLines(call("edit", { path: "notes.xyz", old_string: "let a", new_string: "const a" }), true, 100);
+    expect(other.flat().some((s) => s.role === "code_keyword")).toBe(false);
   });
 });
