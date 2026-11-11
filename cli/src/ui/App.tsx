@@ -7,6 +7,7 @@ import type { LiveState } from "../../../src/engine/runner";
 import type { Message } from "../../../src/engine/types";
 import type { SessionUi } from "../agent/session";
 import type { ModelRef } from "../config/state";
+import { INIT_PROMPT } from "../instructions/load";
 import type { ListedRule } from "../permissions/gate";
 import { Footer } from "./Footer";
 import { Input } from "./Input";
@@ -58,6 +59,7 @@ export const HELP = [
   "Commands:",
   "  /model   choose the model",
   "  /new     start a fresh session in this folder",
+  "  /init    write an AGENTS.md for this project",
   "  /permissions  show the permission rules; remove saved ones",
   "  /help    show this help",
   "  /exit    quit",
@@ -162,10 +164,11 @@ export function App(props: AppProps) {
     });
   }, []);
 
-  const send = (text: string) => {
+  /** Sends `text` as a user turn; `shown` (default `text`) is what the transcript shows for it. */
+  const send = (text: string, shown: string = text) => {
     const gen = generation.current;
     const mine = () => gen === generation.current;
-    setEntries((es) => [...es, { kind: "user", id: newId(), text }]);
+    setEntries((es) => [...es, { kind: "user", id: newId(), text: shown }]);
     setTop(null);
     setBusy(true);
     const ui: SessionUi = {
@@ -199,7 +202,14 @@ export function App(props: AppProps) {
     const text = raw.trim();
     const cmd = /^\/(\w+)$/.exec(text)?.[1]?.toLowerCase();
     if (cmd) {
-      if (cmd === "exit" || cmd === "quit") onExit();
+      if (cmd === "init") {
+        // Temporary: Task 7's command registry takes this over.
+        if (busy) {
+          addNotice("A reply is still running: wait for it, or press Esc to stop it.", "warn");
+          return false;
+        }
+        send(INIT_PROMPT, "/init");
+      } else if (cmd === "exit" || cmd === "quit") onExit();
       else if (cmd === "new") freshSession();
       else if (cmd === "model") setPicker(true);
       // Temporary: Task 7's command registry takes this over.
