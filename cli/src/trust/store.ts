@@ -5,6 +5,8 @@
 
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { writeFileAtomic } from "../config/state";
 import { folderKey } from "../permissions/store";
 import type { RiskyPart } from "./risky";
@@ -33,6 +35,8 @@ const isPart = (v: unknown): v is RiskyPart =>
   typeof (v as RiskyPart).key === "string" &&
   typeof (v as RiskyPart).label === "string" &&
   ((v as RiskyPart).id === undefined || typeof (v as RiskyPart).id === "string");
+
+const isRoot = (dir: string) => path.parse(dir).root.toLowerCase() === dir;
 
 export class TrustStore {
   private data: Record<string, Entry> = {};
@@ -83,6 +87,24 @@ export class TrustStore {
   /** The user chose Trust for this folder at some point (it has a record). */
   has(folder: string): boolean {
     return folderKey(folder) in this.data;
+  }
+
+  /**
+   * The user has answered the first-visit question for this folder or a folder above it. A record
+   * for the user folder or a drive root covers only itself: trusting C:\ or the home folder must
+   * not silently trust every project under it.
+   */
+  knows(folder: string, home: string = os.homedir()): boolean {
+    const key = folderKey(folder);
+    const homeKey = folderKey(home);
+    let dir = key;
+    for (;;) {
+      const entry = dir in this.data;
+      if (entry && (dir === key || (dir !== homeKey && !isRoot(dir)))) return true;
+      const up = path.dirname(dir);
+      if (up === dir) return false;
+      dir = up;
+    }
   }
 
   status(folder: string, parts: RiskyPart[]): TrustStatus {
