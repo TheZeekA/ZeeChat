@@ -52,6 +52,8 @@ export interface PromptRequest {
   title: string;
   /** The diff, the full command, the path, or the MCP arguments (undo: the diff it would make). */
   detail: string;
+  /** The file an edit or undo prompt is about (its extension picks the colours for the code). */
+  path?: string;
   options: PromptOption[];
 }
 

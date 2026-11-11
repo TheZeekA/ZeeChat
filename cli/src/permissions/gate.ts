@@ -194,7 +194,7 @@ export class Gate implements PermissionGate {
       options.push(DENY);
       // Inside the folder the title names the file as the transcript does (relative); outside, in full.
       const shown = inside ? path.relative(root, path.resolve(file)) : file;
-      const a = await this.ask({ kind: "edit", title: `Edit ${shown}`, detail: diff, options });
+      const a = await this.ask({ kind: "edit", title: `Edit ${shown}`, detail: diff, path: file, options });
       if (a.option === "session") this.sessionEdits = true;
       return decide(a);
     });

@@ -5,6 +5,7 @@ import { themeColors } from "../theme/context";
 import { GLYPHS } from "../theme/glyphs";
 import { Diff, addedLines, diffLines } from "./Diff";
 import { plain, textWidth } from "./lines";
+import { tick } from "./testkit";
 
 const DIFF = [
   "===================================================================",
@@ -100,5 +101,73 @@ describe("Diff", () => {
     }
     const frame = render(<Diff diff={CHANGE} width={150} diffStyle="split" />).lastFrame() ?? "";
     expect(frame.split("\n").some((l) => l.includes("-const value = 1;") && l.includes("+const value = 2;"))).toBe(true);
+  });
+});
+
+describe("Diff code colours", () => {
+  const TS = ["@@ -1,2 +1,2 @@", " keep();", '-const value = "a";', '+const value = "b";', ""].join("\n");
+  const settle = async <T,>(make: (pending: { value: boolean }) => T): Promise<T> => {
+    for (let i = 0; i < 100; i++) {
+      const pending = { value: false };
+      const out = make(pending);
+      if (!pending.value) return out;
+      await tick(20);
+    }
+    throw new Error("never settled");
+  };
+
+  it("a TypeScript diff colours a keyword with code_keyword and keeps the add/remove background", async () => {
+    const lines = await settle((pending) => diffLines(TS, Infinity, GLYPHS.fancy, { lang: "ts", pending }));
+    const add = lines.find((l) => plain(l).includes('+const value = "b"'))!;
+    expect(add.find((s) => s.text.includes("const"))).toMatchObject({ role: "code_keyword", bg: "diff_add_bg" });
+    expect(add.find((s) => s.text === "b")).toMatchObject({ role: "code_string", bg: "diff_add_bg" });
+    const del = lines.find((l) => plain(l).includes('-const value = "a"'))!;
+    expect(del.find((s) => s.text.includes("const"))).toMatchObject({ role: "code_keyword", bg: "diff_remove_bg" });
+    // The sign keeps the diff colour; the text is as before.
+    expect(del.find((s) => s.text === "-")).toMatchObject({ role: "diff_remove" });
+    expect(lines.map(plain)).toEqual(diffLines(TS).map(plain));
+  });
+
+  it("the first draw is plain and says a better one is coming", async () => {
+    const first = { value: false };
+    diffLines(['@@ -1 +1 @@', "-let zz1 = 1;", "+let zz2 = 2;"].join("\n"), Infinity, GLYPHS.fancy, { lang: "ts", pending: first });
+    expect(first.value).toBe(true);
+    await tick(50);
+  });
+
+  it("changed words stay marked on top of the colours", async () => {
+    const lines = await settle((pending) => diffLines(TS, Infinity, GLYPHS.fancy, { lang: "ts", pending }));
+    const add = lines.find((l) => plain(l).includes('+const value = "b"'))!;
+    expect(add.some((s) => s.inverse && s.text.includes("b"))).toBe(true);
+    expect(add.find((s) => s.inverse && s.text.includes("b"))).toMatchObject({ role: "code_string", bg: "diff_add_bg" });
+  });
+
+  it("no grammar -> today's plain diff", () => {
+    const pending = { value: false };
+    const plainLines = diffLines(TS);
+    for (const lang of [undefined, "brainfork"]) {
+      expect(diffLines(TS, Infinity, GLYPHS.fancy, { ...(lang ? { lang } : {}), pending })).toEqual(plainLines);
+    }
+    expect(pending.value).toBe(false);
+  });
+
+  it("a new .py file's preview is highlighted", async () => {
+    const lines = await settle((pending) => addedLines("def f():\n    return 'x'\n", Infinity, GLYPHS.fancy, { lang: "py", pending }));
+    expect(lines.map(plain)).toEqual(["1 +def f():", "2 +    return 'x'"]);
+    expect(lines[0].find((s) => s.text.includes("def"))).toMatchObject({ role: "code_keyword", bg: "diff_add_bg" });
+    expect(lines[1].find((s) => s.text.includes("'x'"))).toMatchObject({ role: "code_string" });
+  });
+
+  it("a multi-line comment colours its inner lines (a hunk is highlighted as one block)", async () => {
+    const diff = ["@@ -1,3 +1,3 @@", " /*", "-middle", "+centre", " */", ""].join("\n");
+    const lines = await settle((pending) => diffLines(diff, Infinity, GLYPHS.fancy, { lang: "ts", pending }));
+    expect(lines.find((l) => plain(l).includes("+centre"))!.find((s) => s.text.includes("centre"))?.role).toBe("code_comment");
+  });
+
+  it("wrapped and split views keep the colours and the width", async () => {
+    const lines = await settle((pending) => diffLines(TS, Infinity, GLYPHS.fancy, { lang: "ts", pending, width: 150, style: "split" }));
+    for (const l of lines) expect(textWidth(plain(l))).toBeLessThanOrEqual(150);
+    expect(lines.flat().some((s) => s.role === "code_keyword" && s.bg === "diff_add_bg")).toBe(true);
+    expect(lines.flat().some((s) => s.role === "code_keyword" && s.bg === "diff_remove_bg")).toBe(true);
   });
 });

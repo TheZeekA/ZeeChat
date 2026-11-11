@@ -141,7 +141,7 @@ export async function applyChanges(opts: ApplyOptions): Promise<ApplyResult> {
         ? `${name} was changed by hand after the agent's edit. Put back the version from before the turn?${note}`
         : `${name} was changed after the undo. Put back the agent's version?${note}`;
     const detail = makeDiff(name, text(now.bytes), text(want)).diff;
-    const a = await ask({ kind: "undo", title, detail, options: UNDO_OPTIONS });
+    const a = await ask({ kind: "undo", title, detail, path: c.path, options: UNDO_OPTIONS });
     if (a.option === "restore") plan.push({ abs: c.path, want, seen: now.hash });
     else if (a.option === "skip") out.skipped.push(c.path);
     else return { cancelled: true, restored: [], skipped: [], failed: [] };
