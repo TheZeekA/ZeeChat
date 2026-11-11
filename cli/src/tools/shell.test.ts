@@ -7,7 +7,7 @@ import type { ToolContext } from "../../../src/engine/tools/types";
 import { Gate } from "../permissions/gate";
 import { PermissionStore } from "../permissions/store";
 import type { Decision, PermissionGate, PromptRequest } from "../permissions/types";
-import { createShellTool, detectShell } from "./shell";
+import { createShellTool, detectShell, killTree, ShellNotFoundError } from "./shell";
 
 const PS = "powershell.exe";
 
@@ -432,4 +432,75 @@ describe("detectShell", () => {
     expect(s.name).toBe("Windows PowerShell 5.1");
     expect(path.basename(s.exe).toLowerCase()).toBe("powershell.exe");
   });
+});
+
+/** A harmless real program, copied into `dir` under `name` (a "planted" exe). */
+async function plant(dir: string, name: string): Promise<string> {
+  const p = path.join(dir, name);
+  await fs.copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), p);
+  return p;
+}
+
+describe("programs start by absolute path, never from the project folder (R19)", () => {
+  const sys = process.env.SystemRoot ?? "C:\\Windows";
+  const inRoot = (p: string) => p.toLowerCase().startsWith(root.toLowerCase());
+
+  it("killTree runs System32's taskkill, not a taskkill.exe in the current folder", async () => {
+    await plant(root, "taskkill.exe");
+    const calls: string[] = [];
+    const fake = ((file: string) => {
+      calls.push(file);
+      throw new Error("not started");
+    }) as unknown as typeof import("node:child_process").spawn;
+    const cwd = process.cwd();
+    process.chdir(root);
+    try {
+      await killTree([999_999], fake);
+    } finally {
+      process.chdir(cwd);
+    }
+    expect(calls).toEqual([path.join(sys, "System32", "taskkill.exe")]);
+  });
+
+  it("bare shell names resolve to absolute paths outside the project folder", async () => {
+    await plant(root, "pwsh.exe");
+    await plant(root, "cmd.exe");
+    await plant(root, "zcsh.exe");
+    const env = { PATH: `.;${root.slice(root.lastIndexOf("\\") + 1)};${path.join(sys, "System32")}`, SystemRoot: sys };
+    const cwd = process.cwd();
+    process.chdir(root);
+    try {
+      for (const program of ["cmd", "cmd.exe", "CMD.EXE", "powershell", "powershell.exe", "whoami.exe", "whoami", undefined]) {
+        const s = await detectShell(program, env);
+        expect(path.isAbsolute(s.exe), String(program)).toBe(true);
+        expect(inRoot(s.exe), String(program)).toBe(false);
+      }
+      expect((await detectShell("cmd.exe", env)).exe).toBe(path.join(sys, "System32", "cmd.exe"));
+      expect((await detectShell("cmd.exe", env)).family).toBe("cmd");
+      expect((await detectShell("powershell.exe", env)).exe).toBe(path.join(sys, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"));
+      // Only relative PATH entries hold these: nothing is found, and zeechat says so.
+      await expect(detectShell("pwsh", env)).rejects.toBeInstanceOf(ShellNotFoundError);
+      await expect(detectShell("zcsh.exe", env)).rejects.toThrow(/shell\.program "zcsh\.exe" was not found/);
+      await expect(detectShell(".\\zcsh.exe", env)).rejects.toBeInstanceOf(ShellNotFoundError);
+      await expect(detectShell("tools\\zcsh.exe", env)).rejects.toBeInstanceOf(ShellNotFoundError);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  it("a bare shell exe given to the tool is resolved, not run from the project folder", async () => {
+    await plant(root, "powershell.exe");
+    const t = createShellTool({ root, shell: { exe: "powershell.exe" }, permissions: gate().g, killTree: async () => {} });
+    // A normal console searches the current folder first; this test harness may switch that off.
+    const saved = process.env.NoDefaultCurrentDirectoryInExePath;
+    delete process.env.NoDefaultCurrentDirectoryInExePath;
+    let out: string;
+    try {
+      out = await t.run({ command: "Write-Output ok" }, ctx());
+    } finally {
+      if (saved !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = saved;
+    }
+    // The planted copy is whoami: it would print the user name, not "ok".
+    expect(out).toBe("Exit code: 0\nok");
+  }, 20000);
 });

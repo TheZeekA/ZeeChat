@@ -3,6 +3,7 @@
 // way as src/stores/mcp.ts but without its migration write. Env values are never logged or shown.
 // Settings `mcp` adds terminal-only servers (`settings:<name>`) and hides desktop ones.
 
+import path from "node:path";
 import { listen } from "@tauri-apps/api/event";
 import { secrets, toAppError } from "../../../src/engine/ipc";
 import { markMcpServerExited, startMcpServer, stopMcpServer } from "../../../src/engine/tools/mcp";
@@ -10,6 +11,7 @@ import type { Tool } from "../../../src/engine/tools/types";
 import type { McpServerConfig } from "../../../src/engine/types";
 import type { LoadedConfig } from "../config/load";
 import type { ZSettings } from "../settings/schema";
+import { findProgram } from "../tools/programs";
 
 export const mcpEnvSecret = (id: string) => `mcp-env:${id}`;
 
@@ -73,15 +75,41 @@ export const hasMcpServers = (config: LoadedConfig, extra?: McpSettings) =>
   desktopServers(config, extra).length + settingsServers(extra).length > 0;
 
 /**
+ * A server's program as an absolute path (ruling R19), or undefined when it is not found. The host
+ * starts a name it can't find through `cmd /c`, which looks in the current folder (the project)
+ * first, so a name is resolved here against the PATH's absolute folders only (the server's own
+ * PATH when its env sets one), with PATHEXT (`npx` → `npx.cmd`). A relative path is taken from
+ * the server's `cwd` when that is absolute, never from the project folder.
+ */
+export function resolveMcpCommand(command: string, serverEnv: Record<string, string>, cwd?: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const c = command.trim();
+  if (!c) return undefined;
+  if (/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(c)) return c;
+  if (/[\\/]/.test(c)) return cwd && path.win32.isAbsolute(cwd) ? path.resolve(cwd, c) : undefined;
+  const ownPath = Object.keys(serverEnv).find((k) => k.toLowerCase() === "path");
+  const lookup: NodeJS.ProcessEnv = ownPath ? { ...env, PATH: serverEnv[ownPath] } : env;
+  return findProgram(c, lookup);
+}
+
+/**
  * Starts every enabled desktop server not hidden by `extra.disabled`, and the settings file's
  * servers. Their tools are registered in the engine's tool registry (where the session picks them
  * up) and returned. A server that fails is reported as "<name>: <reason>" (callers mask secrets).
  */
-export async function startMcp(config: LoadedConfig, extra?: McpSettings): Promise<{ tools: Tool[]; errors: string[]; servers: string[] }> {
+export async function startMcp(
+  config: LoadedConfig,
+  extra?: McpSettings,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): Promise<{ tools: Tool[]; errors: string[]; servers: string[] }> {
   await listenForExits();
   const start = async (s: McpServerConfig, env: () => Promise<Record<string, string>>) => {
     try {
-      return { tools: await startMcpServer({ ...s, env: await env() }), name: s.name };
+      const serverEnv = await env();
+      const command = resolveMcpCommand(s.command, serverEnv, s.cwd, processEnv);
+      if (!command) {
+        return { error: `${s.name}: "${s.command}" was not found (a program name is looked up only in the PATH's absolute folders, never the project folder; use a full path otherwise)` };
+      }
+      return { tools: await startMcpServer({ ...s, command, env: serverEnv }), name: s.name };
     } catch (e) {
       return { error: `${s.name}: ${toAppError(e).message}` };
     }

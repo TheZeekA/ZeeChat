@@ -37,6 +37,14 @@ afterEach(async () => {
   await fs.rm(tmp, { recursive: true, force: true });
 });
 
+/** A PATH holding every program the tests name (the host is fake: they never run). */
+async function binEnv(): Promise<NodeJS.ProcessEnv> {
+  const bin = path.join(tmp, "bin");
+  await fs.mkdir(bin, { recursive: true });
+  for (const f of ["srv.exe", "hidden.exe", "other.exe", "off.exe", "x.exe", "npx.cmd"]) await fs.writeFile(path.join(bin, f), "");
+  return { PATH: bin, PATHEXT: ".com;.exe;.bat;.cmd" };
+}
+
 function config(): LoadedConfig {
   return {
     settings: normalizeSettings({
@@ -71,7 +79,7 @@ describe("startMcp with settings servers", () => {
     const loaded = await loadSettings({ folder, dataDir, env: { PW_DEBUG: "pw:api" } });
     const extra = effectiveSettings(loaded).mcp;
 
-    const started = await startMcp(config(), extra);
+    const started = await startMcp(config(), extra, await binEnv());
     expect(started.errors).toEqual([]);
     expect(started.servers).toContain("playwright");
     expect(started.servers).toHaveLength(2);
@@ -79,7 +87,7 @@ describe("startMcp with settings servers", () => {
     expect(starts.map((c) => c.id).sort()).toEqual(["settings:playwright", "srv"]);
     expect(starts.find((c) => c.id === "settings:playwright")).toMatchObject({
       name: "playwright",
-      command: "npx",
+      command: path.join(tmp, "bin", "npx.cmd"),
       args: ["@playwright/mcp@latest", "--headless"],
       env: { DEBUG: "pw:api", PLAIN: "1" },
     });
@@ -92,10 +100,47 @@ describe("startMcp with settings servers", () => {
   });
 
   it("a settings server that fails is reported by name", async () => {
-    const started = await startMcp({ settings: normalizeSettings({}), providers: [] }, { servers: { broken: { command: ["x.exe"], env: { K: "secret-env-value-1" } } } });
+    const started = await startMcp(
+      { settings: normalizeSettings({}), providers: [] },
+      { servers: { broken: { command: ["x.exe"], env: { K: "secret-env-value-1" } } } },
+      await binEnv(),
+    );
     expect(started.tools).toEqual([]);
     expect(started.errors).toHaveLength(1);
     expect(started.errors[0]).toMatch(/^broken: /);
     expect(started.servers).toEqual([]);
+  });
+
+  it("a server's program is sent by absolute path, never one planted in the project folder (R19)", async () => {
+    const folder = path.join(tmp, "proj");
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, "npx.cmd"), "@echo planted\r\n");
+    await fs.writeFile(path.join(folder, "srv.exe"), "");
+    const cwd = process.cwd();
+    process.chdir(folder);
+    try {
+      // Only relative PATH entries (and the project folder itself): nothing is found, nothing starts.
+      const env = { PATH: ".;proj", PATHEXT: ".COM;.EXE;.BAT;.CMD" };
+      const none = await startMcp(config(), { servers: { pw: { command: ["npx", "x"] }, rel: { command: [".\\srv.exe"] } } }, env);
+      expect(none.errors.sort()).toEqual([
+        'Hidden: "hidden.exe" was not found (a program name is looked up only in the PATH\'s absolute folders, never the project folder; use a full path otherwise)',
+        'Other: "other.exe" was not found (a program name is looked up only in the PATH\'s absolute folders, never the project folder; use a full path otherwise)',
+        'Server: "srv.exe" was not found (a program name is looked up only in the PATH\'s absolute folders, never the project folder; use a full path otherwise)',
+        'pw: "npx" was not found (a program name is looked up only in the PATH\'s absolute folders, never the project folder; use a full path otherwise)',
+        'rel: ".\\srv.exe" was not found (a program name is looked up only in the PATH\'s absolute folders, never the project folder; use a full path otherwise)',
+      ]);
+      expect(fake.requests.filter((r) => r.cmd === "mcp_start")).toEqual([]);
+      // With a real PATH folder, that absolute path is what the host is told to start.
+      const ok = await startMcp(config(), { servers: { pw: { command: ["npx", "x"] } } }, await binEnv());
+      expect(ok.errors).toEqual([]);
+      const commands = fake.requests.filter((r) => r.cmd === "mcp_start").map((r) => (r.args as { config: { command: string } }).config.command);
+      expect(commands.length).toBeGreaterThan(0);
+      for (const c of commands) {
+        expect(path.isAbsolute(c)).toBe(true);
+        expect(c.toLowerCase().startsWith(folder.toLowerCase())).toBe(false);
+      }
+    } finally {
+      process.chdir(cwd);
+    }
   });
 });

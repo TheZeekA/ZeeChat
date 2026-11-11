@@ -7,10 +7,20 @@
 //   written and by real path;
 // - `git status` (for the dirty mark) runs only in a folder the user trusted, and even then with
 //   fsmonitor and hooks switched off and no optional locks. Elsewhere the branch shows without a mark.
+// - git itself is started by absolute path (ruling R19), found in the PATH's absolute folders only:
+//   a bare `git` would run a `git.exe` planted in the folder. No git found: no mark.
+// - only in the repository's own top folder (a `.git` right there): never against an enclosing
+//   repository the folder merely sits in.
+// - filter drivers (T10): git has no switch to turn every `filter.<name>.clean` off, so the mark is
+//   skipped when the repository could name one: a `filter=` in its top `.gitattributes` or
+//   `<git dir>/info/attributes`, or a `[filter …]`/`[include…]` section in its own config. git runs
+//   with GIT_CONFIG_NOSYSTEM/GIT_ATTR_NOSYSTEM (the machine-wide files are not the user's choice),
+//   `--no-renames`, and `--ignore-submodules=all` (a submodule's own config is never read).
 
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { findExecutable } from "../tools/programs";
 
 export interface GitInfo {
   branch: string;
@@ -25,8 +35,14 @@ const HEAD_MAX_BYTES = 4096;
 export const SAFE_GIT_FLAGS = ["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, "--no-optional-locks"];
 
 /** Runs `git <args>` in `folder`: its stdout, or a rejection (non-zero exit, no git, timeout). */
-export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS): Promise<string> {
+export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS, spawnFn: typeof spawn = spawn, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   return new Promise((resolve, reject) => {
+    // By absolute path only (R19): never a git.exe in the folder or on a relative PATH entry.
+    const git = findExecutable("git.exe", env);
+    if (!git) {
+      reject(new Error("git not found"));
+      return;
+    }
     let out = "";
     let done = false;
     const finish = (f: () => void) => {
@@ -37,12 +53,12 @@ export function runGit(folder: string, args: string[], timeoutMs = TIMEOUT_MS): 
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn("git", args, {
+      child = spawnFn(git, args, {
         cwd: folder,
         windowsHide: true,
         stdio: ["ignore", "pipe", "ignore"],
         // Never ask for anything: status doesn't, but no prompt may ever block the screen.
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+        env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1" },
       });
     } catch (e) {
       reject(e instanceof Error ? e : new Error(String(e)));
@@ -126,6 +142,25 @@ async function allowed(gitDir: string, root: string): Promise<boolean> {
   }
 }
 
+const exists = (p: string) => fs.stat(p).then(() => true, () => false);
+
+/** `git status` for the dirty mark, after SAFE_GIT_FLAGS. */
+export const STATUS_ARGS = [...SAFE_GIT_FLAGS, "status", "--porcelain=v1", "-b", "--no-renames", "--ignore-submodules=all"];
+
+/**
+ * Whether the repository could make `git status` run a filter driver it names: a `filter=` in its
+ * top `.gitattributes` or `info/attributes`, or a filter or include section in its own config
+ * (an include could define one elsewhere). Then no `git status`: the mark is not worth the risk.
+ */
+export async function mayRunFilters(folder: string, gitDir: string): Promise<boolean> {
+  const attrs = [path.join(folder, ".gitattributes"), path.join(gitDir, "info", "attributes")];
+  for (const f of attrs) if (/(^|\s)filter\s*=/im.test((await readSmall(f, 256 * 1024)) ?? "")) return true;
+  for (const f of [path.join(gitDir, "config"), path.join(gitDir, "config.worktree")]) {
+    if (/^\s*\[\s*(filter|include|includeif)\b/im.test((await readSmall(f, 256 * 1024)) ?? "")) return true;
+  }
+  return false;
+}
+
 /** The branch named by a HEAD file: `ref: refs/heads/main` → `main`; a detached hash → its first 7 characters. */
 export function branchFromHead(head: string): string | undefined {
   const text = head.trim();
@@ -155,13 +190,18 @@ export interface GitStatusOptions {
  * undefined when it isn't in a repository.
  */
 export async function gitStatus(folder: string, opts: GitStatusOptions): Promise<GitInfo | undefined> {
-  const branch = await readBranch(folder);
-  if (!branch) return undefined;
+  const gitDir = await findGitDir(folder);
+  const head = gitDir === undefined ? undefined : await readSmall(path.join(gitDir, "HEAD"));
+  const branch = head === undefined ? undefined : branchFromHead(head);
+  if (!branch || !gitDir) return undefined;
   if (!opts.trusted) return { branch };
+  // The folder's own repository only, and none that could name a filter driver.
+  if (!(await exists(path.join(folder, ".git")))) return { branch };
+  if (await mayRunFilters(folder, gitDir)) return { branch };
   const run = opts.run ?? ((a: string[]) => runGit(folder, a));
   let out: string;
   try {
-    out = await run([...SAFE_GIT_FLAGS, "status", "--porcelain=v1", "-b"]);
+    out = await run(STATUS_ARGS);
   } catch {
     return { branch };
   }

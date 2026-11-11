@@ -394,7 +394,13 @@ async function main(argv: string[]): Promise<number> {
     notices.push(`Couldn't read the saved shell permissions (${errText(e)}); none apply this session.`);
   }
   // The shell program is fixed for the run (the gate's PowerShell-only allow rules depend on it).
-  const shell = await detectShell(settings.shell?.program);
+  // By absolute path only (R19); a shell that can't be found stops zeechat rather than guess.
+  let shell: Awaited<ReturnType<typeof detectShell>>;
+  try {
+    shell = await detectShell(settings.shell?.program);
+  } catch (e) {
+    return quit(1, masked(`zeechat: ${errText(e)}`));
+  }
   const shellProgram = settings.shell?.program;
   // Each settings file's own rules, with its trust: allow rules count only from trusted files.
   const ruleLayersOf = (loaded: typeof loadedSettings): RuleLayer[] =>

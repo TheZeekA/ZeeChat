@@ -105,6 +105,13 @@ describe("launchSpec", () => {
     }
   });
 
+  it("a relative editor path or ComSpec is never used (it would be read against the current folder)", () => {
+    expect(findProgram(".\\code.cmd", env())).toBeUndefined();
+    expect(findProgram("bin\\code", env())).toBeUndefined();
+    const spec = launchSpec("code", ["C:\\x\\s.json"], { ...env(), ComSpec: "cmd.exe", SystemRoot: "C:\\Windows" });
+    expect(spec?.cmd).toBe("C:\\Windows\\System32\\cmd.exe");
+  });
+
   it("relative PATH entries are never searched", () => {
     const stat = vi.spyOn(fsSync, "statSync");
     expect(findProgram("code", { PATH: `.;sub\\dir;${dir}`, PATHEXT: ".CMD" })?.toLowerCase()).toBe(path.join(dir, "code.cmd").toLowerCase());

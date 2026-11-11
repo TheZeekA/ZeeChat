@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import type { spawn } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,7 +46,7 @@ describe("gitStatus", () => {
     expect(await gitStatus(dir, { trusted: true, run })).toEqual({ branch: "main", dirty: true });
     expect(run).toHaveBeenCalledTimes(1);
     const args = run.mock.calls[0][0];
-    expect(args).toEqual([...SAFE_GIT_FLAGS, "status", "--porcelain=v1", "-b"]);
+    expect(args).toEqual([...SAFE_GIT_FLAGS, "status", "--porcelain=v1", "-b", "--no-renames", "--ignore-submodules=all"]);
     expect(args.slice(0, 5)).toEqual(["-c", "core.fsmonitor=false", "-c", expect.stringMatching(/^core\.hooksPath=(NUL|\/dev\/null)$/), "--no-optional-locks"]);
     run.mockImplementation(async () => "## main\n");
     expect(await gitStatus(dir, { trusted: true, run })).toEqual({ branch: "main", dirty: false });
@@ -113,5 +114,63 @@ describe("gitStatus", () => {
 
   it("runGit rejects for a missing folder instead of throwing", async () => {
     await expect(runGit(path.join(root, "no-such-folder"), ["status"])).rejects.toBeInstanceOf(Error);
+  });
+
+  it("a trusted folder inside an enclosing repository gets no git status (only the folder's own .git)", async () => {
+    const outer = path.join(root, "outer");
+    await repo(outer);
+    const inner = path.join(outer, "pkg");
+    await mkdir(inner);
+    const run = neverRun();
+    expect(await gitStatus(inner, { trusted: true, run })).toEqual({ branch: "main" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("a repository that could name a filter driver gets no git status (T10)", async () => {
+    const run = neverRun();
+    const a = path.join(root, "attrs");
+    await repo(a);
+    await writeFile(path.join(a, ".gitattributes"), "*.txt text\n*.bin  filter=evil -diff\n");
+    expect(await gitStatus(a, { trusted: true, run })).toEqual({ branch: "main" });
+    const i = path.join(root, "info");
+    await repo(i);
+    await mkdir(path.join(i, ".git", "info"));
+    await writeFile(path.join(i, ".git", "info", "attributes"), "* filter=x\n");
+    expect(await gitStatus(i, { trusted: true, run })).toEqual({ branch: "main" });
+    const sections = ['[filter "evil"]\n\tclean = evil.exe\n', "[include]\n\tpath = ../x.cfg\n", '[includeIf "gitdir:~/"]\n\tpath = y\n'];
+    for (const [n, section] of sections.entries()) {
+      const c = path.join(root, `cfg${n}`);
+      await repo(c);
+      await writeFile(path.join(c, ".git", "config"), `[core]\n\tbare = false\n${section}`);
+      expect(await gitStatus(c, { trusted: true, run })).toEqual({ branch: "main" });
+    }
+    expect(run).not.toHaveBeenCalled();
+    // A plain .gitattributes and config still get the mark.
+    const ok = path.join(root, "ok");
+    await repo(ok);
+    await writeFile(path.join(ok, ".gitattributes"), "* text=auto\n*.png binary\n");
+    await writeFile(path.join(ok, ".git", "config"), "[core]\n\tbare = false\n");
+    expect(await gitStatus(ok, { trusted: true, run })).toEqual({ branch: "main", dirty: false });
+  });
+
+  it("runGit starts git by absolute path, never a git.exe in the folder or on a relative PATH entry (R19)", async () => {
+    const whoami = path.join(process.env.SystemRoot ?? "C:\Windows", "System32", "whoami.exe");
+    const dir = path.join(root, "planted");
+    await repo(dir);
+    await copyFile(whoami, path.join(dir, "git.exe"));
+    const started: string[] = [];
+    const fake = ((file: string) => {
+      started.push(file);
+      throw new Error("not started");
+    }) as unknown as typeof spawn;
+    // Only relative entries: nothing is found, so git never starts and the promise rejects.
+    await expect(runGit(dir, ["status"], 2000, fake, { PATH: `.;planted;${path.basename(dir)}` })).rejects.toThrow(/git not found/);
+    expect(started).toEqual([]);
+    // A git folder on the PATH: that absolute path is what starts.
+    const bin = path.join(root, "bin");
+    await mkdir(bin);
+    await copyFile(whoami, path.join(bin, "git.exe"));
+    await expect(runGit(dir, ["status"], 2000, fake, { PATH: `.;${bin}` })).rejects.toThrow();
+    expect(started).toEqual([path.join(bin, "git.exe")]);
   });
 });
