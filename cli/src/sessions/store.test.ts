@@ -105,6 +105,27 @@ describe("deleteSession and pruneSessions", () => {
     expect(fs.existsSync(s)).toBe(false);
   });
 
+  it("a file whose inner id differs from its name is deleted by file name", async () => {
+    const now = Date.UTC(2026, 10, 12);
+    const f = write("real", base("other", now - 100 * 86_400_000));
+    const s = snap("real");
+    expect((await listSessions(dataDir, folder)).sessions[0].id).toBe("real");
+    expect(await pruneSessions(dataDir, folder, 90, new Set(), now)).toBe(1);
+    expect(fs.existsSync(f)).toBe(false);
+    expect(fs.existsSync(s)).toBe(false);
+  });
+
+  it("a traversal id throws and deletes nothing", async () => {
+    const outside = path.join(dataDir, "cli", "snapshots", "victim");
+    fs.mkdirSync(outside, { recursive: true });
+    const f = write("a", base("a", 1));
+    for (const id of ["..\\..\\victim", "../victim", "..", "a/b", ""]) {
+      await expect(deleteSession(dataDir, folder, id)).rejects.toThrow(/valid session id/);
+    }
+    expect(fs.existsSync(outside)).toBe(true);
+    expect(fs.existsSync(f)).toBe(true);
+  });
+
   it("prune deletes sessions older than keep days except the kept ids, with their snapshots", async () => {
     const now = Date.UTC(2026, 10, 12);
     const day = 86_400_000;
