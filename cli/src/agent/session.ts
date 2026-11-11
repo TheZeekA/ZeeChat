@@ -12,7 +12,9 @@ import path from "node:path";
 import picomatch from "picomatch";
 import { estimateMessageTokens, estimateSystemTokens, estimateTokens, estimateToolTokens, withSummary } from "../../../src/engine/context";
 import { contextLimitFor, requestParams } from "../../../src/engine/params";
+import { isLlamaServerProvider } from "../../../src/engine/flavor";
 import { getAdapter, isLocalProvider } from "../../../src/engine/providers";
+import { endReasoning } from "../../../src/engine/providers/openai";
 import { runTurn, type LiveState, type RunnerDeps } from "../../../src/engine/runner";
 import { summarizeMessages } from "../../../src/engine/summarize";
 import { cleanTitle, fallbackTitle, generateTitle } from "../../../src/engine/title";
@@ -112,6 +114,27 @@ export const AGENT_RUN_OPTIONS = {
 
 /** What a tool gets when its permission prompt was closed because the user stopped the turn. */
 const STOPPED: Decision = { kind: "deny", reason: "The user stopped the turn." };
+
+const BUDGET_NOTICE = "Thinking passed the model's reasoning budget; press Esc to stop it.";
+
+/**
+ * The messages as a request should carry them: a reply that ended in context_overflow holds only the
+ * "context is full" text (and whatever partial text came before it), which would mislead the model if
+ * sent back. It is dropped whole, except any tool calls it made: those stay (alone) so each still pairs
+ * with its result. The session's own list, the transcript and the saved file keep it.
+ */
+function withoutOverflow(messages: Message[]): Message[] {
+  const out: Message[] = [];
+  for (const m of messages) {
+    if (m.role !== "assistant" || m.meta?.finishReason !== "context_overflow") {
+      out.push(m);
+      continue;
+    }
+    const calls = m.parts.filter((p) => p.type === "tool_call");
+    if (calls.length) out.push({ ...m, parts: calls });
+  }
+  return out;
+}
 
 /**
  * The tools plan keeps (spec "Agents": read-only tools, fetch/search, and a shell limited to the
@@ -697,8 +720,8 @@ export class AgentSession {
     const system = this.promptFor(agent);
     const c = this.compacted;
     const at = c ? this.messages.findIndex((m) => m.id === c.throughId) : -1;
-    if (!c || at < 0) return { messages: [...this.messages], system };
-    return { messages: this.messages.slice(at + 1), system: withSummary(system, c.text) };
+    if (!c || at < 0) return { messages: withoutOverflow(this.messages), system };
+    return { messages: withoutOverflow(this.messages.slice(at + 1)), system: withSummary(system, c.text) };
   }
 
   /**
@@ -894,6 +917,8 @@ export class AgentSession {
     const adapter = (this.opts.adapterFor ?? getAdapter)(cfg.kind);
     // After a compaction only the messages since it go out, with its summary in the system prompt.
     const sent = this.sent(agent);
+    let completionId: string | undefined;
+    let budgetNoticed = false;
     const deps: RunnerDeps = {
       adapter,
       cfg,
@@ -915,7 +940,27 @@ export class AgentSession {
         this.upsert(this.masked(m));
         ui.onToolMessage(m);
       },
-      onLive: ui.onLive,
+      onLive: (l) => {
+        completionId = l.completionId; // undefined once the request ends, so a stale id is never used
+        ui.onLive?.(l);
+      },
+      // Thinking passed the model's budget. llama-server can be told to stop thinking in place
+      // ("Answer now"); elsewhere there is nothing to do but say so. At most one notice per turn.
+      onReasoningBudget: () => {
+        const once = (text: string) => {
+          if (budgetNoticed) return;
+          budgetNoticed = true;
+          ui.onNotice(this.mask(text));
+        };
+        if (!isLlamaServerProvider(cfg) || !completionId) return once(BUDGET_NOTICE);
+        const id = completionId;
+        endReasoning(cfg, apiKey, id, info.id).then(
+          (r) => {
+            if (r !== "ok") once(BUDGET_NOTICE);
+          },
+          (e) => once(`Couldn't end the thinking (${e instanceof Error ? e.message : String(e)}); press Esc to stop it.`),
+        );
+      },
       persist: async (m) => {
         this.upsert(this.masked(m));
         await this.trySave(ui);
