@@ -42,6 +42,7 @@ describe("words", () => {
     expect(pickWord(["only"], "only")).toBe("only");
   });
   it("sanitises a custom list; empty falls back to the default", () => {
+    expect(statusWordList(["a‮b⁧c", "😀".repeat(50)])).toEqual(["abc", "😀".repeat(40)]);
     expect(statusWordList(["  Hi\x1b[31m there ", "", "   ", "x".repeat(60)])).toEqual(["Hi[31m there", "x".repeat(40)]);
     expect(statusWordList([])).toBe(STATUS_WORDS);
     expect(statusWordList(["", " "])).toBe(STATUS_WORDS);
@@ -56,14 +57,14 @@ describe("StatusLine", () => {
     r.unmount();
   });
 
-  it("advances the spinner every 120 ms and counts elapsed time", async () => {
+  it("advances the spinner every 150 ms and counts elapsed time", async () => {
     const r = render(<StatusLine words={["Pondering"]} />);
     expect(r.lastFrame()).toContain(`${FANCY[0]} Pondering… 0s`);
     await run(240);
     expect(r.lastFrame()).toContain(`${FANCY[1]} Pondering…`);
-    await run(120 * 8);
+    await run(150 * 8);
     expect(r.lastFrame()).toContain(`${FANCY[9]} Pondering… 1s`);
-    await run(120);
+    await run(150);
     expect(r.lastFrame()).toContain(`${FANCY[0]} Pondering…`);
     r.unmount();
   });
@@ -98,7 +99,7 @@ describe("StatusLine", () => {
       </ThemeProvider>,
     );
     expect(r.lastFrame()).toContain("| Pondering... 0s");
-    await run(120);
+    await run(150);
     expect(r.lastFrame()).toContain("| Pondering...");
     await run(320);
     expect(r.lastFrame()).toContain("/ Pondering...");
@@ -127,12 +128,13 @@ describe("StatusLine", () => {
 
   it("progress replaces the word", () => {
     const r = render(<StatusLine live={{ progress: { processed: 45, total: 100 } } as never} words={["Pondering"]} />);
-    expect(r.lastFrame()).toContain("Reading the prompt 45% 0s · Esc to stop");
+    expect(r.lastFrame()).toContain("Reading the prompt 45% · 0s · Esc to stop");
     expect(r.lastFrame()).not.toContain("Pondering");
     r.unmount();
   });
 
   it("clears its interval on unmount", async () => {
+    const before = vi.getTimerCount();
     const set = vi.spyOn(globalThis, "setInterval");
     const clear = vi.spyOn(globalThis, "clearInterval");
     const r = render(<StatusLine />);
@@ -141,5 +143,7 @@ describe("StatusLine", () => {
     expect(clear).not.toHaveBeenCalledWith(ids[0]);
     r.unmount();
     expect(clear).toHaveBeenCalledWith(ids[0]);
+    await run(100);
+    expect(vi.getTimerCount()).toBe(before);
   });
 });
