@@ -268,3 +268,25 @@ Behaviour: agent `prompt` appended after project instructions in the system prom
 - [ ] **Step 2:** Guide: new sections for sessions (`-c`, `--session`, `/sessions`, `/export`, `sessions.keep_days`), undo/redo (what's covered, hand-edit prompt, commands not undone, `snapshots`, storage cap), agents (build, plan, custom, files, front matter, `tools`, `permissions`, `temperature`, `max_steps`, Shift+Tab, `/plan`, `/build`, `/agent`, `default_agent`), compaction (`/compact`, settings and defaults); remove these from "Coming later"; keys table (Ctrl+R, Ctrl+Z, Shift+Tab now active). README terminal section: one bullet each.
 - [ ] **Step 3:** `npm test`, `npm run typecheck`, `npm run build:cli` — all pass.
 - [ ] **Step 4: Commit** `docs(cli): sessions, undo, agents and compaction in the guide; smoke test`.
+
+### Task 13: One-time trust prompt for every new folder (user request 2026-11-12)
+
+The user asked for a Claude Code-style "do you trust this folder?" prompt the first time `zeechat` starts in a folder, even when the folder has no ZeeChat settings (today the trust screen only appears when a project has risky settings). Everything else about trust stays as phase 1 built it.
+
+**Files:**
+- Modify: `cli/src/trust/store.ts`, `cli/src/trust/apply.ts`, `cli/src/ui/TrustScreen.tsx`, `cli/src/main.tsx` (+ tests: `trust/store.test.ts`, `trust/apply.test.ts`, `ui/TrustScreen.test.tsx`)
+
+**Interfaces:**
+- Produces:
+  - `TrustStore.knows(folder: string, home?: string): boolean` — true when `folder` or any parent folder has a record, except that a record for the user folder (`os.homedir()`) or a drive root only covers that exact folder.
+  - `TrustCheck.firstVisit?: boolean` — set when the folder has no risky parts and `!store.knows(check.folder)`.
+  - `resolveSettings`: with no risky parts and an unknown folder, calls `ask(check)` with `firstVisit: true`; `"trust"` → `store.trust(check.folder, [])` and outcome `"trusted"`; `"cancel"` → undefined (main quits as today). A save failure keeps the session going with the existing notice. Folders with risky parts behave exactly as before (their trust screen is the first-visit prompt too: trusting records the folder).
+  - Trust screen when `firstVisit`: title `Do you trust the files in this folder?`, the folder path, the line `ZeeChat will read files here, and can edit them and run commands after asking you.`, options `1. Yes, trust this folder` / `2. No, exit` (no "safe settings", no "Show the file"); Esc = No.
+  - `main.tsx` quit text for a first-visit No: `zeechat: not trusted; nothing was done in <folder>.` (exit code 0).
+
+- [ ] **Step 1: Failing tests:**
+  - store: `"knows a trusted folder and its subfolders"`; `"a record for the home folder or a drive root covers only itself"`.
+  - apply: `"an unknown folder without settings asks once (firstVisit) and is remembered"` (second resolveSettings with the same store doesn't ask); `"No exits without loading anything"`; `"a subfolder of a trusted folder doesn't ask"`; `"a folder with risky settings still shows the full trust screen and trusting it also counts as a visit"`; `"/config reload in a folder trusted this session doesn't ask again"`.
+  - TrustScreen: first-visit text and the two options; Esc answers No.
+- [ ] **Step 2:** Run — FAIL. **Step 3: Implement.** **Step 4:** Run, `npm test`, `npm run typecheck` — PASS.
+- [ ] **Step 5:** Guide (`docs/zeechat-terminal-guide.md` "The trust screen" and the security section) and README terminal section: the first-visit prompt. **Commit** `feat(cli): ask once before working in a new folder`.
