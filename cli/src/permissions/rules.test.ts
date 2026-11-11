@@ -109,6 +109,16 @@ describe("evaluate", () => {
     expect(evaluate("shell", "rmdir x", [layer({ shell: { "rm*": "deny" } })], true)).toMatchObject({ effect: "deny" });
   });
 
+  it('a one-word "Get-Content*" names one program: allowed, not refused as any command', () => {
+    const layers = [layer({ shell: { "Get-Content*": "allow" } })];
+    expect(validateRules(layers[0])).toEqual([]);
+    expect(evaluate("shell", "Get-Content hello.txt", layers, true)).toMatchObject({ effect: "allow", rule: "Get-Content*" });
+    expect(evaluate("shell", "Get-Content", layers, true)).toMatchObject({ effect: "allow" });
+    expect(evaluate("shell", "Get-ContentX hello.txt", layers, true)).toEqual({});
+    // A wildcard inside the first word still hands over many programs.
+    expect(validateRules(layer({ shell: { "Get-*": "allow", "Get-Content* x": "allow", "Get*Content": "allow" } }))).toHaveLength(3);
+  });
+
   it("path patterns without a slash match the file name at any depth", () => {
     const layers = [layer({ edit: { "*.lock": "deny", ".env": "ask", "src/*.ts": "allow" } })];
     expect(evaluate("edit", "yarn.lock", layers, true)).toMatchObject({ effect: "deny" });
