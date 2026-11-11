@@ -810,7 +810,7 @@ export function App(props: AppProps) {
   const showStatus = busy && !prompt && !overlay;
   const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows - (showStatus ? 1 : 0));
   const turnStart = useRef(0);
-  if (showStatus && !turnStart.current) turnStart.current = Date.now();
+  if (busy && !turnStart.current) turnStart.current = Date.now();
   if (!busy) turnStart.current = 0;
   const choice = models.find((m) => same(m.ref, model));
   const modelLabel = choice?.label ?? model.modelId;
