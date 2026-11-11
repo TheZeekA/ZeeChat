@@ -15,6 +15,9 @@ import type { Key } from "./keys";
 export const ACTIONS = ["submit", "newline", "stop", "details", "sessions", "undo", "agent_cycle"] as const;
 export type Action = (typeof ACTIONS)[number];
 
+/** Actions later phases add (sessions, undo, agent cycling): until then their default keys are free to use. */
+const NOT_YET: ReadonlySet<Action> = new Set<Action>(["sessions", "undo", "agent_cycle"]);
+
 export const DEFAULT_KEYBINDS: Record<Action, string> = {
   submit: "enter",
   newline: "ctrl+j",
@@ -108,7 +111,8 @@ export function resolveKeybinds(user: ZSettings["keybinds"], warn: (w: string) =
     changed = false;
     for (const a of [...ACTIONS].reverse()) {
       if (!fromUser.has(a)) continue;
-      const other = ACTIONS.find((b) => b !== a && out[b].spec === out[a].spec);
+      // An action not built yet (NOT_YET) only holds its key when the user set it: its default is free.
+      const other = ACTIONS.find((b) => b !== a && (fromUser.has(b) || !NOT_YET.has(b)) && out[b].spec === out[a].spec);
       if (!other) continue;
       keep(a, `"${out[a].spec}" is already used by ${other}`);
       out[a] = parseKey(DEFAULT_KEYBINDS[a])!;

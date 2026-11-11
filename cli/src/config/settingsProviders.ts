@@ -85,7 +85,7 @@ export function settingsProviders(s: ZSettings, origins: SettingsOrigins): { pro
       continue;
     }
     const models: ModelInfo[] = p.models.map((m) =>
-      typeof m === "string" ? { id: m, tools: true } : { id: m.id, ...(m.name ? { label: m.name } : {}), tools: m.tools ?? true },
+      typeof m === "string" ? { id: m, tools: true } : { id: m.id, ...(m.name ? { label: m.name } : {}), tools: m.tools ?? true, ...(m.vision ? { vision: true } : {}) },
     );
     const apiKey = p.api_key || undefined;
     const headers = p.headers && Object.keys(p.headers).length ? { ...p.headers } : undefined;

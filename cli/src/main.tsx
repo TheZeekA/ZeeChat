@@ -24,7 +24,7 @@ import { loadInstructionsSync } from "./instructions/load";
 import { Gate } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
 import { PermissionStore } from "./permissions/store";
-import { globalSettingsPath } from "./settings/discover";
+import { globalSettingsPath, projectRoot } from "./settings/discover";
 import { configInit, configPathLines, writeStarter } from "./settings/init";
 import { loadSettings } from "./settings/load";
 import { SecretBook } from "./settings/secretBook";
@@ -424,7 +424,9 @@ async function main(argv: string[]): Promise<number> {
   const ruleLayers = ruleLayersOf(loadedSettings);
   for (const l of ruleLayers) if (l.trusted) notices.push(...validateRules(l));
   // Only PowerShell commands can be allowed without asking (cmd and other shells always ask).
-  const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shell.family });
+  // "Always allow" approvals belong to the project (its settings file's folder or git root), not the exact start folder.
+  const approvalsFolder = await projectRoot(folder, args.config ? undefined : resolved.check.project?.path);
+  const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shell.family, projectFolder: approvalsFolder });
 
   // Project instructions are read once per session (the system prompt stays byte-stable); /new rereads.
   const readInstructions = () => loadInstructionsSync({ folder, dataDir, settings, sources: loadedSettings.sources });
@@ -489,10 +491,9 @@ async function main(argv: string[]): Promise<number> {
   };
   // MCP servers start only after the exit paths above exist, so even an early Ctrl+C stops them.
   // Errors are masked: a settings server's env values (secretValues) must not reach the screen.
-  // `git status` (the header's dirty mark) runs only in a folder the user chose to trust: a copied
-  // repository's own git config could otherwise run code (ruling R14). Elsewhere the branch is
-  // read from .git/HEAD without starting git.
-  // Worked out again on `/config reload` (a reload can trust the folder or switch to safe settings).
+  // `git status` (the header's dirty mark) runs, hardened, unless the user chose safe settings for
+  // this folder (R14 revised). With safe settings the branch is read from .git/HEAD without git.
+  // Worked out again on `/config reload` (a reload can switch to safe settings).
   let gitTrusted = gitTrustedFor(resolved, trustStore, folder);
   const mcpStart = hasMcpServers(config, settings.mcp) ? startMcp(config, settings.mcp) : undefined;
   const laterNotices = mcpStart?.then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)));

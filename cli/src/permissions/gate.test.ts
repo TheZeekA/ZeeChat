@@ -135,6 +135,31 @@ describe("Gate", () => {
     expect(s.asked).toHaveLength(0);
   });
 
+  it("approvals are saved for the project folder, so a subfolder shares them; older start-folder saves still count", async () => {
+    const store = new PermissionStore(file);
+    await store.load();
+    const sub = path.join(folder, "packages", "web");
+    const s = scripted({ option: "always" }, { option: "always" });
+    const inSub = new Gate(sub, store, s.prompt, { projectFolder: folder });
+    await inSub.askShell("npm test");
+    await inSub.askMcp("mcp__srv__x", {});
+    expect(store.rules(folder)).toEqual(["npm test"]);
+    expect(store.mcpRules(folder)).toEqual(["mcp__srv__x"]);
+    expect(store.rules(sub)).toEqual([]);
+    // At the project's top, the same approvals apply.
+    const top = new Gate(folder, store, scripted().prompt, { projectFolder: folder });
+    expect(await top.askShell("npm test")).toEqual({ kind: "allow" });
+    expect(await top.askMcp("mcp__srv__x", {})).toEqual({ kind: "allow" });
+    // A rule saved earlier for the subfolder itself still applies there, is listed, and can be removed.
+    await store.addRules(sub, ["npm run lint"]);
+    expect(await inSub.askShell("npm run lint")).toEqual({ kind: "allow" });
+    const listed = inSub.listRules().filter((r) => r.saved && r.tool === "shell").map((r) => r.pattern);
+    expect(listed.sort()).toEqual(["npm run lint", "npm test"]);
+    await inSub.removeStoredRule({ tool: "shell", pattern: "npm run lint", effect: "allow", source: SAVED_SOURCE, saved: true });
+    expect(store.rules(sub)).toEqual([]);
+    expect(s.asked[0].options.find((o) => o.value === "always")?.label).toBe("Always allow `npm test` in this project");
+  });
+
   it("always is not offered for a command that cannot be split, and once does not persist", async () => {
     const { gate, asked, store } = await makeGate({ option: "once" }, { option: "once" });
     expect(await gate.askShell("npm test > out.txt")).toEqual({ kind: "allow" });
@@ -179,7 +204,7 @@ describe("Gate", () => {
     expect(await gate.askMcp("github.delete", {})).toEqual({ kind: "allow" });
     expect(asked).toHaveLength(2);
     expect(values(asked[0])).toEqual(["once", "session", "always", "deny"]);
-    expect(asked[0].options.find((o) => o.value === "always")?.label).toBe("Always allow this tool in this folder");
+    expect(asked[0].options.find((o) => o.value === "always")?.label).toBe("Always allow this tool in this project");
     expect(asked[0].detail).toContain('"q": "x"');
   });
 

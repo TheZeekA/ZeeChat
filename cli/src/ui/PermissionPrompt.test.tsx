@@ -17,7 +17,7 @@ const shell = (always: boolean): PromptRequest => ({
   detail: "npm test",
   options: [
     { value: "once", label: "Allow once" },
-    ...(always ? [{ value: "always" as const, label: "Always allow `npm test` in this folder" }] : []),
+    ...(always ? [{ value: "always" as const, label: "Always allow `npm test` in this project" }] : []),
     { value: "deny", label: "Deny" },
   ],
 });
@@ -30,7 +30,7 @@ describe("PermissionPrompt", () => {
     expect(frame).toContain("Run a shell command");
     expect(frame).toContain("npm test");
     expect(frame).toContain("1. Allow once");
-    expect(frame).toContain("2. Always allow `npm test` in this folder");
+    expect(frame).toContain("2. Always allow `npm test` in this project");
     expect(frame).toContain("3. Deny");
     expect(frame).toContain("4. Deny and tell it why");
   });

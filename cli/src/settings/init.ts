@@ -58,7 +58,7 @@ export function starterSettings(schemaPath: string, scope: "global" | "project")
     '  //   "review": { "description": "Review my changes", "template": "Review the output of `git diff` for bugs. $ARGUMENTS" }',
     "  // },",
     "",
-    "  // The look: scarlet, ember, ocean, forest, graphite, paper (light consoles), high-contrast, terminal, auto.",
+    "  // The look: scarlet, ember, ocean, forest, graphite, paper (light consoles), high-contrast, terminal, auto (the default: scarlet on a dark console, paper on a light one).",
     ...(scope === "global" ? ["  // /theme saves your pick in this file (the only setting ZeeChat ever writes)."] : []),
     '  // "theme": "scarlet",',
     "",

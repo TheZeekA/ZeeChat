@@ -39,7 +39,7 @@ describe("loadSettings", () => {
     const r = await load();
     expect(r.sources).toEqual([]);
     expect(r.warnings).toEqual([]);
-    expect(merged(r).theme).toBe("scarlet");
+    expect(merged(r).theme).toBe("auto");
   });
 
   it("parses JSONC with comments and trailing commas", async () => {
@@ -62,7 +62,7 @@ describe("loadSettings", () => {
     expect(r.warnings).toHaveLength(1);
     expect(r.warnings[0]).toContain("zeechat-terminal-settings.json:4:12: expected comma");
     expect(merged(r).model).toBe("Global/m");
-    expect(merged(r).theme).toBe("scarlet");
+    expect(merged(r).theme).toBe("auto");
     expect(r.sources.map((s) => s.scope)).toEqual(["global"]);
   });
 
@@ -306,7 +306,7 @@ describe("loadSettings", () => {
   it("the spec's full example loads with no warnings", async () => {
     const example = await fs.readFile(path.join(import.meta.dirname, "fixtures", "spec-example.jsonc"), "utf8");
     await write(projectFile, example);
-    const r = await load({ OPENROUTER_API_KEY: "sk-or-1234" });
+    const r = await load({ OPENROUTER_API_KEY: "sk-or-1234", PW_DEBUG: "1" });
     expect(r.warnings).toEqual([]);
     expect(merged(r).shell?.timeout).toBe(120_000);
     expect(merged(r).providers?.OpenRouter.api_key).toBe("sk-or-1234");

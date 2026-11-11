@@ -50,6 +50,12 @@ export interface GateOptions {
   layers?: RuleLayer[];
   /** Default "powershell". */
   shellFamily?: ShellFamily;
+  /**
+   * The folder "Always allow" approvals are saved for: the project (its settings file's folder, else
+   * its git root), so starting in a subfolder uses the same approvals. Approvals saved earlier for
+   * the start folder itself still count. Default: the start folder.
+   */
+  projectFolder?: string;
 }
 
 const WEB_TOOLS: Record<string, string> = { fetch_url: "Fetch a web page", web_search: "Search the web" };
@@ -84,6 +90,19 @@ export class Gate implements PermissionGate {
   ) {
     this.layers = opts.layers ?? [];
     this.powershell = (opts.shellFamily ?? "powershell") === "powershell";
+    this.saveFolder = opts.projectFolder ?? folder;
+  }
+
+  private readonly saveFolder: string;
+  /** The folders whose saved approvals apply: the project's, and the start folder's (older saves). */
+  private get savedFolders(): string[] {
+    return path.resolve(this.saveFolder).toLowerCase() === path.resolve(this.folder).toLowerCase() ? [this.saveFolder] : [this.saveFolder, this.folder];
+  }
+  private savedShell(): string[] {
+    return [...new Set(this.savedFolders.flatMap((f) => this.store.rules(f)))];
+  }
+  private savedMcp(): string[] {
+    return [...new Set(this.savedFolders.flatMap((f) => this.store.mcpRules(f)))];
   }
 
   private check(tool: RuleTool, subject: string): RuleHit {
@@ -104,15 +123,15 @@ export class Gate implements PermissionGate {
         out.push({ tool: e.tool, pattern: e.pattern, effect: e.effect, source: layer.source, saved: false });
       }
     }
-    for (const r of this.store.rules(this.folder)) out.push({ tool: "shell", pattern: r, effect: "allow", source: SAVED_SOURCE, saved: true });
-    for (const r of this.store.mcpRules(this.folder)) out.push({ tool: "mcp", pattern: r, effect: "allow", source: SAVED_SOURCE, saved: true });
+    for (const r of this.savedShell()) out.push({ tool: "shell", pattern: r, effect: "allow", source: SAVED_SOURCE, saved: true });
+    for (const r of this.savedMcp()) out.push({ tool: "mcp", pattern: r, effect: "allow", source: SAVED_SOURCE, saved: true });
     return out;
   }
 
   /** Removes a rule saved in permissions.json; a settings-file rule is left alone (edit the file). */
   async removeStoredRule(rule: ListedRule): Promise<void> {
     if (!rule.saved) return;
-    await this.store.removeRule(this.folder, rule.tool === "mcp" ? "mcp" : "shell", rule.pattern);
+    for (const f of this.savedFolders) await this.store.removeRule(f, rule.tool === "mcp" ? "mcp" : "shell", rule.pattern);
   }
 
   /** Denies the open prompt (its signal fires) and every queued ask; later asks prompt as usual. */
@@ -159,7 +178,7 @@ export class Gate implements PermissionGate {
       // part may be covered by a settings rule or a saved one.
       if (!forced && this.powershell) {
         if (hit.effect === "allow") return ALLOW;
-        const saved = this.store.rules(this.folder);
+        const saved = this.savedShell();
         if (parts && parts.length > 0 && parts.every((p) => isAllowed(p, saved) || this.check("shell", p).effect === "allow")) return ALLOW;
       }
       const rules = parts ? [...new Set(parts.map(suggestRule).filter(Boolean))] : [];
@@ -167,13 +186,13 @@ export class Gate implements PermissionGate {
       // No "always" when a part's rule would allow a whole runtime (`node`, `git`), when an ask
       // rule asked, or for a shell other than PowerShell.
       if (!forced && this.powershell && rules.length > 0 && !rules.some(isBlanketRule)) {
-        options.push({ value: "always", label: `Always allow ${rules.map((r) => `\`${r}\``).join(", ")} in this folder` });
+        options.push({ value: "always", label: `Always allow ${rules.map((r) => `\`${r}\``).join(", ")} in this project` });
       }
       options.push(DENY);
       const a = await this.ask({ kind: "shell", title: "Run a shell command", detail: command, options });
       if (a.option === "always") {
         try {
-          await this.store.addRules(this.folder, rules);
+          await this.store.addRules(this.saveFolder, rules);
         } catch {
           // The rule stays in memory for this session; the command itself was approved.
         }
@@ -203,17 +222,17 @@ export class Gate implements PermissionGate {
       const hit = this.check("mcp", tool);
       if (hit.effect === "deny") return ruleDeny(hit);
       const forced = hit.effect === "ask";
-      if (!forced && (hit.effect === "allow" || this.sessionMcp.has(tool) || this.store.mcpRules(this.folder).includes(tool))) return ALLOW;
+      if (!forced && (hit.effect === "allow" || this.sessionMcp.has(tool) || this.savedMcp().includes(tool))) return ALLOW;
       const options: PromptOption[] = [{ value: "once", label: "Allow once" }];
       if (!forced) {
-        options.push({ value: "session", label: `Allow ${tool} this session` }, { value: "always", label: "Always allow this tool in this folder" });
+        options.push({ value: "session", label: `Allow ${tool} this session` }, { value: "always", label: "Always allow this tool in this project" });
       }
       options.push(DENY);
       const a = await this.ask({ kind: "mcp", title: `Use the MCP tool ${tool}`, detail: showArgs(args), options });
       if (a.option === "session") this.sessionMcp.add(tool);
       if (a.option === "always") {
         try {
-          await this.store.addMcpRule(this.folder, tool);
+          await this.store.addMcpRule(this.saveFolder, tool);
         } catch {
           // The rule stays in memory for this session; the call itself was approved.
         }

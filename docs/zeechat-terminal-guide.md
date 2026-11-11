@@ -193,10 +193,10 @@ From top to bottom the screen has four parts: the **header**, the **transcript**
 - **The folder** is cut in the middle when the window is narrow, so you still see the drive and the folder's own name.
 - **The branch** is read straight from the repository's files, without running git.
 - **The ✓ / ● mark** after the branch says whether the working tree is clean (✓) or has changes (●). ZeeChat runs `git status` for this only when all of these are true:
-  - you chose **Trust** for this folder on the trust screen (now or in an earlier session),
+  - you didn't choose *Use safe settings only* on the trust screen,
   - you started `zeechat` in the repository's top folder (the one with `.git` in it),
   - git is found on the PATH,
-  - the repository doesn't set up git "filters" (which could run programs).
+  - the repository's own git settings contain only common, harmless sections (no filters, includes, partial-clone or unknown sections, which could make git run programs).
 
   Otherwise the branch shows without a mark. This is on purpose: running git in a copied repository can run programs that repository brings with it. See [Troubleshooting](#the-git-mark--is-missing).
 - **`build`** is the name of the agent. There is only one agent in this version.
@@ -267,7 +267,7 @@ Where you type. It starts with `>` and shows `Ask anything, or type /help` when 
 
 On the left: `/ commands · @ files · Esc stop`, or a passing hint such as `Press Ctrl+C again to exit`. On the right, once the first reply has come back: how much of the model's context window is in use, like `18% · 23.4k tokens` (or just `23.4k tokens` when the window size isn't known). ZeeChat never shows a cost.
 
-The footer text always reads `Esc stop`, even if you change the stop key. `/help` shows your actual keys.
+The footer names your stop key: change `keybinds.stop` and it says, for example, `Ctrl+Q stop`. `/help` shows all your keys.
 
 ### The trust screen
 
@@ -400,14 +400,14 @@ With this example, Enter adds a new line and Ctrl+S sends.
 
 **Keys you can use:** `enter`, `escape` (or `esc`), `tab`, `shift+tab`, `ctrl+<letter>`, `alt+enter`, `pageup`, `pagedown`, `up`, `down`. Case and spaces don't matter (`Ctrl + S` works). `return` means `enter`.
 
-**What can be changed now:** `submit`, `newline`, `stop`, `details`. The settings `sessions` (default `ctrl+r`), `undo` (default `ctrl+z`) and `agent_cycle` (default `shift+tab`) are checked and kept for features that come later; they do nothing yet.
+**What can be changed now:** `submit`, `newline`, `stop`, `details`. The settings `sessions` (default `ctrl+r`), `undo` (default `ctrl+z`) and `agent_cycle` (default `shift+tab`) are checked and kept for features that come later; they do nothing yet, and until then their default keys are free for the other actions (for example `"stop": "ctrl+z"` works).
 
 **Refused keys** (each gives one warning, and that action keeps its default):
 
 - `ctrl+c`: it always stops and quits.
 - `ctrl+a`, `ctrl+e`, `ctrl+h`, `ctrl+u`: editing keys in the message box.
 - `up`, `down`, `pageup`, `pagedown` for `submit`, `newline` or `details`: they move the cursor or scroll.
-- A key another action already has, **including the defaults of the reserved actions**. For example, `"stop": "ctrl+z"` is refused because `undo` already has `ctrl+z`, and `"newline": "shift+tab"` is refused because of `agent_cycle`.
+- A key another action already has (its default, or a key you gave it). The defaults of the not-yet-built actions (`sessions`, `undo`, `agent_cycle`) don't count unless you set those actions yourself. Of two actions you gave the same key, the one earlier in the list `submit`, `newline`, `stop`, `details`, `sessions`, `undo`, `agent_cycle` keeps it.
 - Anything not in the list above.
 
 Note: `ctrl+i` is the same key as Tab and `ctrl+m` the same as Enter.
@@ -493,7 +493,7 @@ When the agent wants to do something that needs your OK, a box replaces the inpu
 | Choice | Meaning |
 |---|---|
 | Allow once | Run it. |
-| Always allow `npm test` in this folder | Run it, and from now on run any command made of these commands without asking, in this folder. Saved in `permissions.json`. See below for when it is offered. |
+| Always allow `npm test` in this project | Run it, and from now on run any command made of these commands without asking, in this project. Saved in `permissions.json`. See below for when it is offered. |
 | Deny / Deny and tell it why | As above. |
 
 The *Always allow* rule is the first word of each part of the command, plus the second word when it's a plain word: `npm test -- --watch` offers `npm test`; `Get-ChildItem -Recurse` offers `Get-ChildItem`; `git status; npm test` offers both.
@@ -513,7 +513,7 @@ The *Always allow* rule is the first word of each part of the command, plus the 
 |---|---|
 | Allow once | Call it. |
 | Allow `<tool>` this session | Call it, and this tool again without asking, until `/new` or you quit. |
-| Always allow this tool in this folder | Saved in `permissions.json`. |
+| Always allow this tool in this project | Saved in `permissions.json`. |
 | Deny / Deny and tell it why | As above. |
 
 **Web tools and reads** only ask when a settings `ask` rule matches them: Allow once or Deny.
@@ -684,7 +684,7 @@ Inside any text value you can write placeholders that ZeeChat fills in when it r
 
 | Placeholder | Becomes |
 |---|---|
-| `{env:NAME}` | The environment variable `NAME`. Empty if it isn't set (no warning). |
+| `{env:NAME}` | The environment variable `NAME`. Empty if it isn't set, with the warning `<setting>: {env:NAME} is not set (left empty)`. |
 | `{file:path}` | The contents of that file, with trailing line breaks removed. |
 
 Rules for `{file:path}`:
@@ -745,7 +745,7 @@ Options marked **not used yet** are accepted (so a file written for a later vers
 | Field | Type | Meaning |
 |---|---|---|
 | `kind` | **required**: `openai`, `openai-compatible`, `anthropic`, `gemini`, `ollama`, `llamacpp` | The kind of API. |
-| `models` | **required**: list | Model ids as text, or objects `{ "id": …, "name": …, "tools": true/false }`. |
+| `models` | **required**: list | Model ids as text, or objects `{ "id": …, "name": …, "tools": true/false, "vision": true/false }`. |
 | `name` | text | The name shown in `/model` and the header. Default: the key. |
 | `base_url` | text | The server address. Required for `openai-compatible`. |
 | `api_key` | text | **Only** `{env:NAME}` or `{file:path}`. A key written in the file is refused. |
@@ -895,7 +895,7 @@ Details:
 
 #### `theme`
 
-*Text. Default: `"scarlet"`.* The colour theme: `scarlet`, `ember`, `ocean`, `forest`, `graphite`, `paper`, `high-contrast`, `terminal`, `auto`, or the name of a custom theme. Not case-sensitive. An unknown name gives scarlet and a warning. `/theme` writes this setting in your global file. See [Themes](#12-themes).
+*Text. Default: `"auto"` (scarlet on a dark background, paper on a light one).* The colour theme: `scarlet`, `ember`, `ocean`, `forest`, `graphite`, `paper`, `high-contrast`, `terminal`, `auto`, or the name of a custom theme. Not case-sensitive. An unknown name gives scarlet and a warning. `/theme` writes this setting in your global file. See [Themes](#12-themes).
 
 ```jsonc
 { "theme": "paper" }
@@ -1047,7 +1047,7 @@ Without any rules, the agent works like this:
 | Web search, fetch a web page, date/time, calculator (if on in the desktop app) | Allowed. |
 | Anything **outside** the folder, reads included | Asks. |
 
-Rules in the settings files change this. There are also two kinds of approval you give in prompts: **session** approvals ("Allow all edits this session", "Allow `<tool>` this session"), which end with `/new` or when you quit, and **saved** approvals ("Always allow … in this folder"), stored in `%APPDATA%\com.zeechat.app\cli\permissions.json`.
+Rules in the settings files change this. There are also two kinds of approval you give in prompts: **session** approvals ("Allow all edits this session", "Allow `<tool>` this session"), which end with `/new` or when you quit, and **saved** approvals ("Always allow … in this project"), stored in `%APPDATA%\com.zeechat.app\cli\permissions.json`.
 
 ### Rule syntax
 
@@ -1125,7 +1125,7 @@ Refused rules don't appear in `/permissions`.
 
 ### MCP patterns
 
-Matched against the tool's full name, with `*` and other wildcards, not case-sensitive. Tools from the settings file's servers are named `mcp__settings_<server>__<tool>`; desktop servers' tools are `mcp__<server id>__<tool>`. The easiest way to find a name is to look at the prompt: it says *Use the MCP tool <name>*.
+Matched against the tool's full name, with `*` and other wildcards, not case-sensitive. Tools from the settings file's servers are named `mcp__settings_<server>__<tool>`, and rules may also use the short form `mcp__<server>__<tool>` for them (`"mcp__github__*"` covers the settings server `github`); desktop servers' tools are `mcp__<server id>__<tool>`. The easiest way to find a name is to look at the prompt: it says *Use the MCP tool <name>*.
 
 ```jsonc
 { "permissions": { "mcp": { "mcp__settings_github__get_*": "allow", "mcp__settings_github__delete_*": "deny" } } }
@@ -1186,18 +1186,18 @@ Here `docs.example.com` pages are not allowed straight through: the `"*": "ask"`
 
 ### The /permissions view
 
-`/permissions` lists every rule in effect, grouped by where it comes from: each settings file (with its path), then `saved in permissions.json` for your *Always allow* approvals in this folder. Each line shows the effect (`allow`, `ask`, `deny`), the tool and the pattern.
+`/permissions` lists every rule in effect, grouped by where it comes from: each settings file (with its path), then `saved in permissions.json` for your *Always allow* approvals in this project. Each line shows the effect (`allow`, `ask`, `deny`), the tool and the pattern.
 
 - Allow rules from an untrusted project, and refused allow rules, are not listed (they don't apply).
 - Session approvals are not listed.
 - With the selection on a **saved** rule, `d` removes it. A rule from a settings file can't be removed here; `d` tells you which file to edit.
 - With no rules at all: *No permission rules: every action asks as usual.*
 
-Saved approvals belong to the exact folder you started `zeechat` in. Starting in a subfolder uses that subfolder's own saved approvals.
+Saved approvals belong to the **project**: the folder holding the project settings file (when it was found above the start folder, not given with `--config`), or else the repository's top folder (the one with `.git`), or else the folder you started in. Your user folder and drive roots are never used, so a dotfiles repository in your user folder doesn't make every folder share approvals. So starting in a subfolder of a repository uses the same saved approvals as its top folder. Approvals saved by older versions for a subfolder still apply there.
 
 ### MCP "Always allow"
 
-The MCP prompt's *Always allow this tool in this folder* saves that one tool for that folder in `permissions.json`, next to the saved shell commands. It shows up in `/permissions` (tool `mcp`), where `d` removes it. A settings `ask` or `deny` rule still beats it.
+The MCP prompt's *Always allow this tool in this project* saves that one tool for the project in `permissions.json`, next to the saved shell commands. It shows up in `/permissions` (tool `mcp`), where `d` removes it. A settings `ask` or `deny` rule still beats it.
 
 ---
 
@@ -1271,9 +1271,8 @@ Providers in the settings file appear **in addition to** the desktop's, only in 
 
 - `id` (required): the model id the server expects,
 - `name`: the name shown in `/model` and the header,
-- `tools`: `false` if the model can't use tools (default `true`).
-
-Models from the settings file are not marked as able to see images, so `@` image attachments are not sent to them.
+- `tools`: `false` if the model can't use tools (default `true`),
+- `vision`: `true` if the model can see images, so `@` image attachments are sent to it (default `false`).
 
 **API keys only through `{env:}` or `{file:}`.** The `api_key` value must consist only of `{env:NAME}` / `{file:path}` placeholders. A key written straight into the file is refused and that provider is skipped: *…: providers.OpenRouter.api_key must come from {env:NAME} or {file:path}, not be written in the file.* This is because a project's settings file may be committed to a repository.
 
@@ -1418,7 +1417,7 @@ Use: `/pr`
 
 | Theme | Look |
 |---|---|
-| `scarlet` | **The default.** ZeeChat's scarlet accent on your terminal's own colours. |
+| `scarlet` | ZeeChat's scarlet accent on your terminal's own colours. What `auto` (the default) uses on a dark background. |
 | `ember` | Warm oranges and ambers. |
 | `ocean` | Deep blues and teals. |
 | `forest` | Greens. |
@@ -1426,7 +1425,7 @@ Use: `/pr`
 | `paper` | For light (white) terminal backgrounds. |
 | `high-contrast` | Pure white or black text with strong signal colours. |
 | `terminal` | Only your terminal's 16 standard colours, so your terminal's colour scheme decides the look. |
-| `auto` | `scarlet` on a dark background, `paper` on a light one. |
+| `auto` | **The default.** `scarlet` on a dark background, `paper` on a light one. |
 
 Every built-in theme has a dark and a light variant for each colour where one colour can't serve both, and is checked for readable contrast on both black and white consoles.
 
@@ -1445,7 +1444,7 @@ If your global settings file has a syntax error, `/theme` won't overwrite it; yo
 ZeeChat can only detect the background colour in **Windows Terminal** (it asks the terminal when it starts). Everywhere else it assumes a dark background.
 
 - With the default theme on a light console you may find some colours hard to read. Set `"theme": "paper"`, or use `/theme`.
-- `"theme": "auto"` picks `paper` automatically when Windows Terminal reports a light background.
+- The default, `"theme": "auto"`, picks `paper` automatically when Windows Terminal reports a light background.
 - Where the background couldn't be detected (anywhere but Windows Terminal) and you haven't chosen a theme, warning, error and success **text** is drawn in the console's normal colour, and only the small marker in front is coloured. This keeps it readable whatever your console's colours are. Choosing a theme other than `auto` (in settings, with `--theme`, or in `/theme`) turns full colours on.
 - The first time this applies in a classic console window, you see the tip *Light console? Set "theme": "paper" (or run /theme).* It is shown once.
 
@@ -1558,7 +1557,7 @@ Only servers started as a program (stdio) can be added in the settings file.
 
 ### Using MCP tools
 
-Every MCP tool call asks first (Allow once, Allow this session, Always allow in this folder, Deny). Tool names look like `mcp__<server>__<tool>`; for settings servers `mcp__settings_<name>__<tool>`. Use these names in `permissions.mcp` rules (see [MCP patterns](#mcp-patterns)).
+Every MCP tool call asks first (Allow once, Allow this session, Always allow in this project, Deny). Tool names look like `mcp__<server>__<tool>`; for settings servers `mcp__settings_<name>__<tool>`. Use these names in `permissions.mcp` rules (see [MCP patterns](#mcp-patterns)).
 
 MCP changes in a settings file apply only after restarting `zeechat`. All servers are stopped when you quit.
 
@@ -1680,10 +1679,9 @@ While mouse-wheel scrolling is on, hold **Shift** while dragging. Or switch it o
 
 The branch is shown, but the clean/dirty mark needs all of this:
 
-- **You trusted this folder.** A folder whose settings have nothing to trust (most folders) never shows the trust screen, so it never gets the mark. This is a deliberate safety choice: running git in a copied repository can run programs that repository brings with it.
 - You started `zeechat` in the **top folder** of the repository (the one with `.git`), not a subfolder.
 - `git` is on the PATH.
-- The repository doesn't define git filters (a `filter=` line in `.gitattributes` or `.git\info\attributes`, or a `[filter …]` or `[include …]` section in `.git\config`).
+- The repository's git settings look harmless: no `filter=` line in `.gitattributes` or `.git\info\attributes`, and `.git\config` is under 256 KB with only common sections (`core`, `remote`, `branch`, `user` and the like; no `[filter …]`, `[include …]`, `[extensions]` or promisor remotes).
 
 If you chose *Use safe settings only*, the mark is off for that session.
 
@@ -1710,11 +1708,11 @@ To see what's in effect, use `/config`. Outside `zeechat`, `zeechat config path`
 
 ### The agent keeps asking about the same command
 
-Choose *Always allow … in this folder*, or add an allow rule. If *Always allow* isn't offered, the command can't be split safely, names a program that can run any code, or an `ask` rule matches it (see [Approvals](#approvals-permission-prompts)). With `cmd` or another non-PowerShell shell, every command asks.
+Choose *Always allow … in this project*, or add an allow rule. If *Always allow* isn't offered, the command can't be split safely, names a program that can run any code, or an `ask` rule matches it (see [Approvals](#approvals-permission-prompts)). With `cmd` or another non-PowerShell shell, every command asks.
 
 ### My "Always allow" doesn't work in another folder
 
-Saved approvals belong to the exact folder `zeechat` was started in. Start it in the same folder, or use an allow rule in a settings file.
+Saved approvals belong to the project (see [The /permissions view](#the-permissions-view)): any folder inside the same repository shares them, but a different repository, or a folder outside any repository, has its own. Use an allow rule in your settings file to allow a command everywhere.
 
 ### Edits outside the project folder ask twice
 
@@ -1722,7 +1720,7 @@ That's expected: first for touching a path outside the folder, then with the dif
 
 ### Images in @ mentions aren't attached
 
-The model must support images (set up in the desktop app). Settings-file models are never marked as able to see images. Images must be `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` and at most 5 MB.
+The model must support images (set up in the desktop app, or `"vision": true` on a settings-file model). Images must be `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` and at most 5 MB.
 
 ### "Couldn't read the trusted folders" / "Couldn't read the saved shell permissions"
 
@@ -1819,7 +1817,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | Setting | Default |
 |---|---|
 | `model` | last used |
-| `theme` | `scarlet` |
+| `theme` | `auto` |
 | `shell.program` | `pwsh` if found, else Windows PowerShell 5.1 |
 | `shell.timeout` | `2m` (max `10m`) |
 | `tool_output.max_lines` / `max_bytes` | `2000` / `262144` |
