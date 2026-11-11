@@ -96,9 +96,9 @@ export async function guardPath(
   const lexRoot = path.resolve(root);
   const given = path.resolve(root, p);
   let askedOutside = false;
-  const askOutside = async (file: string): Promise<Guarded | undefined> => {
+  const askOutside = async (file: string, via?: string): Promise<Guarded | undefined> => {
     askedOutside = true;
-    const d = await permissions.askOutside(tool, file);
+    const d = await (via === undefined ? permissions.askOutside(tool, file) : permissions.askOutside(tool, file, via));
     return d.kind === "deny" ? { ok: false, result: denialText(d) } : undefined;
   };
   // No file-system call before this check: a UNC or device path outside the root is asked first.
@@ -117,6 +117,11 @@ export async function guardPath(
   if (!inside) {
     if (!askedOutside) {
       const denied = await askOutside(abs);
+      if (denied) return denied;
+    } else if (real !== null && norm(real) !== norm(given)) {
+      // The allow was for the path as given; it leads through a link elsewhere. The target is
+      // checked on its own (its rules, or a prompt naming `link → target`), and a deny wins.
+      const denied = await askOutside(real, given);
       if (denied) return denied;
     }
   } else if (tool !== "edit" && tool !== "write" && permissions.askRead) {
