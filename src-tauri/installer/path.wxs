@@ -5,12 +5,27 @@
   table appends the one entry (Part="last") and removes exactly that entry on uninstall
   (Permanent="no"), whatever its length; the NSIS installer does the same through
   zeechat-host.exe (installer/hooks.nsh). [INSTALLDIR] ends with a backslash.
+
+  Also a Start-menu shortcut "ZeeChat Terminal Guide" to <install dir>\cli\zeechat-guide.html (the
+  user guide, a bundle resource), next to the app's own shortcut in Tauri's Start-menu folder
+  (ApplicationProgramsFolder in Tauri's main.wxs). Windows Installer removes it on uninstall. The
+  key path is an HKCU registry value, exactly as for Tauri's own Start-menu shortcut component (an
+  HKMU key path fails validation, ICE57, next to the per-user-looking shortcut).
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
     <DirectoryRef Id="INSTALLDIR">
       <Component Id="ZeeChatCliPath" Guid="5E1C7C3A-8B0D-4C55-9F43-6A2D1E7B9C40" Win64="yes" KeyPath="yes">
         <Environment Id="ZeeChatCliPathEntry" Name="PATH" Action="set" Part="last" System="yes" Permanent="no" Value="[INSTALLDIR]cli" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+  <Fragment>
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="ZeeChatGuideShortcut" Guid="355C91BE-F571-48FD-875F-BA016955BE0F" Win64="yes">
+        <Shortcut Id="ZeeChatGuideStartMenuShortcut" Name="ZeeChat Terminal Guide" Description="The ZeeChat terminal user guide" Target="[INSTALLDIR]cli\zeechat-guide.html" WorkingDirectory="INSTALLDIR" />
+        <RemoveFolder Id="ZeeChatGuideProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Zeeka Limited\ZeeChat" Name="Guide Shortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </DirectoryRef>
   </Fragment>
