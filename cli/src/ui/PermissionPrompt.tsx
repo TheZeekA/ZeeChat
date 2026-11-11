@@ -102,13 +102,16 @@ export function PermissionPrompt({ request, width, onAnswer, maxRows = 30, onRow
   // Keys meant for the message box must never answer: nothing counts for guardMs after the prompt
   // appears, pasted text is ignored, Enter only counts as a keypress of its own (not the end of a
   // chunk of text) and not while it is the auto-repeat of an Enter held since before the prompt
-  // appeared, and a digit only as a single key. Answering stays on Enter even when the message
+  // appeared or since the guard time, and a digit only as a single key. Answering stays on Enter even when the message
   // box's submit key is rebound: a prompt's keys are fixed, so they can be learned once.
   const [shownAt] = useState(() => Date.now());
   const [heldEnter] = useState(() => createHeldEnterFilter());
   useKeys((k, { alone }) => {
-    if (k.kind === "enter" && heldEnter()) return;
-    if (Date.now() - shownAt < guardMs) return;
+    const now = Date.now();
+    const inGuard = now - shownAt < guardMs;
+    // An Enter inside the guard time is ignored, and so is its auto-repeat if the key stays down.
+    if (k.kind === "enter" && heldEnter(now, inGuard)) return;
+    if (inGuard) return;
     if (k.kind === "text" && k.paste) return;
     if (k.kind === "enter" && !alone) return;
     if (k.kind === "pageup") return scrollTo(top - step);

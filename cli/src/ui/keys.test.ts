@@ -103,6 +103,14 @@ describe("held Enter filter", () => {
     expect(held(1350)).toBe(false);
   });
 
+  it("starts a held chain on an Enter marked as one", () => {
+    const held = createHeldEnterFilter(-Infinity);
+    expect(held(1000, true)).toBe(true);
+    expect(held(1033)).toBe(true);
+    expect(held(1066)).toBe(true);
+    expect(held(1300)).toBe(false);
+  });
+
   it("takes the first Enter when the last one before it is long past, or never was", () => {
     expect(createHeldEnterFilter(1000)(1100)).toBe(false);
     expect(createHeldEnterFilter(-Infinity)(5)).toBe(false);
