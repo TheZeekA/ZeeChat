@@ -23,8 +23,10 @@ import type { HostClient } from "../host/client";
 import { folderKey } from "../permissions/store";
 import { maskSecrets } from "../settings/mask";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
+import type { ZSettings } from "../settings/schema";
+import { outputCaps, type OutputCaps } from "../tools/common";
 import { createFileTools } from "../tools/files";
-import { createShellTool, type ShellName } from "../tools/shell";
+import { createShellTool, type ShellInfo } from "../tools/shell";
 import { buildAgentSystemPrompt, type AgentEnv } from "./systemPrompt";
 
 export interface SessionUi {
@@ -39,7 +41,13 @@ export interface AgentSessionOptions {
   config: LoadedConfig;
   host: HostClient;
   gate: PermissionGate;
-  shell: { exe: string; name: string };
+  /** The detected shell (`detectShell(settings.shell.program)`); family default "powershell". */
+  shell: ShellInfo & { name: string };
+  /**
+   * The effective settings file settings (trust applied): `shell.timeout`/`shell.env` reach the
+   * shell tool and `tool_output` sets the output caps. Absent: round 1's defaults.
+   */
+  settings?: ZSettings;
   model: ModelRef;
   dataDir: string;
   /** Tests: a stand-in for the engine's runTurn. */
@@ -99,6 +107,8 @@ function localDate(d: Date): string {
 export class AgentSession {
   readonly id = randomUUID();
   messages: Message[] = [];
+  /** Output limits from settings `tool_output` (the tools use them; `@file` mentions will too). */
+  readonly caps: OutputCaps;
 
   private readonly opts: AgentSessionOptions;
   private readonly systemPrompt: string;
@@ -142,9 +152,18 @@ export class AgentSession {
     // A fresh session (at start and on /new) starts without the last one's session approvals.
     opts.gate.resetSession?.();
     this.gate = this.stoppable(opts.gate);
+    this.caps = outputCaps(opts.settings?.tool_output);
+    const shellSettings = opts.settings?.shell;
     this.baseTools = [
-      ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate }),
-      createShellTool({ root: opts.folder, shell: { exe: opts.shell.exe, name: opts.shell.name as ShellName }, permissions: this.gate }),
+      ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate, caps: this.caps }),
+      createShellTool({
+        root: opts.folder,
+        shell: { exe: opts.shell.exe, name: opts.shell.name, ...(opts.shell.family ? { family: opts.shell.family } : {}) },
+        permissions: this.gate,
+        maxOutputChars: this.caps.shellChars,
+        ...(shellSettings?.timeout !== undefined ? { defaultTimeoutMs: shellSettings.timeout } : {}),
+        ...(shellSettings?.env ? { env: shellSettings.env } : {}),
+      }),
     ];
     this.file = path.join(sessionDir(opts.dataDir, opts.folder), `${this.id}.json`);
   }
