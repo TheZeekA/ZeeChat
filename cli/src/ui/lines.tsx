@@ -3,6 +3,7 @@
 
 import { Box, Text } from "ink";
 import { useTheme, type ThemeColors } from "../theme/context";
+import type { Glyphs } from "../theme/glyphs";
 import type { Role } from "../theme/roles";
 import type { ReactNode } from "react";
 
@@ -10,6 +11,8 @@ export interface Seg {
   text: string;
   /** The theme role it is drawn in (none: the terminal's own colour). */
   role?: Role;
+  /** A status marker (`Error:`, `!`, `✗`): keeps its role's colour even when status text is plain. */
+  marker?: boolean;
   bold?: boolean;
   dim?: boolean;
   italic?: boolean;
@@ -46,18 +49,18 @@ export function textWidth(s: string): number {
   return w;
 }
 
-/** Cuts `s` to at most `width` columns, ending with "…" when cut. */
-export function truncate(s: string, width: number): string {
+/** Cuts `s` to at most `width` columns, ending with `ellipsis` (pass the glyph set's) when cut. */
+export function truncate(s: string, width: number, ellipsis = "…"): string {
   if (textWidth(s) <= width) return s;
   let out = "";
   let w = 0;
   for (const ch of s) {
     const cw = charWidth(ch.codePointAt(0)!);
-    if (w + cw > width - 1) break;
+    if (w + cw > width - textWidth(ellipsis)) break;
     out += ch;
     w += cw;
   }
-  return out + "…";
+  return out + ellipsis;
 }
 
 /** Tabs to spaces and control characters (C0, DEL, C1) dropped, so widths are what the terminal shows. */
@@ -102,7 +105,7 @@ export function wrapLine(line: Line, width: number, indent = 0): Line[] {
 }
 
 function sameStyle(a: Seg, b: Seg): boolean {
-  return a.role === b.role && a.bold === b.bold && a.dim === b.dim && a.italic === b.italic && a.inverse === b.inverse;
+  return a.role === b.role && a.marker === b.marker && a.bold === b.bold && a.dim === b.dim && a.italic === b.italic && a.inverse === b.inverse;
 }
 
 export function wrapLines(lines: Line[], width: number): Line[] {
@@ -115,7 +118,7 @@ export function wrapLines(lines: Line[], width: number): Line[] {
  * segment the theme's `text` colour.
  */
 export function segColor(s: Omit<Seg, "text">, t: ThemeColors): { color?: string; dimColor?: boolean } {
-  const own = s.role ? t(s.role) : undefined;
+  const own = s.role ? t(s.role, { marker: s.marker }) : undefined;
   if (own !== undefined) return { color: own };
   if (!s.dim) return { color: t("text") };
   const muted = t("muted");
@@ -155,4 +158,14 @@ export function StyledLines({ lines }: { lines: Line[] }) {
       ))}
     </Box>
   );
+}
+
+/**
+ * The coloured, bold marker that leads a warning (`!`) or error (`✗`) line, so the status still
+ * shows when the status text itself is drawn plain (background only assumed; see theme/context).
+ */
+export function statusMark(tone: "warn" | "error", g: Glyphs): Seg {
+  return tone === "warn"
+    ? seg(`${g.warn} `, { role: "warning", bold: true, marker: true })
+    : seg(`${g.fail} `, { role: "error", bold: true, marker: true });
 }

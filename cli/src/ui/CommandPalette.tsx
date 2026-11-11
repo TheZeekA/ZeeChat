@@ -99,9 +99,9 @@ export function CommandPalette({ query, commands, onPick, onCancel, onComplete, 
   const nameWidth = Math.min(24, Math.max(6, ...shown.map((c) => textWidth(clean(c.name)) + 1)));
   const lines: Line[] = shown.slice(first, first + rows).map((c, i) => {
     const on = first + i === at;
-    const name = truncate(`/${clean(c.name)}`, nameWidth);
+    const name = truncate(`/${clean(c.name)}`, nameWidth, g.ellipsis);
     const room = Math.max(0, width - nameWidth - 6);
-    const desc = room > 3 ? truncate(clean(c.description).replace(/\s+/g, " "), room) : "";
+    const desc = room > 3 ? truncate(clean(c.description).replace(/\s+/g, " "), room, g.ellipsis) : "";
     return [
       seg(on ? `${g.marker} ` : "  ", { bold: true }),
       seg(name + " ".repeat(Math.max(0, nameWidth - textWidth(name))), on ? { bold: true } : {}),

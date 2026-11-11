@@ -155,7 +155,10 @@ export function createKeyDecoder() {
             return [];
           }
         }
-        // Not a reply after all (Alt+] then typing), or one that never ended: a key again.
+        // Not a reply after all: a lone Alt+] passes through as the key it is (decoded exactly as
+        // before OSC replies were recognised), then this event is decoded normally.
+        if (state === "opened") return [...sequence("\x1b]"), ...api.decode(ev, now)];
+        // A reply that never ended: keys again.
       }
       if (ev === "\x1b]") {
         osc = "opened";

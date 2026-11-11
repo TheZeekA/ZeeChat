@@ -153,7 +153,7 @@ export function FilePicker({ query, root, host, onPick, onCancel, hidden, width 
 
   const lines: Line[] = shown.map((rel, i) => [
     seg(i === at ? `${g.marker} ` : "  ", { bold: true }),
-    seg(truncate(clean(rel), Math.max(4, width - 2)), i === at ? { bold: true } : {}),
+    seg(truncate(clean(rel), Math.max(4, width - 2), g.ellipsis), i === at ? { bold: true } : {}),
   ]);
   if (note) lines.push([seg(`  (list truncated at ${GLOB_LIMIT} files)`, { dim: true })]);
   return (

@@ -454,7 +454,7 @@ export function App(props: AppProps) {
             ZeeChat
           </Text>
           {"  "}
-          {truncate(folder, Math.max(10, width - modelLabel.length - 12))}
+          {truncate(folder, Math.max(10, width - modelLabel.length - 12), g.ellipsis)}
         </Text>
         <Text color={theme("text")}>{modelLabel}</Text>
       </Box>

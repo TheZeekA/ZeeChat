@@ -6,7 +6,7 @@ import { Box } from "ink";
 import { useEffect, useState } from "react";
 import type { ListedRule } from "../permissions/gate";
 import { useKeys } from "./keys";
-import { StyledLine, clean, seg, truncate, type Line } from "./lines";
+import { StyledLine, clean, seg, statusMark, truncate, type Line } from "./lines";
 import { useGlyphs, type Role } from "./theme";
 
 export interface PermissionsViewProps {
@@ -51,16 +51,16 @@ export function PermissionsView({ rules, onRemove, onClose, width = 80, maxRows 
   rules.forEach((r, i) => {
     if (r.source !== source) {
       source = r.source;
-      body.push([seg(truncate(clean(r.source), Math.max(10, width - 2)), { dim: true })]);
+      body.push([seg(truncate(clean(r.source), Math.max(10, width - 2), g.ellipsis), { dim: true })]);
     }
     const on = i === at;
     if (on) selRow = body.length;
     const head = `${r.effect.padEnd(5)}  ${r.tool.padEnd(toolW)}  `;
     body.push([
       seg(on ? `${g.marker} ` : "  ", { bold: true }),
-      seg(head.slice(0, 5), { role: EFFECT_ROLE[r.effect], bold: on }),
+      seg(head.slice(0, 5), { role: EFFECT_ROLE[r.effect], bold: on, marker: true }),
       seg(head.slice(5), { bold: on }),
-      seg(truncate(clean(r.pattern), Math.max(10, width - head.length - 2)), { bold: on }),
+      seg(truncate(clean(r.pattern), Math.max(10, width - head.length - 2), g.ellipsis), { bold: on }),
     ]);
   });
 
@@ -68,7 +68,7 @@ export function PermissionsView({ rules, onRemove, onClose, width = 80, maxRows 
   const lines: Line[] = [
     [seg("Permissions", { bold: true }), seg("  Up/Down choose · d remove a saved rule · Esc close", { dim: true })],
     ...(rules.length === 0 ? [[seg("  No permission rules: every action asks as usual.", { dim: true })]] : body.slice(first, first + maxRows)),
-    ...(message ? [[seg(truncate(clean(message), width), { role: "warning" })]] : []),
+    ...(message ? [[statusMark("warn", g), seg(truncate(clean(message), width - 2, g.ellipsis), { role: "warning" })]] : []),
   ];
 
   useEffect(() => {
