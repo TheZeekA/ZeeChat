@@ -6,6 +6,7 @@ import { Gate, SAVED_SOURCE, shellFamilyOf, type ShellFamily } from "./gate";
 import type { RuleLayer } from "./rules";
 import { PermissionStore } from "./store";
 import { denialText, ruleDeniedText, type PromptAnswer, type PromptRequest } from "./types";
+import { detectShell } from "../tools/shell";
 
 let tmp: string;
 let folder: string;
@@ -262,12 +263,35 @@ describe("Gate", () => {
 
 describe("shellFamilyOf", () => {
   it("names PowerShell, cmd and other shells", () => {
-    expect(shellFamilyOf("PowerShell 7")).toBe("powershell");
-    expect(shellFamilyOf("Windows PowerShell 5.1")).toBe("powershell");
     expect(shellFamilyOf("C:\\Program Files\\PowerShell\\7\\pwsh.exe")).toBe("powershell");
+    expect(shellFamilyOf("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\PowerShell.EXE")).toBe("powershell");
+    expect(shellFamilyOf("pwsh")).toBe("powershell");
     expect(shellFamilyOf("C:\\Windows\\System32\\cmd.exe")).toBe("cmd");
     expect(shellFamilyOf("cmd")).toBe("cmd");
+    expect(shellFamilyOf("cmd.exe")).toBe("cmd");
     expect(shellFamilyOf("C:\\Program Files\\Git\\bin\\bash.exe")).toBe("other");
+  });
+
+  it("only an exact file name counts: look-alikes are other shells", () => {
+    expect(shellFamilyOf("notpwsh.exe")).toBe("other");
+    expect(shellFamilyOf("C:\\tools\\pwsh-wrapper.exe")).toBe("other");
+    expect(shellFamilyOf("C:\\tools\\mypowershell.exe")).toBe("other");
+    expect(shellFamilyOf("C:\\pwsh\\bash.exe")).toBe("other");
+    expect(shellFamilyOf("xcmd.exe")).toBe("other");
+  });
+
+  it("a look-alike shell gets no allow rules", async () => {
+    const shell = await detectShell("C:\\tools\\notpwsh.exe", { PATH: "" });
+    expect(shell.family).toBe("other");
+    const store = new PermissionStore(file);
+    await store.load();
+    const s = scripted({ option: "deny" });
+    const gate = new Gate(folder, store, s.prompt, {
+      layers: [{ source: "g", trusted: true, rules: { shell: { "git status": "allow" } } }],
+      shellFamily: shell.family,
+    });
+    expect((await gate.askShell("git status")).kind).toBe("deny");
+    expect(s.asked).toHaveLength(1);
   });
 });
 
