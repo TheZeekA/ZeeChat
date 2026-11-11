@@ -26,6 +26,7 @@ import { resolveMentions, type ResolvedMentions } from "../mentions/resolve";
 import { maskSecrets } from "../settings/mask";
 import { exportSession } from "../sessions/export";
 import { SESSION_SCHEMA_VERSION, type StoredSession } from "../sessions/store";
+import { Snapshots } from "../snapshots/recorder";
 import { denialText, type Decision, type PermissionGate } from "../permissions/types";
 import type { ZSettings } from "../settings/schema";
 import { outputCaps, type OutputCaps } from "../tools/common";
@@ -162,6 +163,12 @@ export class AgentSession {
   private readonly gate: PermissionGate;
   /** Masked in errors and notices (never in what is sent to the provider). */
   private readonly secrets: Set<string>;
+  /** Undo snapshots of the files the agent changes (none when settings `snapshots` is false). */
+  readonly snapshots: Snapshots | undefined;
+  /** Where the one "snapshots failed" notice goes; held until a turn gives a place for it. */
+  private snapUi: SessionUi | undefined;
+  private snapNotice: string | undefined;
+  private pruned = false;
 
   constructor(opts: AgentSessionOptions) {
     this.opts = opts;
@@ -197,13 +204,26 @@ export class AgentSession {
     this.gate = this.stoppable(opts.gate);
     this.caps = outputCaps(opts.settings?.tool_output);
     const shellSettings = opts.settings?.shell;
+    if (opts.settings?.snapshots !== false) {
+      this.snapshots = new Snapshots({
+        dataDir: opts.dataDir,
+        folder: opts.folder,
+        sessionId: this.id,
+        mask: (t) => this.mask(t),
+        onError: (e) => {
+          this.snapNotice = this.mask(`Undo history could not be saved for this session (${e instanceof Error ? e.message : String(e)}). Edits still work.`);
+          this.flushSnapNotice();
+        },
+      });
+    }
     this.baseTools = [
-      ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate, caps: this.caps }),
+      ...createFileTools({ root: opts.folder, host: opts.host, permissions: this.gate, caps: this.caps, ...(this.snapshots ? { recorder: this.snapshots } : {}) }),
       createShellTool({
         root: opts.folder,
         shell: { exe: opts.shell.exe, name: opts.shell.name, ...(opts.shell.family ? { family: opts.shell.family } : {}) },
         permissions: this.gate,
         maxOutputChars: this.caps.shellChars,
+        ...(this.snapshots ? { recorder: this.snapshots } : {}),
         ...(shellSettings?.timeout !== undefined ? { defaultTimeoutMs: shellSettings.timeout } : {}),
         ...(shellSettings?.env ? { env: shellSettings.env } : {}),
       }),
@@ -301,6 +321,13 @@ export class AgentSession {
     });
   }
 
+  private flushSnapNotice(): void {
+    if (!this.snapNotice || !this.snapUi) return;
+    const n = this.snapNotice;
+    this.snapNotice = undefined;
+    this.snapUi.onNotice(n);
+  }
+
   private mask(text: string): string {
     return maskSecrets(text, this.secrets);
   }
@@ -354,7 +381,7 @@ export class AgentSession {
       timer.unref?.();
     });
     try {
-      await Promise.race([this.running.then(() => this.titling).then(() => this.writing), limit]);
+      await Promise.race([this.running.then(() => this.titling).then(() => this.writing).then(() => this.snapshots?.flush()), limit]);
     } finally {
       clearTimeout(timer);
       // A title request that outlived the wait must not write after exit.
@@ -455,6 +482,18 @@ export class AgentSession {
     };
     this.messages.push(user);
     await this.trySave(ui);
+
+    if (this.snapshots) {
+      this.snapUi = ui;
+      this.snapshots.beginTurn(user.id);
+      this.flushSnapNotice();
+      // Once per session, before the first change: older sessions' undo history makes room.
+      if (!this.pruned) {
+        this.pruned = true;
+        if ((await this.snapshots.prune(this.id)) > 0) ui.onNotice("Snapshot storage over 500 MB: removed undo history of older sessions.");
+        this.flushSnapNotice();
+      }
+    }
 
     const adapter = (this.opts.adapterFor ?? getAdapter)(cfg.kind);
     const deps: RunnerDeps = {

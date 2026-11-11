@@ -182,6 +182,34 @@ describe("AgentSession", () => {
     await s.dispose();
   });
 
+  it("records a snapshot of a file a tool writes, unless snapshots is false", async () => {
+    for (const on of [true, false]) {
+      const { run, seen } = fakeRunTurn();
+      const s = new AgentSession({
+        folder,
+        config: config(),
+        host: client,
+        gate: fakeGate().gate,
+        shell: { exe: PS, name: "PowerShell" },
+        ...(on ? {} : { settings: { snapshots: false } }),
+        model: { providerId: "p", modelId: "m" },
+        dataDir,
+        runTurn: run,
+      });
+      expect(!!s.snapshots).toBe(on);
+      await s.send("hi", recordingUi().ui);
+      if (s.snapshots) {
+        const f = path.join(folder, "f.txt");
+        await fs.writeFile(f, "old");
+        await seen[0].tools.find((t) => t.definition.name === "write")!.run({ path: "f.txt", content: "new" }, {} as never);
+        const turn = s.snapshots.turns()[0];
+        expect(turn.turnId).toBe(s.messages[0].id);
+        expect(turn.files[0].original).not.toBe("absent");
+      }
+      await s.dispose();
+    }
+  });
+
   it("session file written atomically and readable", async () => {
     const s = session();
     await s.send("hello", recordingUi().ui);
