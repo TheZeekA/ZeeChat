@@ -4,6 +4,8 @@
 import { Box } from "ink";
 import type { Message } from "../../../src/engine/types";
 import { StyledLine, clean, seg, statusMark, wrapLine, type Line } from "./lines";
+import type { DiffStyle } from "./Diff";
+import { highlightVersion } from "./highlight";
 import { markdownLines } from "./Markdown";
 import { canExpand, toolLines } from "./ToolLine";
 import { GLYPHS, type Glyphs } from "./theme";
@@ -31,6 +33,8 @@ export interface TranscriptView {
   elapsed?: ReadonlyMap<string, number>;
   /** The spinner's frame for running calls. */
   frame?: number;
+  /** `tui.diff_style`. */
+  diffStyle?: DiffStyle;
 }
 
 export const DEFAULT_VIEW: TranscriptView = { thinking: "collapsed", flipped: new Set() };
@@ -60,8 +64,11 @@ function userLines(text: string, attachments: string[], g: Glyphs): Line[] {
   ];
 }
 
-/** `focus.row` is set to the raw line index of the focused block's first line. */
-function assistantLines(id: string, m: Message, width: number, view: TranscriptView, g: Glyphs, focus: { row: number }): Line[] {
+/**
+ * `focus.row` is set to the raw line index of the focused block's first line; `pending.value` to
+ * true when a code block is drawn before its highlighting is ready.
+ */
+function assistantLines(id: string, m: Message, width: number, view: TranscriptView, g: Glyphs, focus: { row: number }, pending: { value: boolean }): Line[] {
   const out: Line[] = [];
   for (const n of m.meta?.notices ?? []) out.push([statusMark("warn", g), seg(n, { role: "warning" })]);
   let prev: "text" | "tool" | undefined;
@@ -83,12 +90,19 @@ function assistantLines(id: string, m: Message, width: number, view: TranscriptV
     } else if (p.type === "text") {
       if (!p.text.trim()) return;
       block("text");
-      out.push(...markdownLines(p.text, g).map((l) => l.map((s) => (s.role || s.dim ? s : { ...s, role: "assistant" as const }))));
+      out.push(...markdownLines(p.text, g, { width, pending }).map((l) => l.map((s) => (s.role || s.dim ? s : { ...s, role: "assistant" as const }))));
     } else if (p.type === "tool_call") {
       block("tool");
       if (focused) focus.row = out.length;
       const elapsed = view.elapsed?.get(p.id);
-      out.push(...toolLines(p, isOpen(key, false, view), width, g, { ...(elapsed !== undefined ? { elapsed } : {}), frame: view.frame ?? 0, focused }));
+      out.push(
+        ...toolLines(p, isOpen(key, false, view), width, g, {
+          ...(elapsed !== undefined ? { elapsed } : {}),
+          frame: view.frame ?? 0,
+          focused,
+          ...(view.diffStyle ? { diffStyle: view.diffStyle } : {}),
+        }),
+      );
     }
   });
   if (m.meta?.error) out.push([seg("Error:", { role: "error", bold: true, marker: true }), seg(` ${m.meta.error}`, { role: "error" })]);
@@ -100,7 +114,7 @@ const TONE = { info: { dim: true }, warn: { role: "warning" }, error: { role: "e
 /** What of `view` an entry's lines depend on (its cache key besides width and glyphs). */
 function viewSig(e: Entry, view: TranscriptView): string {
   if (e.kind !== "assistant") return "";
-  let s = view.thinking;
+  let s = `${view.thinking}|${view.diffStyle ?? ""}`;
   e.msg.parts.forEach((p, i) => {
     const key = blockKey(e.id, i);
     if (view.flipped.has(key)) s += `|o${i}`;
@@ -119,18 +133,21 @@ interface Drawn {
   focusRow: number;
 }
 
-const cache = new WeakMap<Entry, Drawn & { width: number; sig: string; g: Glyphs }>();
+/** `hl`: the highlight version the lines were drawn at, when a code block in them was still plain. */
+const cache = new WeakMap<Entry, Drawn & { width: number; sig: string; g: Glyphs; hl?: number }>();
 
 function drawEntry(e: Entry, width: number, view: TranscriptView, g: Glyphs): Drawn {
   const sig = viewSig(e, view);
   const hit = cache.get(e);
-  if (hit && hit.width === width && hit.sig === sig && hit.g === g) return hit;
+  if (hit && hit.width === width && hit.sig === sig && hit.g === g && (hit.hl === undefined || hit.hl === highlightVersion())) return hit;
   const focus = { row: -1 };
+  const pending = { value: false };
+  const hl = highlightVersion();
   const raw =
     e.kind === "user"
       ? userLines(e.text, e.attachments ?? [], g)
       : e.kind === "assistant"
-        ? assistantLines(e.id, e.msg, width, view, g, focus)
+        ? assistantLines(e.id, e.msg, width, view, g, focus, pending)
         : e.kind === "stopped"
           ? [[seg(`${g.denied} Stopped`, { dim: true })]]
           : e.text.split("\n").map((l, i) => [...(i === 0 && e.tone && e.tone !== "info" ? [statusMark(e.tone, g)] : []), seg(clean(l), TONE[e.tone ?? "info"])]);
@@ -142,7 +159,7 @@ function drawEntry(e: Entry, width: number, view: TranscriptView, g: Glyphs): Dr
   });
   if (raw.length) lines.push([]);
   const drawn = { lines, focusRow };
-  cache.set(e, { ...drawn, width, sig, g });
+  cache.set(e, { ...drawn, width, sig, g, ...(pending.value ? { hl } : {}) });
   return drawn;
 }
 

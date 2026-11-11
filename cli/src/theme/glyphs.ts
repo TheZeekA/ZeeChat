@@ -29,6 +29,14 @@ export interface Glyphs {
   item: string;
   /** Round 1's prompt and selection marker (plain `>` in both sets). */
   marker: string;
+  /** Box and table lines: a vertical bar, a code box's top and bottom corners, a table's crossing. */
+  vbar: string;
+  boxTop: string;
+  boxBottom: string;
+  cross: string;
+  /** Markdown task list items. */
+  taskOpen: string;
+  taskDone: string;
 }
 
 const fancy: Glyphs = {
@@ -47,6 +55,12 @@ const fancy: Glyphs = {
   ellipsis: "…",
   item: "•",
   marker: ">",
+  vbar: "│",
+  boxTop: "┌",
+  boxBottom: "└",
+  cross: "┼",
+  taskOpen: "☐",
+  taskDone: "☑",
 };
 
 const ascii: Glyphs = {
@@ -65,6 +79,12 @@ const ascii: Glyphs = {
   ellipsis: "...",
   item: "*",
   marker: ">",
+  vbar: "|",
+  boxTop: "+",
+  boxBottom: "+",
+  cross: "+",
+  taskOpen: "[ ]",
+  taskDone: "[x]",
 };
 
 export const GLYPHS = { fancy, ascii } as const;

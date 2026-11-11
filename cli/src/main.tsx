@@ -45,6 +45,7 @@ import { isExplicitTheme, pickTheme, statusLook, ThemeProvider } from "./theme/c
 import { wantAsciiGlyphs } from "./theme/glyphs";
 import { loadThemes } from "./theme/load";
 import type { Background } from "./theme/roles";
+import { highlightReport } from "./ui/highlight";
 
 const REINSTALL = "Reinstall ZeeChat if this keeps happening.";
 /** Longest wait on exit for the session, the MCP servers and the backend to stop. */
@@ -189,6 +190,11 @@ async function checkSettings(folder: string): Promise<number> {
 }
 
 async function main(argv: string[]): Promise<number> {
+  // Hidden, for checking a build: proves the bundled highlighter works inside the SEA.
+  if (argv[0] === "--dev-highlight") {
+    process.stdout.write(await highlightReport());
+    return 0;
+  }
   const args = parseArgs(argv);
   if (args.kind === "version") {
     process.stdout.write(`zeechat ${__ZEECHAT_VERSION__}\n`);
@@ -421,6 +427,7 @@ async function main(argv: string[]): Promise<number> {
         gitStatus={() => gitStatus(folder, { trusted: gitTrusted })}
         welcome={{ providers: config.providers.filter((p) => p.origin === "settings").length, ...(mcpNames ? { mcp: mcpNames } : {}) }}
         showThinking={settings.tui?.show_thinking ?? "collapsed"}
+        diffStyle={settings.tui?.diff_style ?? "unified"}
       />
     </ThemeProvider>,
     RENDER_OPTIONS,

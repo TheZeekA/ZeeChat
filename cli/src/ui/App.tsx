@@ -3,7 +3,7 @@
 
 import { Box, useStdout } from "ink";
 import path from "node:path";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { LiveState } from "../../../src/engine/runner";
 import type { Message, Part } from "../../../src/engine/types";
 import type { SendOptions, SessionUi } from "../agent/session";
@@ -13,10 +13,12 @@ import type { ModelRef } from "../config/state";
 import type { HostClient } from "../host/client";
 import { findMentions } from "../mentions/resolve";
 import type { ListedRule } from "../permissions/gate";
+import type { DiffStyle } from "./Diff";
 import { forgetFiles, mentionText } from "./FilePicker";
 import { Footer } from "./Footer";
 import type { GitInfo } from "./gitStatus";
 import { Header } from "./Header";
+import { highlightVersion, onHighlighted } from "./highlight";
 import { Input } from "./Input";
 import { useKeys } from "./keys";
 import { Muted, seg, wrapLine, type Line } from "./lines";
@@ -82,6 +84,8 @@ export interface AppProps {
   welcome?: { providers: number; mcp?: Promise<string[]> };
   /** `tui.show_thinking`: how thinking blocks start out (default collapsed). */
   showThinking?: ThinkingMode;
+  /** `tui.diff_style`: side by side on screens of 140 columns or more when "split". */
+  diffStyle?: DiffStyle;
 }
 
 /** Phase 1 has one agent. */
@@ -456,12 +460,17 @@ export function App(props: AppProps) {
   }, [fresh, width, modelLabel, folder, instructionFiles, mcpNames, providers, g]);
   const { focus, flipped } = blockFocus;
   const { tick, elapsed } = shells;
+  // A code block's highlighting arrives after it is first drawn (plain): draw again then.
+  const highlighted = useSyncExternalStore(onHighlighted, highlightVersion);
+  const diffStyle = props.diffStyle;
   const { lines, focusRow } = useMemo(() => {
-    const view = { thinking, flipped, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick };
+    const view = { thinking, flipped, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick, ...(diffStyle ? { diffStyle } : {}) };
     const t = transcriptLines(entries, width, view, g);
     const status: Line[] = busy && !prompt ? [[seg(`${liveText(live, g)}  Esc to stop`, { dim: true })]] : [];
     return { lines: [...welcome, ...t.lines, ...status], focusRow: t.focusRow < 0 ? -1 : welcome.length + t.focusRow };
-  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, busy, prompt, live, g]);
+    // `highlighted` is read by transcriptLines through highlightVersion().
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, busy, prompt, live, g, diffStyle, highlighted]);
   const total = useRef(0);
   total.current = lines.length;
 
