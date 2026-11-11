@@ -121,6 +121,25 @@ describe("PermissionPrompt", () => {
       expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
     });
 
+    it("never answers with an Enter first pressed in the guard time and then held", async () => {
+      const onAnswer = vi.fn();
+      const { stdin } = render(<PermissionPrompt request={shell(true)} width={80} onAnswer={onAnswer} />);
+      await tick(100);
+      stdin.write("\r");
+      // Typematic repeats until 400 ms past the guard.
+      const until = Date.now() + 700;
+      while (Date.now() < until) {
+        await tick(33);
+        stdin.write("\r");
+      }
+      await tick(20);
+      expect(onAnswer).not.toHaveBeenCalled();
+      await tick(200);
+      stdin.write("\r");
+      await tick(20);
+      expect(onAnswer).toHaveBeenCalledWith({ option: "once" });
+    });
+
     it("takes an Enter long after an earlier one", async () => {
       const onAnswer = vi.fn();
       const app = render(<Listener />);
