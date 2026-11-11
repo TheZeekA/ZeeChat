@@ -238,7 +238,7 @@ The conversation, newest at the bottom. It shows:
 - **The model's answers**, rendered as Markdown (see below).
 - **Notices**: messages from ZeeChat itself, such as warnings, model changes and errors. Warnings start with `!`.
 - **`⊘ Stopped`** when you stopped a reply with Esc.
-- While a reply is running, a status line at the bottom says `Working…  Esc to stop` (or `Reading the prompt 45%` while a local model reads a long prompt).
+- While a reply is running, a status line at the bottom shows a turning spinner, a friendly word that changes every few seconds, how long the turn has run, and the stop key: `⠹ Pondering… 12s · Esc to stop` (the time becomes `1m 05s` after a minute; the word is replaced by `Reading the prompt 45%` while a local model reads a long prompt). Classic consoles get a plain `| / - ` spinner. It stays quiet while a permission prompt or a full-screen view is open. Turn the animation off, or pick your own words, with `tui.status_words`.
 
 The transcript follows the newest text. If you scroll up, the footer says `Scrolled up · PgDn to follow`.
 
@@ -857,7 +857,7 @@ The editor is `%VISUAL%`, else `%EDITOR%`, else Notepad. After saving in the edi
 
 | Takes effect | What |
 |---|---|
-| **Straight away** | permission rules, agents (the agent you are in takes on its reloaded rules and tools; if it is gone you are moved to `build` with a notice), custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `text_width`, `ascii`). |
+| **Straight away** | permission rules, agents (the agent you are in takes on its reloaded rules and tools; if it is gone you are moved to `build` with a notice), custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `text_width`, `status_words`, `ascii`). |
 | **From the next `/new`** | providers and the model list, project instructions, `shell.env`, `shell.timeout`, `tool_output`. |
 | **Only after restarting `zeechat`** | `shell.program`, MCP servers (`mcp`). You get a notice when these changed. |
 
@@ -1161,6 +1161,7 @@ Details:
 | `diff_style` | `"unified"`, `"split"` | `"unified"` | `split` shows diffs side by side in windows 140 columns or wider. |
 | `timestamps` | true/false | `false` | Show the time (`HH:MM`) before each of your messages. |
 | `text_width` | whole number ≥ 0 | `100` | Columns that answer text wraps at on wide windows. `0` uses the whole window width. Code boxes and tables always use the full width. |
+| `status_words` | true/false, or a list of words | `true` | The working line shown while a reply runs. `true`: spinner, a friendly word that changes every 4 seconds, elapsed time and the stop key. `false`: plain `Working…  Esc to stop`, with no animation. A list such as `["Thinking", "Digging"]`: use those words instead (control characters are removed, empty ones dropped, up to 40 characters each; an empty list means the built-in words). |
 | `ascii` | true/false | automatic | Draw only plain ASCII symbols. Automatic means on in a classic console window and off in Windows Terminal. See [Symbols](#symbols-and-old-console-fonts). |
 
 ```jsonc
