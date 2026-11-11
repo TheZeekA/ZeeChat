@@ -89,4 +89,13 @@ describe("auto-approve mark", () => {
     expect(line.find((s) => s.text === "auto")?.role).toBe("warning");
     expect(textWidth(plain(line))).toBeLessThanOrEqual(40);
   });
+
+  it("keeps the mark when the screen is too narrow for both sides", () => {
+    for (const width of [12, 20, 26]) {
+      const line = headerLine({ width, folder: FOLDER, model: "claude-opus-5-5", agent: "build", git: { branch: "main", dirty: true }, auto: true }, GLYPHS.fancy);
+      expect(plain(line)).toMatch(/ auto$/);
+      expect(line.find((s) => s.text === "auto")?.role).toBe("warning");
+      expect(textWidth(plain(line))).toBeLessThanOrEqual(width);
+    }
+  });
 });

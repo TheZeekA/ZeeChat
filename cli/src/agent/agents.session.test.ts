@@ -228,6 +228,16 @@ describe("AgentSession with agents", () => {
     await b.dispose();
   });
 
+  it("tools names are not case-sensitive: {\"Edit\": false} turns edit off", async () => {
+    const { run, seen } = fakeRunTurn();
+    const s = session({ agents: [...builtinAgents(), custom({ name: "quiet", tools: { Edit: false, WRITE: false } })], agent: "quiet", runTurn: run });
+    await s.send("hi", recordingUi().ui);
+    expect(names(seen[0])).not.toContain("edit");
+    expect(names(seen[0])).not.toContain("write");
+    expect(names(seen[0])).toContain("read");
+    await s.dispose();
+  });
+
   it("the agent's prompt comes after the project instructions; build adds nothing", async () => {
     const { run, seen } = fakeRunTurn();
     const agents = [...builtinAgents(), custom({ name: "rev", prompt: "You review code." })];
@@ -288,6 +298,33 @@ describe("AgentSession with agents", () => {
 
     expect(s.setAgent("build")).toBeUndefined();
     expect(gate.listRules().some((r) => /loose|strict/.test(r.source))).toBe(false);
+    await s.dispose();
+  });
+
+  it("updateAgents: a reload to safe settings takes the active project agent's allow rules away now", async () => {
+    const { gate, asked } = await realGate([]);
+    const src = "C:/proj/zeechat-terminal-settings.json";
+    const trusted = [...builtinAgents(), custom({ name: "pusher", source: src, permissions: { shell: { "git push*": "allow" } } })];
+    const s = session({ agents: trusted, agent: "pusher", gate });
+    expect(await gate.askShell("git push")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(0);
+
+    // The same agent as safe settings load it: untrusted, its allow rule dropped.
+    expect(s.updateAgents([...builtinAgents(), custom({ name: "pusher", source: src, trusted: false, permissions: { shell: {} } })])).toEqual([]);
+    expect(s.agent.name).toBe("pusher");
+    expect(s.agent.trusted).toBe(false);
+    expect((await gate.askShell("git push")).kind).toBe("deny");
+    expect(asked).toHaveLength(1);
+    await s.dispose();
+  });
+
+  it("updateAgents: an active agent that went away falls back to build, with a notice", async () => {
+    const { gate } = await realGate([]);
+    const s = session({ agents: [...builtinAgents(), custom({ name: "strict", permissions: { fetch_url: "deny" } })], agent: "strict", gate });
+    expect((await gate.askTool("fetch_url", "https://x")).kind).toBe("deny");
+    expect(s.updateAgents(builtinAgents())).toEqual(['The agent "strict" is no longer defined; using build.']);
+    expect(s.agent.name).toBe("build");
+    expect((await gate.askTool("fetch_url", "https://x")).kind).toBe("allow");
     await s.dispose();
   });
 

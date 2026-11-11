@@ -48,7 +48,10 @@ export function Footer({
   return (
     <Box width={width} justifyContent="space-between">
       {hint !== undefined ? (
+        // A passing hint never hides that auto-approve is on: the mark leads it.
         <Text color={theme("text")} wrap="truncate">
+          {auto ? <Text color={theme("warning")}>{AUTO_HINT}</Text> : null}
+          {auto ? <Muted> · </Muted> : null}
           {hint}
         </Text>
       ) : auto ? (

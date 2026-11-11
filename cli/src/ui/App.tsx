@@ -231,8 +231,6 @@ export function App(props: AppProps) {
   const session = useRef<SessionLike | null>(null);
   if (!session.current) session.current = props.createSession(props.initialModel);
   const [agents, setAgents] = useState(() => props.agents ?? builtinAgents());
-  /** A reload's agents, taken on at the next `/new` (the session holds the ones it started with). */
-  const nextAgents = useRef<AgentDef[] | undefined>(undefined);
   /** The agent in use (the session's, which a resumed session restores). */
   const [agentName, setAgentName] = useState(() => session.current?.agent?.name ?? "build");
   /** Bumped by /new: callbacks from an older session's turn are ignored. */
@@ -458,10 +456,6 @@ export function App(props: AppProps) {
         props.onModelChange?.(next);
       }
     }
-    if (nextAgents.current) {
-      setAgents(nextAgents.current);
-      nextAgents.current = undefined;
-    }
     // The agent in use carries over; a reload that removed it leaves the session on build, with its notice.
     session.current = props.createSession(next, agentName);
     setAgentName(session.current.agent?.name ?? agentName);
@@ -490,6 +484,8 @@ export function App(props: AppProps) {
     const meta = sessionList?.find((s) => s.id === id);
     setSessionList(undefined);
     if (!api) return;
+    // A second AgentSession on the same file would write over this one's.
+    if (session.current?.id !== undefined && id === session.current.id) return addNotice("That session is already open.");
     if (busy) return addNotice(BUSY, "warn");
     let next: Awaited<ReturnType<typeof api.open>>;
     try {
@@ -739,7 +735,11 @@ export function App(props: AppProps) {
     r.notices.forEach((n) => addNotice(n, "warn"));
     if (r.summary) addNotice(r.summary);
     if (r.commands) setReloadedCommands(r.commands);
-    if (r.agents) nextAgents.current = r.agents;
+    // The open session took the reloaded agents on already (its agent may have fallen back to build).
+    if (r.agents) {
+      setAgents(r.agents);
+      setAgentName(session.current?.agent?.name ?? "build");
+    }
     if (r.models) nextModels.current = r.models;
     if (r.tui) setTui(r.tui);
     return r;

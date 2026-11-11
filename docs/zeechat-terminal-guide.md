@@ -158,10 +158,10 @@ When a file doesn't exist it says so, for example `global   (none; zeechat confi
 
 | Code | Meaning |
 |---|---|
-| 0 | Normal exit (`/exit`, or Ctrl+C twice), or you answered *No* to the first-visit question (`zeechat: not trusted; nothing was done in <folder>.`). |
+| 0 | Normal exit (`/exit`, or Ctrl+C twice), or you answered *No* to the first-visit question, or pressed Esc or Ctrl+C there, which count as *No* (`zeechat: not trusted; nothing was done in <folder>.`). |
 | 1 | Something failed: the backend couldn't start, the shell couldn't be found, no models were found, `--session` named no session (or several), a session file couldn't be read, and so on. |
 | 2 | A command-line mistake, `--model` named an unknown model, or the terminal isn't interactive. |
-| 130 | You pressed Ctrl+C at the trust screen, or the program was interrupted from outside. |
+| 130 | You pressed Ctrl+C at the trust screen for a folder whose settings can run programs (not at the first-visit question: that is *No*, exit 0), or the program was interrupted from outside. |
 
 ---
 
@@ -293,7 +293,7 @@ While [auto-approve](#auto-approve-mode) is on, the footer starts with `auto-app
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-*Yes* is remembered (in `trust.json`), and it covers the folder's subfolders, so you are asked once per project. *No* (or Esc) quits with `zeechat: not trusted; nothing was done in <folder>.` and exit code 0; nothing is loaded. The default is *No*, and the keys work as on the screen below (a digit only moves the selection; Enter answers). If you start in your user folder or the root of a drive, *Yes* covers only that exact folder, so trusting it doesn't trust every project under it. A folder whose settings can run programs shows the fuller screen below instead, and choosing *Trust* there also counts as this first visit.
+*Yes* is remembered (in `trust.json`), and it covers the folder's subfolders, so you are asked once per project. *No* (or Esc, or Ctrl+C) quits with `zeechat: not trusted; nothing was done in <folder>.` and exit code 0; nothing is loaded. The default is *No*, and the keys work as on the screen below (a digit only moves the selection; Enter answers). If you start in your user folder or the root of a drive, *Yes* covers only that exact folder, so trusting it doesn't trust every project under it. A folder whose settings can run programs shows the fuller screen below instead, and choosing *Trust* there also counts as this first visit.
 
 **Settings that can run programs.** A project's settings file can contain things that **run programs or send your prompts somewhere new**. Before using any of them, `zeechat` asks you. This happens at start (before the main screen), and again on `/config reload` if needed.
 
@@ -714,7 +714,7 @@ and suggest fixes. Don't change any files yourself.
 | `permissions` | JSON on **one line**, the same shape as the [`permissions`](#permissions) setting. The rules apply while this agent is in use, together with your other rules; `deny` still wins. |
 | *(the text after the second `---`)* | The agent's instructions, added after ZeeChat's own and the project's `AGENTS.md`. |
 
-A file with a wrong value is skipped with a warning that names the key. In the settings file the same fields go in an object (see [`agents`](#agents)). An agent file or entry is picked up at the next `/new` or start.
+A file with a wrong value is skipped with a warning that names the key. In the settings file the same fields go in an object (see [`agents`](#agents)). An agent file or entry is picked up at `/config reload`, the next `/new` or start.
 
 **Trust.** A project's agents load even when the folder isn't trusted, but their `allow` rules are dropped until you trust it. The trust screen lists a project agent file or entry that has allow rules (see [The trust screen](#the-trust-screen)). A custom command's `agent` makes that one command run as that agent for its turn only, while the screen's own agent stays as it was.
 
@@ -845,7 +845,7 @@ The editor is `%VISUAL%`, else `%EDITOR%`, else Notepad. After saving in the edi
 
 | Takes effect | What |
 |---|---|
-| **Straight away** | permission rules, custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `ascii`). |
+| **Straight away** | permission rules, agents (the agent you are in takes on its reloaded rules and tools; if it is gone you are moved to `build` with a notice), custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `ascii`). |
 | **From the next `/new`** | providers and the model list, project instructions, `shell.env`, `shell.timeout`, `tool_output`. |
 | **Only after restarting `zeechat`** | `shell.program`, MCP servers (`mcp`). You get a notice when these changed. |
 
@@ -877,7 +877,7 @@ Rules for `{file:path}`:
 
 Several placeholders and normal text can be mixed: `"Bearer {env:TOKEN}"`.
 
-Placeholders are filled in everywhere except under `agents`, `lsp`, `formatter` and `plugins`: text there is used as written, so don't put `{env:}` or `{file:}` in an agent's `prompt` (put the prompt in an agent's Markdown file instead).
+Placeholders are filled in everywhere except under `lsp`, `formatter` and `plugins` (text there is used as written). Under `agents` they follow the same rules as everywhere else, so `"prompt": "{file:.zeechat/prompts/reviewer.md}"` reads the prompt from that file. A prompt or description read with `{file:}` is not treated as a secret (it isn't masked); a value from `{env:}` is.
 
 **In a project that isn't trusted:**
 
@@ -2015,7 +2015,7 @@ To see what's in effect, use `/config`. Outside `zeechat`, `zeechat config path`
 - Is it overridden? A project file beats your file; `--model` and `--theme` beat both. Lists are replaced, not added to.
 - Does it apply only after `/new` or a restart? See [Reloading](#reloading).
 - Is it one of the options that aren't used yet (`lsp`, `formatter`, `plugins`, `mcp.servers.*.timeout`)?
-- Agents (`agents`, `default_agent`) apply at the next `/new` or start.
+- Agents (`agents`, agent files) apply at `/config reload`, the next `/new` or start; `default_agent` at the next `/new` or start.
 
 ### The agent keeps asking about the same command
 
