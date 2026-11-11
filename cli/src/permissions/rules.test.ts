@@ -244,3 +244,13 @@ describe("validateRules", () => {
     expect(validateRules(layer(undefined))).toEqual([]);
   });
 });
+
+describe("quoted code options under accepted allow rules", () => {
+  it("still ask", () => {
+    const layers = [layer({ shell: { "npx tsx *": "allow", "bun run *": "allow", "deno eval *": "allow" } })];
+    expect(evaluate("shell", "npx tsx a.ts", layers, true)).toMatchObject({ effect: "allow" });
+    for (const cmd of [`npx tsx -"e" x`, `npx tsx -'e' x`, `npx tsx --"eval"=x`, `bun run -"e" x`, `bun run --"eval"=x`, "deno eval x"]) {
+      expect(evaluate("shell", cmd, layers, true), cmd).toEqual({});
+    }
+  });
+});
