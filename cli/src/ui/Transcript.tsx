@@ -60,7 +60,8 @@ function userLines(text: string, attachments: string[], g: Glyphs): Line[] {
   ];
 }
 
-function assistantLines(id: string, m: Message, width: number, view: TranscriptView, g: Glyphs): Line[] {
+/** `focus.row` is set to the raw line index of the focused block's first line. */
+function assistantLines(id: string, m: Message, width: number, view: TranscriptView, g: Glyphs, focus: { row: number }): Line[] {
   const out: Line[] = [];
   for (const n of m.meta?.notices ?? []) out.push([statusMark("warn", g), seg(n, { role: "warning" })]);
   let prev: "text" | "tool" | undefined;
@@ -74,6 +75,7 @@ function assistantLines(id: string, m: Message, width: number, view: TranscriptV
     if (p.type === "reasoning") {
       if (!p.text.trim() || view.thinking === "hidden") return;
       block("text");
+      if (focused) focus.row = out.length;
       const open = isOpen(key, true, view);
       const style = { role: "thinking", dim: true, italic: true } as const;
       out.push([seg(`${open ? g.expanded : g.collapsed} `, style), seg("Thinking", { ...style, ...(focused ? { inverse: true } : {}) })]);
@@ -84,6 +86,7 @@ function assistantLines(id: string, m: Message, width: number, view: TranscriptV
       out.push(...markdownLines(p.text, g).map((l) => l.map((s) => (s.role || s.dim ? s : { ...s, role: "assistant" as const }))));
     } else if (p.type === "tool_call") {
       block("tool");
+      if (focused) focus.row = out.length;
       const elapsed = view.elapsed?.get(p.id);
       out.push(...toolLines(p, isOpen(key, false, view), width, g, { ...(elapsed !== undefined ? { elapsed } : {}), frame: view.frame ?? 0, focused }));
     }
@@ -110,32 +113,55 @@ function viewSig(e: Entry, view: TranscriptView): string {
   return s;
 }
 
-const cache = new WeakMap<Entry, { width: number; sig: string; g: Glyphs; lines: Line[] }>();
+interface Drawn {
+  lines: Line[];
+  /** The focused block's first row in `lines`, or -1. */
+  focusRow: number;
+}
 
-/** One entry's wrapped lines, followed by a blank line. */
-export function entryLines(e: Entry, width: number, view: TranscriptView = DEFAULT_VIEW, g: Glyphs = GLYPHS.fancy): Line[] {
+const cache = new WeakMap<Entry, Drawn & { width: number; sig: string; g: Glyphs }>();
+
+function drawEntry(e: Entry, width: number, view: TranscriptView, g: Glyphs): Drawn {
   const sig = viewSig(e, view);
   const hit = cache.get(e);
-  if (hit && hit.width === width && hit.sig === sig && hit.g === g) return hit.lines;
+  if (hit && hit.width === width && hit.sig === sig && hit.g === g) return hit;
+  const focus = { row: -1 };
   const raw =
     e.kind === "user"
       ? userLines(e.text, e.attachments ?? [], g)
       : e.kind === "assistant"
-        ? assistantLines(e.id, e.msg, width, view, g)
+        ? assistantLines(e.id, e.msg, width, view, g, focus)
         : e.kind === "stopped"
           ? [[seg(`${g.denied} Stopped`, { dim: true })]]
           : e.text.split("\n").map((l, i) => [...(i === 0 && e.tone && e.tone !== "info" ? [statusMark(e.tone, g)] : []), seg(clean(l), TONE[e.tone ?? "info"])]);
-  const lines = raw.length ? [...raw.flatMap((l) => wrapLine(l, width, e.kind === "user" ? 2 : 0)), []] : [];
-  cache.set(e, { width, sig, g, lines });
-  return lines;
+  const lines: Line[] = [];
+  let focusRow = -1;
+  raw.forEach((l, i) => {
+    if (i === focus.row) focusRow = lines.length;
+    lines.push(...wrapLine(l, width, e.kind === "user" ? 2 : 0));
+  });
+  if (raw.length) lines.push([]);
+  const drawn = { lines, focusRow };
+  cache.set(e, { ...drawn, width, sig, g });
+  return drawn;
 }
 
-export function transcriptLines(entries: Entry[], width: number, view: TranscriptView = DEFAULT_VIEW, g: Glyphs = GLYPHS.fancy): Line[] {
-  return entries.flatMap((e) => entryLines(e, width, view, g));
+/** One entry's wrapped lines, followed by a blank line. */
+export function entryLines(e: Entry, width: number, view: TranscriptView = DEFAULT_VIEW, g: Glyphs = GLYPHS.fancy): Line[] {
+  return drawEntry(e, width, view, g).lines;
 }
 
-/** The row with the focus marker (the only inverse text in the transcript), or -1. */
-export const focusedRow = (lines: Line[]) => lines.findIndex((l) => l.some((s) => s.inverse));
+/** The transcript's lines, and the row of the focused block's first line (-1: none). */
+export function transcriptLines(entries: Entry[], width: number, view: TranscriptView = DEFAULT_VIEW, g: Glyphs = GLYPHS.fancy): Drawn {
+  const lines: Line[] = [];
+  let focusRow = -1;
+  for (const e of entries) {
+    const d = drawEntry(e, width, view, g);
+    if (d.focusRow >= 0) focusRow = lines.length + d.focusRow;
+    for (const l of d.lines) lines.push(l);
+  }
+  return { lines, focusRow };
+}
 
 /** First row shown: `top` when scrolled up, else the bottom page. */
 export function firstRow(total: number, height: number, top: number | null): number {

@@ -63,6 +63,18 @@ describe("ToolLine", () => {
     expect(plain(toolLines(call("read", { path: "a" }, "x", "error"), false, 80, GLYPHS.ascii)[0])).toMatch(/^x read /);
   });
 
+  it("error and result text is cleaned and cut to fit narrow screens", () => {
+    const long = `Error: ${"\x1b[31mbad thing happened ".repeat(10)}`;
+    for (const width of [24, 40, 80]) {
+      const mcp = call("mcp__github_server__create_pull_request", { title: "x" }, long, "error");
+      const line = plain(toolLines(mcp, false, width)[0]);
+      expect(textWidth(line)).toBe(width);
+      expect(line).not.toContain("\x1b");
+      expect(line).toMatch(/^✗ /);
+      expect(line).toMatch(/…$/);
+    }
+  });
+
   it("shell elapsed time", () => {
     const running = call("shell", { command: "npm test" }, undefined, "running");
     expect(plain(toolLines(running, false, 80, GLYPHS.fancy, { elapsed: 7 })[0])).toMatch(/shell  npm test +7s$/);

@@ -38,6 +38,12 @@ describe("Header", () => {
     }
   });
 
+  it("an untrusted folder's branch shows without a clean/dirty mark", () => {
+    const line = plain(headerLine({ width: 80, folder: "C:\\p", model: "m1", agent: "build", git: { branch: "main" } }, GLYPHS.fancy));
+    expect(line).toMatch(/C:\\p {2}· {2}main {2,}build · m1$/);
+    expect(line).not.toMatch(/[✓●]/);
+  });
+
   it("not a repo → no git segment; control characters cleaned", () => {
     const line = plain(headerLine({ width: 80, folder: "C:\\p", model: "m\x1b[31m1", agent: "build" }, GLYPHS.fancy));
     expect(line).not.toContain("·  ");

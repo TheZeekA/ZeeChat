@@ -149,8 +149,12 @@ export function toolLines(call: ToolCall, expanded = false, width = 100, g: Glyp
     if (running(call)) result = `${opts.elapsed}s`;
     else if (call.status === "done") result = `${result} · ${opts.elapsed}s`;
   }
-  const name = s.name.length < 6 ? s.name.padEnd(6) : s.name;
+  // Tool names (an MCP tool's), errors and results come from outside: cleaned, and cut so the line
+  // never wraps, however narrow the screen.
+  const shortName = truncate(clean(s.name), Math.max(6, Math.floor(width / 3)), g.ellipsis);
+  const name = shortName + " ".repeat(Math.max(0, 6 - textWidth(shortName)));
   const left = 2 + textWidth(name) + 1;
+  result = truncate(clean(result), Math.max(4, width - left - 2 - 4), g.ellipsis);
   const room = Math.max(4, width - left - textWidth(result) - 2);
   const tgt = truncate(clean(s.target), room, g.ellipsis);
   const pad = Math.max(2, width - left - textWidth(tgt) - textWidth(result));

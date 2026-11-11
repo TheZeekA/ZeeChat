@@ -24,9 +24,10 @@ import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
-import { useTicker } from "./Spinner";
 import { useGlyphs, type Glyphs } from "./theme";
-import { Transcript, expandableBlocks, firstRow, focusedRow, transcriptLines, type Entry, type ThinkingMode } from "./Transcript";
+import { Transcript, firstRow, transcriptLines, type Entry, type ThinkingMode } from "./Transcript";
+import { useBlockFocus } from "./useBlockFocus";
+import { useShellTimes } from "./useShellTimes";
 import { welcomeLines } from "./Welcome";
 
 export type { ModelChoice } from "./ModelPicker";
@@ -140,17 +141,10 @@ export function App(props: AppProps) {
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState<LiveState | undefined>(undefined);
   const [top, setTop] = useState<number | null>(null);
-  /** Expandable blocks Tab flipped, and the one with the focus marker (Up/Down). */
-  const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
-  const [focus, setFocus] = useState<string | undefined>(undefined);
-  /** The input box is empty (Up/Down then move the focus). */
-  const inputEmpty = useRef(true);
+  const blockFocus = useBlockFocus(entries, thinking);
+  const shells = useShellTimes();
   const [git, setGit] = useState<GitInfo | undefined>(undefined);
   const [mcpNames, setMcpNames] = useState<string[]>([]);
-  /** When each shell call started and ended (for its elapsed seconds), and how many still run. */
-  const shellTimes = useRef(new Map<string, { start: number; end?: number }>());
-  const [shellsRunning, setShellsRunning] = useState(0);
-  const tick = useTicker(shellsRunning > 0, 1000);
   const [prompt, setPrompt] = useState<OpenPrompt | undefined>(() => prompts.current);
   const [picker, setPicker] = useState(false);
   /** `/permissions` open: the rules it lists. */
@@ -180,10 +174,6 @@ export function App(props: AppProps) {
   );
   useEffect(() => () => clearTimeout(hintTimer.current), []);
 
-  const onInputEmpty = useCallback((empty: boolean) => {
-    inputEmpty.current = empty;
-  }, []);
-
   const addNotice = useCallback((text: string, tone: "info" | "warn" | "error" = "info") => {
     setEntries((es) => [...es, { kind: "notice", id: newId(), text, tone }]);
   }, []);
@@ -210,41 +200,28 @@ export function App(props: AppProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Notes when shell calls start and end; `closeAll`: the turn is over, so none still runs. */
-  const trackShells = useCallback((m: Message | undefined, closeAll = false) => {
-    const times = shellTimes.current;
-    const now = Date.now();
-    for (const p of m?.parts ?? []) {
-      if (p.type !== "tool_call" || p.name !== "shell") continue;
-      const t = times.get(p.id);
-      if (p.status === "running" || p.status === "pending") {
-        if (!t) times.set(p.id, { start: now });
-      } else if (t && t.end === undefined) t.end = now;
-    }
-    if (closeAll) for (const t of times.values()) t.end ??= now;
-    let n = 0;
-    for (const t of times.values()) if (t.end === undefined) n++;
-    setShellsRunning(n);
-  }, []);
-
-  const upsert = useCallback((m: Message) => {
-    trackShells(m);
-    const e: Entry = { kind: "assistant", id: m.id, msg: snapshot(m) };
-    setEntries((es) => {
-      const i = es.findIndex((x) => x.kind === "assistant" && x.id === m.id);
-      if (i < 0) return [...es, e];
-      const next = es.slice();
-      next[i] = e;
-      return next;
-    });
-  }, [trackShells]);
+  const trackShell = shells.track;
+  const upsert = useCallback(
+    (m: Message) => {
+      trackShell(m);
+      const e: Entry = { kind: "assistant", id: m.id, msg: snapshot(m) };
+      setEntries((es) => {
+        const i = es.findIndex((x) => x.kind === "assistant" && x.id === m.id);
+        if (i < 0) return [...es, e];
+        const next = es.slice();
+        next[i] = e;
+        return next;
+      });
+    },
+    [trackShell],
+  );
 
   /** A turn is over: the screen is idle again, a stopped turn says so, and the header's git rereads. */
   const endTurn = (stopped: boolean) => {
     setBusy(false);
     setLive(undefined);
     if (stopped) setEntries((es) => [...es, { kind: "stopped", id: newId() }]);
-    trackShells(undefined, true);
+    shells.closeAll();
     refreshGit();
   };
 
@@ -337,10 +314,8 @@ export function App(props: AppProps) {
     setBusy(false);
     setLive(undefined);
     setTop(null);
-    setFlipped(new Set());
-    setFocus(undefined);
-    shellTimes.current.clear();
-    setShellsRunning(0);
+    blockFocus.reset();
+    shells.reset();
   };
 
   /** A template's `` !`command` ``: run through the session's shell tool, shown as a tool line. */
@@ -461,7 +436,6 @@ export function App(props: AppProps) {
   const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows);
   const choice = models.find((m) => same(m.ref, model));
   const modelLabel = choice?.label ?? model.modelId;
-  const blocks = useMemo(() => expandableBlocks(entries, thinking), [entries, thinking]);
   // A new session's empty transcript shows the welcome view until the first message.
   const fresh = !entries.some((e) => e.kind === "user");
   const instructionFiles = useMemo(
@@ -474,58 +448,32 @@ export function App(props: AppProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [session.current, folder],
   );
-  const welcome = useMemo(
-    () =>
-      fresh
-        ? welcomeLines({ width, model: modelLabel, folder, extras: { instructions: instructionFiles ?? [], mcp: mcpNames, providers: props.welcome?.providers ?? 0 } }, g).flatMap((l) =>
-            wrapLine(l, width),
-          )
-        : [],
-    [fresh, width, modelLabel, folder, instructionFiles, mcpNames, props.welcome?.providers, g],
-  );
-  const lines = useMemo(() => {
-    const now = Date.now();
-    const elapsed = new Map<string, number>();
-    for (const [id, t] of shellTimes.current) elapsed.set(id, Math.floor(((t.end ?? now) - t.start) / 1000));
-    const ls = transcriptLines(entries, width, { thinking, flipped, ...(focus ? { focus } : {}), elapsed, frame: tick }, g);
+  const providers = props.welcome?.providers ?? 0;
+  const welcome = useMemo(() => {
+    if (!fresh) return [];
+    const extras = { instructions: instructionFiles ?? [], mcp: mcpNames, providers };
+    return welcomeLines({ width, model: modelLabel, folder, extras }, g).flatMap((l) => wrapLine(l, width));
+  }, [fresh, width, modelLabel, folder, instructionFiles, mcpNames, providers, g]);
+  const { focus, flipped } = blockFocus;
+  const { tick, elapsed } = shells;
+  const { lines, focusRow } = useMemo(() => {
+    const view = { thinking, flipped, ...(focus ? { focus } : {}), elapsed: elapsed(), frame: tick };
+    const t = transcriptLines(entries, width, view, g);
     const status: Line[] = busy && !prompt ? [[seg(`${liveText(live, g)}  Esc to stop`, { dim: true })]] : [];
-    return [...welcome, ...ls, ...status];
-  }, [welcome, entries, width, thinking, flipped, focus, tick, busy, prompt, live, g]);
+    return { lines: [...welcome, ...t.lines, ...status], focusRow: t.focusRow < 0 ? -1 : welcome.length + t.focusRow };
+  }, [welcome, entries, width, thinking, flipped, focus, elapsed, tick, busy, prompt, live, g]);
   const total = useRef(0);
   total.current = lines.length;
 
   // Keep the focused block in view.
   useEffect(() => {
-    const row = focusedRow(lines);
-    if (row < 0) return;
+    if (focusRow < 0) return;
     const first = firstRow(lines.length, viewH, top);
-    if (row < first) setTop(row);
-    else if (row >= first + viewH) setTop(row - viewH + 1 >= Math.max(0, lines.length - viewH) ? null : row - viewH + 1);
+    const bottom = Math.max(0, lines.length - viewH);
+    if (focusRow < first) setTop(focusRow);
+    else if (focusRow >= first + viewH) setTop(focusRow - viewH + 1 >= bottom ? null : focusRow - viewH + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus]);
-
-  /** Up/Down: the focus marker to the previous/next expandable block (Down past the last clears it). */
-  const moveFocus = (dir: -1 | 1) => {
-    if (!blocks.length) return;
-    const i = focus ? blocks.indexOf(focus) : -1;
-    if (i < 0) {
-      if (dir < 0) setFocus(blocks[blocks.length - 1]);
-      return;
-    }
-    const next = i + dir;
-    setFocus(next >= blocks.length ? undefined : blocks[Math.max(0, next)]);
-  };
-
-  /** Tab: opens or closes the focused block (none focused: the latest one). */
-  const toggleFocused = () => {
-    const key = focus && blocks.includes(focus) ? focus : blocks[blocks.length - 1];
-    if (!key) return;
-    setFlipped((f) => {
-      const next = new Set(f);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  };
 
   const scroll = (delta: number) => {
     setTop((t) => {
@@ -549,10 +497,9 @@ export function App(props: AppProps) {
       return;
     }
     if (overlay && !prompt) return;
-    // Typing makes the box non-empty at once (its own report comes after this chunk's keys).
-    if (k.kind === "text") inputEmpty.current = false;
-    // The command palette and the file picker have Esc, Tab and Up/Down while open.
-    if (palette && !prompt && (k.kind === "escape" || k.kind === "tab" || k.kind === "up" || k.kind === "down")) return;
+    // The command palette and the file picker have Esc and Tab while open (and Up/Down: the input
+    // passes those to the transcript's focus only when it is empty and has nothing open).
+    if (palette && !prompt && (k.kind === "escape" || k.kind === "tab")) return;
     if (k.kind === "escape") {
       stops.current++;
       session.current!.stop();
@@ -562,8 +509,7 @@ export function App(props: AppProps) {
     else if (k.kind === "pagedown" && !prompt) scroll(viewH - 1);
     else if (k.kind === "wheelup") scroll(-WHEEL_LINES);
     else if (k.kind === "wheeldown") scroll(WHEEL_LINES);
-    else if (k.kind === "tab" && !prompt) toggleFocused();
-    else if ((k.kind === "up" || k.kind === "down") && !prompt && inputEmpty.current) moveFocus(k.kind === "up" ? -1 : 1);
+    else if (k.kind === "tab" && !prompt) blockFocus.toggle();
   });
 
   const used = useMemo(() => {
@@ -634,7 +580,7 @@ export function App(props: AppProps) {
             onRows={setInputRows}
             commands={commands}
             onPalette={setPalette}
-            onEmpty={onInputEmpty}
+            onEmptyArrow={blockFocus.move}
             {...(props.files ? { files: props.files } : {})}
             maxRows={Math.max(1, Math.min(10, rows - CHROME_ROWS - 4))}
             placeholder="Ask anything, or type /help"

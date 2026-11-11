@@ -80,6 +80,11 @@ export class TrustStore {
     return parts.filter((p) => !known.has(partId(p)));
   }
 
+  /** The user chose Trust for this folder at some point (it has a record). */
+  has(folder: string): boolean {
+    return folderKey(folder) in this.data;
+  }
+
   status(folder: string, parts: RiskyPart[]): TrustStatus {
     if (parts.length === 0) return "trusted";
     const entry = this.data[folderKey(folder)];
