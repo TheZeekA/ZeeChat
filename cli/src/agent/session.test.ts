@@ -14,7 +14,8 @@ import { PermissionStore } from "../permissions/store";
 import type { Decision, PermissionGate, PromptAnswer } from "../permissions/types";
 import type { LoadedConfig } from "../config/load";
 import { startMcp, stopMcp } from "./mcp";
-import { AgentSession, sessionDir, type SessionUi } from "./session";
+import { fallbackTitle } from "../../../src/engine/title";
+import { AgentSession, sessionDir, type AgentSessionOptions, type SessionUi } from "./session";
 import { windowsPowerShellPath } from "../tools/shell";
 
 /** The shell by absolute path (a bare name is refused: R19). */
@@ -544,5 +545,131 @@ describe("AgentSession", () => {
     expect(asked).toHaveLength(1);
     expect(r.parts).toEqual([]);
     await s.dispose();
+  });
+
+  describe("resume and titles", () => {
+    const sessionFile = (id: string) => path.join(sessionDir(dataDir, folder), `${id}.json`);
+    type TitleFn = NonNullable<AgentSessionOptions["titleFn"]>;
+    function titled(titleFn: TitleFn, extra: Partial<AgentSessionOptions> = {}) {
+      return new AgentSession({
+        folder,
+        config: config(),
+        host: client,
+        gate: fakeGate().gate,
+        shell: { exe: PS, name: "PowerShell 7" },
+        model: { providerId: "p", modelId: "m" },
+        dataDir,
+        runTurn: fakeRunTurn().run,
+        titleFn,
+        ...extra,
+      });
+    }
+    const withTitles = () => {
+      const titles: string[] = [];
+      const base = recordingUi();
+      return { ...base, titles, ui: { ...base.ui, onTitle: (t: string) => titles.push(t) } as SessionUi };
+    };
+
+    it("resume keeps the id, messages and summary and appends the next turn to the same file", async () => {
+      const first = session();
+      await first.send("first question", recordingUi().ui);
+      await first.dispose();
+      const stored = JSON.parse(await fs.readFile(sessionFile(first.id), "utf8"));
+      stored.summary = { text: "earlier stuff", throughId: "a1" };
+      stored.title = "Kept title";
+      stored.agent = "plan";
+      const resumed = new AgentSession({
+        folder,
+        config: config(),
+        host: client,
+        gate: fakeGate().gate,
+        shell: { exe: PS, name: "PowerShell 7" },
+        model: { providerId: "p", modelId: "m" },
+        dataDir,
+        // a new reply id: the stand-in's fixed "a1" would replace the stored first reply
+        runTurn: async (d) => {
+          const m = await fakeRunTurn().run(d);
+          const second = { ...m, id: "a2" };
+          d.onAssistant(second);
+          await d.persist(second);
+          return second;
+        },
+        resume: stored,
+      });
+      expect(resumed.id).toBe(first.id);
+      expect(resumed.title).toBe("Kept title");
+      expect(resumed.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+      await resumed.send("second question", recordingUi().ui);
+      await resumed.dispose();
+      expect(await fs.readdir(sessionDir(dataDir, folder))).toEqual([`${first.id}.json`]);
+      const saved = JSON.parse(await fs.readFile(sessionFile(first.id), "utf8"));
+      expect(saved.createdAt).toBe(stored.createdAt);
+      expect(saved.summary).toEqual({ text: "earlier stuff", throughId: "a1" });
+      expect(saved.title).toBe("Kept title");
+      expect(saved.agent).toBe("plan");
+      expect(saved.messages.map((m: Message) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    });
+
+    it("title comes from the small model after the first reply, once", async () => {
+      const calls: Array<{ model: string; text: string }> = [];
+      const titleFn: TitleFn = async (_a, _c, _k, model, text) => (calls.push({ model, text }), "Add health endpoint");
+      const small = { providerId: "p", modelId: "small" };
+      const cfgSmall = config();
+      cfgSmall.providers[0].cfg.models.push({ id: "small", label: "Small" });
+      const s = titled(titleFn, { smallModel: small, config: cfgSmall });
+      const ui = withTitles();
+      await s.send("add a /health endpoint", ui.ui);
+      await s.dispose();
+      expect(ui.titles).toEqual(["Add health endpoint"]);
+      expect(s.title).toBe("Add health endpoint");
+      expect(calls).toEqual([{ model: "small", text: "add a /health endpoint" }]);
+      expect(JSON.parse(await fs.readFile(sessionFile(s.id), "utf8")).title).toBe("Add health endpoint");
+      await s.send("and more", ui.ui);
+      await s.dispose();
+      expect(calls).toHaveLength(1);
+      expect(ui.titles).toHaveLength(1);
+    });
+
+    it("send does not wait for the title", async () => {
+      let release!: (t: string) => void;
+      const titleFn: TitleFn = () => new Promise<string>((r) => (release = r));
+      const s = titled(titleFn);
+      const ui = withTitles();
+      await s.send("hello there", ui.ui);
+      expect(ui.titles).toEqual([]);
+      release("Greeting");
+      await s.dispose();
+      expect(ui.titles).toEqual(["Greeting"]);
+      expect(JSON.parse(await fs.readFile(sessionFile(s.id), "utf8")).title).toBe("Greeting");
+    });
+
+    it("title falls back to the first user line when the model fails or returns nothing", async () => {
+      const text = "add a /health endpoint that returns the build and uptime";
+      for (const titleFn of [async () => "", async () => { throw new Error("boom"); }] as TitleFn[]) {
+        const s = titled(titleFn);
+        await s.send(text, withTitles().ui);
+        await s.dispose();
+        expect(s.title).toBe(fallbackTitle(text));
+        expect(JSON.parse(await fs.readFile(sessionFile(s.id), "utf8")).title).toBe(fallbackTitle(text));
+      }
+    });
+
+    it("title is cut to 6 words", async () => {
+      const s = titled(async () => "one two three four five six seven eight");
+      await s.send("hi", withTitles().ui);
+      await s.dispose();
+      expect(s.title).toBe("one two three four five six");
+    });
+
+    it("title text is masked", async () => {
+      const s = titled(async () => "Fix sk-test login", {});
+      const ui = withTitles();
+      await s.send("hi", ui.ui);
+      await s.dispose();
+      expect(ui.titles).toHaveLength(1);
+      expect(ui.titles[0]).not.toContain("sk-test");
+      expect(s.title).not.toContain("sk-test");
+      expect(await fs.readFile(sessionFile(s.id), "utf8")).not.toContain("sk-test");
+    });
   });
 });
