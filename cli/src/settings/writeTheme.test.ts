@@ -77,6 +77,35 @@ describe("writeThemeSetting", () => {
     expect(parse(text)).toEqual({ $schema: "file:///C:/Program%20Files/ZeeChat/cli/zeechat-terminal-settings.schema.json", theme: "ember" });
   });
 
+  it("an empty file gets the same start as a missing one", async () => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "  \r\n");
+    await writeThemeSetting(file, "ember", "file:///C:/s.json");
+    expect(parse(await fs.readFile(file, "utf8"))).toEqual({ $schema: "file:///C:/s.json", theme: "ember" });
+  });
+
+  it("a linked settings file stays linked", async () => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const real = path.join(dir, "dotfiles", "settings.json");
+    await fs.mkdir(path.dirname(real), { recursive: true });
+    await fs.writeFile(real, '{ "theme": "scarlet" }');
+    // Hard link (no privilege needed on NTFS).
+    await fs.link(real, file);
+    await writeThemeSetting(file, "ocean");
+    expect(parse(await fs.readFile(real, "utf8")).theme).toBe("ocean");
+    expect((await fs.stat(file)).nlink).toBe(2);
+    // Symbolic link, where the system allows creating one.
+    await fs.rm(file);
+    try {
+      await fs.symlink(real, file, "file");
+    } catch {
+      return;
+    }
+    await writeThemeSetting(file, "paper");
+    expect((await fs.lstat(file)).isSymbolicLink()).toBe(true);
+    expect(parse(await fs.readFile(real, "utf8")).theme).toBe("paper");
+  });
+
   it("refuses a file with a syntax error, leaving it alone", async () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     const broken = '{ "model": "a/b" "theme": "x" }';

@@ -24,6 +24,15 @@ describe("renderConfig", () => {
     expect(text).toContain('"H": "••••"');
     expect(text).toContain('"CI": "••••"');
     expect(text).toContain('"TOKEN": "••••"');
+    // Arrays (or objects) inside a secret field are masked item by item.
+    const arrays = renderConfig(
+      { shell: { env: { LIST: ["arr-secret-1", "arr-secret-2"] as unknown as string } }, providers: { B: { kind: "openai", api_key: ["k-in-array"] as unknown as string, headers: { X: { deep: "deep-secret" } as unknown as string }, models: [] } } },
+      [],
+      new Set(),
+    )
+      .map(plain)
+      .join("\n");
+    for (const s of ["arr-secret-1", "arr-secret-2", "k-in-array", "deep-secret"]) expect(arrays).not.toContain(s);
     // ...and every known secret value anywhere else.
     const other = renderConfig({ model: "p/known-secret-1" }, [], new Set(["known-secret-1"])).map(plain).join("\n");
     expect(other).toContain('"model": "p/••••"');

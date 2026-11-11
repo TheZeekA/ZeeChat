@@ -762,4 +762,15 @@ describe("App: theme, config, keybinds and tui settings", () => {
     await tick(20);
     expect(sessions[0].stop).toHaveBeenCalledTimes(1);
   });
+
+  it("/help names the keys in effect", async () => {
+    const { stdin, lastFrame } = base({ keybinds: resolveKeybinds({ submit: "ctrl+s", newline: "enter", stop: "ctrl+x", details: "ctrl+o" }) });
+    await tick(10);
+    stdin.write("/help");
+    await tick(40);
+    stdin.write("\x13");
+    await tick(80);
+    expect(lastFrame()).toContain("Ctrl+S send · Enter or a trailing \\ adds a line · Ctrl+X stops the reply");
+    expect(lastFrame()).toContain("Ctrl+O shows thinking and diffs");
+  });
 });

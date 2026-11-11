@@ -22,7 +22,7 @@ import { highlightVersion, onHighlighted } from "./highlight";
 import { Input } from "./Input";
 import type { TrustAnswer, TrustCheck } from "../trust/apply";
 import { ConfigView, type ConfigAction } from "./ConfigView";
-import { defaultKeybinds, wheelLines, type Keybinds } from "./keybinds";
+import { defaultKeybinds, keyLabel, wheelLines, type Keybinds } from "./keybinds";
 import { useKeys } from "./keys";
 import { Muted, seg, wrapLine, type Line } from "./lines";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
@@ -491,6 +491,12 @@ export function App(props: AppProps) {
     },
     sendPrompt: (text, shown) => send(text, shown),
     commands,
+    keys: {
+      submit: keyLabel(keybinds.submit.spec),
+      newline: keyLabel(keybinds.newline.spec),
+      stop: keyLabel(keybinds.stop.spec),
+      details: keyLabel(keybinds.details.spec),
+    },
   };
 
   /** The trust screen over the screen, for a reload; Ctrl+C there means safe settings, never trust. */
