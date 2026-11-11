@@ -16,6 +16,8 @@ export type Key =
   | { kind: "newline"; alt?: boolean }
   /** Any other Ctrl+letter (lower case), for keybinds. */
   | { kind: "ctrl"; letter: string }
+  /** A left-button press (SGR mouse report), 1-based screen column and row. Releases and drags are not keys. */
+  | { kind: "click"; x: number; y: number }
   | {
       kind:
         | "backtab"
@@ -37,7 +39,7 @@ export type Key =
         | "clearline";
     };
 
-type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" } | { kind: "newline" } | { kind: "ctrl" }>["kind"];
+type Simple = Exclude<Key, { kind: "text" } | { kind: "enter" } | { kind: "newline" } | { kind: "ctrl" } | { kind: "click" }>["kind"];
 
 const SEQUENCES: Record<string, Simple> = {
   "\x1b": "escape",
@@ -58,6 +60,8 @@ const SEQUENCES: Record<string, Simple> = {
  */
 export const PASTE_MAX_MS = 1000;
 export const PASTE_MAX_CHARS = 1_000_000;
+/** The rest of a mouse report split across reads comes within this long (ms). */
+export const MOUSE_SPLIT_MS = 50;
 
 const ARROWS: Record<string, Simple> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end" };
 
@@ -78,6 +82,11 @@ export function createKeyDecoder() {
   // otherwise be typed): "ESC ]" (as Ink splits it), "<digits>;<payload>", then BEL or "ESC \".
   let osc: "none" | "opened" | "payload" = "none";
   let oscStart = 0;
+  // A mouse report split across reads: what has come of it, and when it started.
+  let mouseBuf = "";
+  let mouseStart = 0;
+  // When a lone Escape last came in: a report split right after its ESC arrives as text starting `[<`.
+  let lastEsc = -Infinity;
 
   function sequence(ev: string): Key[] {
     if (ev === "\x1b\r") return [{ kind: "newline", alt: true }];
@@ -85,8 +94,11 @@ export function createKeyDecoder() {
     if (simple) return [{ kind: simple }];
     const arrow = /^\x1b(?:\[|O|\[1;\d+)([ABCDHF])$/.exec(ev);
     if (arrow) return [{ kind: ARROWS[arrow[1]] }];
-    const mouse = /^\x1b\[<(\d+);\d+;\d+[Mm]$/.exec(ev);
+    const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(ev);
     if (mouse) {
+      // A click is a plain left press (`M`; a release is `m`): a modifier (Shift, Alt, Ctrl) or motion bit means something else.
+      if (Number(mouse[1]) === 0 && mouse[4] === "M") return [{ kind: "click", x: Number(mouse[2]), y: Number(mouse[3]) }];
+      // The wheel ignores the modifier bits.
       const b = Number(mouse[1]) & ~(4 | 8 | 16);
       if (b === 64) return [{ kind: "wheelup" }];
       if (b === 65) return [{ kind: "wheeldown" }];
@@ -166,6 +178,24 @@ export function createKeyDecoder() {
         if (state === "opened") return [...sequence("\x1b]"), ...api.decode(ev, now)];
         // A reply that never ended: keys again.
       }
+      if (mouseBuf !== "") {
+        const buf = mouseBuf;
+        mouseBuf = "";
+        if (now - mouseStart <= MOUSE_SPLIT_MS && /^[\d;]*[Mm]?$/.test(ev) && ev !== "" && buf.length + ev.length <= 40) {
+          const all = buf + ev;
+          if (/[Mm]$/.test(all)) return sequence(all);
+          mouseBuf = all;
+          return [];
+        }
+        // Not the rest of a report after all: the fragment is dropped and this event read as itself.
+      }
+      const partial = /^\x1b\[<[\d;]*$/.test(ev) ? ev : now - lastEsc <= MOUSE_SPLIT_MS && /^\[<[\d;]*$/.test(ev) ? "\x1b" + ev : undefined;
+      if (partial !== undefined) {
+        mouseBuf = partial;
+        mouseStart = now;
+        return [];
+      }
+      if (now - lastEsc <= MOUSE_SPLIT_MS && /^\[<\d+;\d+;\d+[Mm]$/.test(ev)) return sequence("\x1b" + ev);
       if (ev === "\x1b]") {
         osc = "opened";
         oscStart = now;
@@ -178,6 +208,7 @@ export function createKeyDecoder() {
         return [];
       }
       if (ev === "\x1b[201~") return [];
+      if (ev === "\x1b") lastEsc = now;
       return ev.startsWith("\x1b") ? sequence(ev) : text(ev);
     },
   };

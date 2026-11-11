@@ -32,6 +32,8 @@ export interface CommandCtx {
   openSessionPicker(): void;
   /** `/git`: the repository panel. */
   openGit?(): void;
+  /** `/copy`: puts the last reply's code block (`arg`: its number), or all of the reply (`all`), on the clipboard. */
+  copy?(arg: string): void;
   /** `/export`: writes the session as Markdown into the folder (asks like an edit); shows the result as a notice. */
   exportSession(): Promise<string>;
   /** `/compact`: summarises the older turns now; the notice text. Esc stops it. */
@@ -88,7 +90,7 @@ export interface CommandDef {
 /** Built-in names a custom command can never take: this phase's and the ones later phases add. */
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions", "auto",
-  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit", "clear", "git",
+  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit", "clear", "git", "copy",
 ]);
 
 /** Other names for a built-in. */
@@ -119,6 +121,9 @@ export function builtinCommands(): CommandDef[] {
     b("compact", "summarise the older part of the conversation to free up context", async (_a, ctx) => ctx.notice(await ctx.compact()), { idle: true }),
     b("git", "show this repository's state; commit, push, connect, sign in", (_a, ctx) =>
       ctx.openGit ? ctx.openGit() : ctx.notice("The git panel isn't available here.", "warn"),
+    ),
+    b("copy", "copy the last code block (or click one); /copy 2 the second, /copy all the reply", (a, ctx) =>
+      ctx.copy ? ctx.copy(a.trim()) : ctx.notice("Copying isn't available here.", "warn"),
     ),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
     b("auto", "auto-approve in this project: /auto on runs actions without asking, /auto off", (a, ctx) => {

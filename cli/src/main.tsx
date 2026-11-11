@@ -724,6 +724,7 @@ async function main(argv: string[]): Promise<number> {
         tui: {
           keybinds: kb,
           ...(settings.tui?.scroll_speed !== undefined ? { scrollSpeed: settings.tui.scroll_speed } : {}),
+          mouse: mouseOn,
           timestamps: settings.tui?.timestamps ?? false,
           showThinking: settings.tui?.show_thinking ?? "collapsed",
           diffStyle: settings.tui?.diff_style ?? "unified",
@@ -779,6 +780,7 @@ async function main(argv: string[]): Promise<number> {
         statusWords={startTui.status_words ?? true}
         keybinds={keybinds}
         {...(startTui.scroll_speed !== undefined ? { scrollSpeed: startTui.scroll_speed } : {})}
+        mouse={mouseOn}
         timestamps={startTui.timestamps ?? false}
         theme={themeControl}
         config={configControl}

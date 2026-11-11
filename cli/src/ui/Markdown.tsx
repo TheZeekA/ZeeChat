@@ -18,6 +18,21 @@ export interface MarkdownOptions {
   pending?: { value: boolean };
   /** Prose (not code boxes or tables) wraps at the smaller of `width` and this; 0: the whole width. Default 100. */
   textWidth?: number;
+  /**
+   * Collects each fenced code block (with its raw text); its rows are then tagged with the block's
+   * id, `blockPrefix` plus its number, for click-to-copy.
+   */
+  codes?: CodeBlock[];
+  blockPrefix?: string;
+  /** Dim words at the right end of a code block's header (`click to copy`); dropped when they don't fit. */
+  copyHint?: string;
+}
+
+/** A fenced code block as written: its raw lines (tabs kept) joined with `\n`. */
+export interface CodeBlock {
+  id: string;
+  lang?: string;
+  code: string;
 }
 
 /** OSC 8 hyperlinks only in Windows Terminal; conhost would print the sequence's text. */
@@ -62,15 +77,47 @@ const plainInline = (text: string) =>
  * A fenced code block: `┌ lang ───`, `│ ` before each (wrapped) line, `└───`; indented two.
  * `open`: no closing fence yet (still streaming in), so it is highlighted less often.
  */
-function codeBox(code: string, lang: string | undefined, width: number, g: Glyphs, opts: MarkdownOptions, open: boolean): Line[] {
-  const border = { role: "border", dim: true } as const;
+function codeBox(code: string, raw: string, lang: string | undefined, width: number, g: Glyphs, opts: MarkdownOptions, open: boolean): Line[] {
+  const id = opts.codes ? `${opts.blockPrefix ?? ""}${opts.codes.length}` : undefined;
+  if (id !== undefined) opts.codes!.push({ id, ...(lang ? { lang } : {}), code: raw });
+  const own = id !== undefined ? { block: id } : {};
+  const border = { role: "border", dim: true, ...own } as const;
   const label = lang ? truncate(lang, Math.max(1, width - 8), g.ellipsis) : "";
   const head = label ? ` ${label} ` : "";
-  const out: Line[] = [[seg(`  ${g.boxTop}`, border), ...(head ? [seg(head, { dim: true })] : []), seg(g.rule.repeat(Math.max(0, width - 3 - textWidth(head))), border)]];
+  // The rule after the label; the hint sits at its right end when there is room for it and three dashes.
+  const room = Math.max(0, width - 3 - textWidth(head));
+  const hint = opts.copyHint ? ` ${opts.copyHint} ` : "";
+  const showHint = hint !== "" && room >= textWidth(hint) + 3;
+  const out: Line[] = [
+    [
+      seg(`  ${g.boxTop}`, border),
+      ...(head ? [seg(head, { dim: true, ...own })] : []),
+      seg(g.rule.repeat(showHint ? room - textWidth(hint) : room), border),
+      ...(showHint ? [seg(hint, { dim: true, ...own })] : []),
+    ],
+  ];
   const { lines, pending } = codeLines(code, lang, open);
   if (pending && opts.pending) opts.pending.value = true;
   for (const l of lines) for (const row of wrapLine(l, width - 4)) out.push([seg(`  ${g.vbar} `, border), ...row]);
   out.push([seg(`  ${g.boxBottom}${g.rule.repeat(Math.max(0, width - 3))}`, border)]);
+  return out;
+}
+
+const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
+const closeFence = (open: string) => new RegExp(`^\\s*${open[0] === "`" ? "`" : "~"}{${open.length},}\\s*$`);
+
+/** The fenced code blocks of `md` as `markdownLines` finds them, with their raw text (ids are their numbers from 0). */
+export function codeBlocks(md: string): CodeBlock[] {
+  const raw = md.replace(/\r\n?/g, "\n").split("\n");
+  const out: CodeBlock[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const f = FENCE.exec(clean(raw[i]));
+    if (!f) continue;
+    const close = closeFence(f[1]);
+    const start = i + 1;
+    for (i++; i < raw.length && !close.test(clean(raw[i])); i++);
+    out.push({ id: String(out.length), ...(f[2] ? { lang: f[2] } : {}), code: raw.slice(start, i).join("\n") });
+  }
   return out;
 }
 
@@ -129,10 +176,8 @@ export function markdownLines(md: string, g: Glyphs = GLYPHS.fancy, opts: Markdo
   const textCols = opts.textWidth ?? DEFAULT_TEXT_WIDTH;
   const prose = textCols > 0 ? Math.max(10, Math.min(width, textCols)) : width;
   const links = opts.hyperlinks ?? hyperlinksEnabled();
-  const src = md
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((l) => clean(l));
+  const rawSrc = md.replace(/\r\n?/g, "\n").split("\n");
+  const src = rawSrc.map((l) => clean(l));
   const blocks: Line[][] = [];
   // The paragraph, quote or list being read, until something else (or a blank line) ends it.
   let pend: { kind: "para" | "quote"; lines: Line[] } | { kind: "list"; items: ListItem[] } | undefined;
@@ -165,14 +210,15 @@ export function markdownLines(md: string, g: Glyphs = GLYPHS.fancy, opts: Markdo
       flush();
       continue;
     }
-    const f = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/.exec(line);
+    const f = FENCE.exec(line);
     if (f) {
       flush();
       // A block still streaming in has no closing fence yet: it runs to the end.
-      const close = new RegExp(`^\\s*${f[1][0] === "`" ? "`" : "~"}{${f[1].length},}\\s*$`);
+      const close = closeFence(f[1]);
       const body: string[] = [];
+      const start = i + 1;
       for (i++; i < src.length && !close.test(src[i]); i++) body.push(src[i]);
-      blocks.push(codeBox(body.join("\n"), f[2] || undefined, width, g, opts, i >= src.length));
+      blocks.push(codeBox(body.join("\n"), rawSrc.slice(start, i).join("\n"), f[2] || undefined, width, g, opts, i >= src.length));
       continue;
     }
     const aligns = line.includes("|") && i + 1 < src.length ? alignRow(src[i + 1]) : undefined;
