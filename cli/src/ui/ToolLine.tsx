@@ -1,10 +1,12 @@
-// One line per tool call: `● <tool> <target>  <short result>`. Edits and writes expand (Tab) to
-// their diff, rebuilt from the call's arguments; shell commands expand to the start of their output.
+// One line per tool call: `● <tool> <target> … <short result>`, the icon by state and the result
+// right-aligned. Edits and writes expand (Tab on the focused line) to their diff, rebuilt from the
+// call's arguments; shell commands expand to the start of their output.
 
 import type { Part } from "../../../src/engine/types";
 import { makeDiff } from "../tools/diff";
 import { addedLines, diffLines } from "./Diff";
-import { StyledLines, clean, seg, truncate, type Line } from "./lines";
+import { StyledLines, clean, seg, textWidth, truncate, type Line, type Seg } from "./lines";
+import { spinnerFrame } from "./Spinner";
 import { GLYPHS, useGlyphs, type Glyphs, type Role } from "./theme";
 
 export type ToolCall = Extract<Part, { type: "tool_call" }>;
@@ -106,20 +108,62 @@ const TONE: Record<NonNullable<ToolSummary["tone"]>, { role?: Role; marker?: boo
   dim: { dim: true },
 };
 
-/** Lines for one tool call: the summary line, then (expanded) its diff or output. */
-export function toolLines(call: ToolCall, expanded = false, width = 100, g: Glyphs = GLYPHS.fancy): Line[] {
+export interface ToolLineOpts {
+  /** Seconds a shell command has run (running) or took (done). */
+  elapsed?: number;
+  /** The spinner's frame while running. */
+  frame?: number;
+  /** The block has the focus marker (Up/Down; Tab opens it). */
+  focused?: boolean;
+}
+
+const running = (call: ToolCall) => call.status === "running" || call.status === "pending";
+
+/** The state icon: spinner while running, `●` done, `✗` failed, `⊘` declined, stopped or skipped. */
+function icon(call: ToolCall, s: ToolSummary, g: Glyphs, frame: number): Seg {
+  if (running(call)) return seg(spinnerFrame(frame, g), { role: "tool" });
+  if (s.tone === "error") return seg(g.fail, { role: "error", bold: true, marker: true });
+  if (s.tone === "warn" || call.status === "skipped") return seg(g.denied, { role: "warning", marker: true });
+  return seg(g.bullet, { role: "success", marker: true });
+}
+
+/** Whether Tab opens anything under the call's line (a diff, or a command's output). */
+export function canExpand(call: ToolCall): boolean {
+  if (call.status !== "done" || call.result === undefined) return false;
+  const tone = toolSummary(call).tone;
+  if (tone === "warn" || tone === "error") return false;
+  const a = call.args ?? {};
+  if (call.name === "edit") return typeof a.old_string === "string" && typeof a.new_string === "string";
+  if (call.name === "write") return typeof a.content === "string";
+  return call.name === "shell" && call.result.includes("\n");
+}
+
+/**
+ * Lines for one tool call: `<icon> <name> <target> … <result>` filling `width` (the result
+ * right-aligned), then (expanded) its diff or output.
+ */
+export function toolLines(call: ToolCall, expanded = false, width = 100, g: Glyphs = GLYPHS.fancy, opts: ToolLineOpts = {}): Line[] {
   const s = toolSummary(call, g);
+  let result = s.result;
+  if (call.name === "shell" && opts.elapsed !== undefined) {
+    if (running(call)) result = `${opts.elapsed}s`;
+    else if (call.status === "done") result = `${result} · ${opts.elapsed}s`;
+  }
   const name = s.name.length < 6 ? s.name.padEnd(6) : s.name;
-  const room = Math.max(10, width - name.length - s.result.length - 6);
+  const left = 2 + textWidth(name) + 1;
+  const room = Math.max(4, width - left - textWidth(result) - 2);
+  const tgt = truncate(clean(s.target), room, g.ellipsis);
+  const pad = Math.max(2, width - left - textWidth(tgt) - textWidth(result));
   const head: Line = [
-    seg(`${g.bullet} `, { dim: call.status === "running" || call.status === "pending" }),
-    seg(name, { role: "tool", bold: true }),
+    icon(call, s, g, opts.frame ?? 0),
     seg(" "),
-    seg(truncate(clean(s.target), room, g.ellipsis)),
-    seg("  "),
-    seg(s.result, s.tone ? TONE[s.tone] : { dim: true }),
+    seg(name, { role: "tool", bold: true, ...(opts.focused ? { inverse: true } : {}) }),
+    seg(" "),
+    seg(tgt),
+    seg(" ".repeat(pad)),
+    seg(result, s.tone ? TONE[s.tone] : { dim: true }),
   ];
-  if (!expanded || call.status !== "done" || s.tone === "warn" || s.tone === "error") return [head];
+  if (!expanded || !canExpand(call)) return [head];
   const a = call.args ?? {};
   const indent = (lines: Line[]) => lines.map((l) => [seg("    "), ...l]);
   if (call.name === "edit" && typeof a.old_string === "string" && typeof a.new_string === "string") {
@@ -136,6 +180,6 @@ export function toolLines(call: ToolCall, expanded = false, width = 100, g: Glyp
   return [head];
 }
 
-export function ToolLine({ call, expanded, width }: { call: ToolCall; expanded?: boolean; width?: number }) {
-  return <StyledLines lines={toolLines(call, expanded, width, useGlyphs())} />;
+export function ToolLine({ call, expanded, width, ...opts }: { call: ToolCall; expanded?: boolean; width?: number } & ToolLineOpts) {
+  return <StyledLines lines={toolLines(call, expanded, width, useGlyphs(), opts)} />;
 }

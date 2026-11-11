@@ -39,6 +39,8 @@ export interface InputProps {
   commands?: CommandDef[];
   /** Told when the palette or the file picker opens and closes (it then has Esc and Tab). */
   onPalette?(open: boolean): void;
+  /** Told when the box becomes empty or not (Up/Down then move the transcript's focus instead). */
+  onEmpty?(empty: boolean): void;
   /** The `@` file picker's source (no picker without it); `hidden`: what read rules hide. */
   files?: { root: string; host: Pick<HostClient, "invoke">; hidden?(abs: string): boolean };
 }
@@ -153,7 +155,7 @@ function rows(ed: Editor, width: number, showCursor: boolean, g: Glyphs): { rows
   return { rows: out, cursorRow };
 }
 
-export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, files }: InputProps) {
+export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholder, commands, onPalette, onEmpty, files }: InputProps) {
   const g = useGlyphs();
   const ed = useRef<Editor>({ text: "", cursor: 0 });
   const [, bump] = useReducer((x: number) => x + 1, 0);
@@ -270,6 +272,9 @@ export function Input({ active, width, onSubmit, maxRows = 8, onRows, placeholde
   useEffect(() => {
     onRows?.(total);
   }, [total, onRows]);
+  useEffect(() => {
+    onEmpty?.(empty);
+  }, [empty, onEmpty]);
 
   return (
     <Box flexDirection="column" width={width}>

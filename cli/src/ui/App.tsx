@@ -1,7 +1,8 @@
 // The full screen: header, transcript, input (or a permission prompt / the model picker), footer.
 // The agent itself lives in AgentSession; this only shows it and routes keys.
 
-import { Box, Text, useStdout } from "ink";
+import { Box, useStdout } from "ink";
+import path from "node:path";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveState } from "../../../src/engine/runner";
 import type { Message, Part } from "../../../src/engine/types";
@@ -14,15 +15,19 @@ import { findMentions } from "../mentions/resolve";
 import type { ListedRule } from "../permissions/gate";
 import { forgetFiles, mentionText } from "./FilePicker";
 import { Footer } from "./Footer";
+import type { GitInfo } from "./gitStatus";
+import { Header } from "./Header";
 import { Input } from "./Input";
 import { useKeys } from "./keys";
-import { Muted, seg, truncate, type Line } from "./lines";
+import { Muted, seg, wrapLine, type Line } from "./lines";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
-import { useGlyphs, useTheme, type Glyphs } from "./theme";
-import { Transcript, firstRow, transcriptLines, type Entry } from "./Transcript";
+import { useTicker } from "./Spinner";
+import { useGlyphs, type Glyphs } from "./theme";
+import { Transcript, expandableBlocks, firstRow, focusedRow, transcriptLines, type Entry, type ThinkingMode } from "./Transcript";
+import { welcomeLines } from "./Welcome";
 
 export type { ModelChoice } from "./ModelPicker";
 
@@ -37,6 +42,8 @@ export interface SessionLike {
   dispose(): Promise<void>;
   /** Warnings from loading project instructions (shown when a fresh session starts). */
   readonly instructionWarnings?: string[];
+  /** The project instruction files in effect (the welcome view lists them). */
+  readonly instructionFiles?: string[];
   /** `@file` mentions resolved for a turn on `model` (default: the session's); see resolveMentions. */
   attach?(paths: string[], model?: ModelRef): Promise<{ parts: Part[]; notices: string[]; labels: string[] }>;
 }
@@ -68,7 +75,16 @@ export interface AppProps {
   readMention?(p: string): Promise<string>;
   /** The `@` file picker's source: the folder, the host for `fs_glob`, and what read rules hide. */
   files?: { root: string; host: Pick<HostClient, "invoke">; hidden?(abs: string): boolean };
+  /** The folder's git branch and state for the header, read at start and after each turn. */
+  gitStatus?(): Promise<GitInfo | undefined>;
+  /** The welcome view's extras: settings-file providers, and the MCP servers once started. */
+  welcome?: { providers: number; mcp?: Promise<string[]> };
+  /** `tui.show_thinking`: how thinking blocks start out (default collapsed). */
+  showThinking?: ThinkingMode;
 }
+
+/** Phase 1 has one agent. */
+const AGENT = "build";
 
 const CTRL_C_MS = 2000;
 const WHEEL_LINES = 3;
@@ -112,7 +128,7 @@ export function App(props: AppProps) {
   const { columns, rows } = useScreenSize();
   const width = Math.max(20, columns - 2);
   const g = useGlyphs();
-  const theme = useTheme();
+  const thinking = props.showThinking ?? "collapsed";
 
   const [model, setModel] = useState(props.initialModel);
   const session = useRef<SessionLike | null>(null);
@@ -124,7 +140,17 @@ export function App(props: AppProps) {
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState<LiveState | undefined>(undefined);
   const [top, setTop] = useState<number | null>(null);
-  const [details, setDetails] = useState(false);
+  /** Expandable blocks Tab flipped, and the one with the focus marker (Up/Down). */
+  const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
+  const [focus, setFocus] = useState<string | undefined>(undefined);
+  /** The input box is empty (Up/Down then move the focus). */
+  const inputEmpty = useRef(true);
+  const [git, setGit] = useState<GitInfo | undefined>(undefined);
+  const [mcpNames, setMcpNames] = useState<string[]>([]);
+  /** When each shell call started and ended (for its elapsed seconds), and how many still run. */
+  const shellTimes = useRef(new Map<string, { start: number; end?: number }>());
+  const [shellsRunning, setShellsRunning] = useState(0);
+  const tick = useTicker(shellsRunning > 0, 1000);
   const [prompt, setPrompt] = useState<OpenPrompt | undefined>(() => prompts.current);
   const [picker, setPicker] = useState(false);
   /** `/permissions` open: the rules it lists. */
@@ -154,8 +180,17 @@ export function App(props: AppProps) {
   );
   useEffect(() => () => clearTimeout(hintTimer.current), []);
 
+  const onInputEmpty = useCallback((empty: boolean) => {
+    inputEmpty.current = empty;
+  }, []);
+
   const addNotice = useCallback((text: string, tone: "info" | "warn" | "error" = "info") => {
     setEntries((es) => [...es, { kind: "notice", id: newId(), text, tone }]);
+  }, []);
+
+  const refreshGit = useCallback(() => {
+    props.gitStatus?.().then(setGit, () => setGit(undefined));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -164,13 +199,36 @@ export function App(props: AppProps) {
       (list) => live && list.forEach((t) => addNotice(t, "warn")),
       () => {},
     );
+    props.welcome?.mcp?.then(
+      (names) => live && setMcpNames(names),
+      () => {},
+    );
+    refreshGit();
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Notes when shell calls start and end; `closeAll`: the turn is over, so none still runs. */
+  const trackShells = useCallback((m: Message | undefined, closeAll = false) => {
+    const times = shellTimes.current;
+    const now = Date.now();
+    for (const p of m?.parts ?? []) {
+      if (p.type !== "tool_call" || p.name !== "shell") continue;
+      const t = times.get(p.id);
+      if (p.status === "running" || p.status === "pending") {
+        if (!t) times.set(p.id, { start: now });
+      } else if (t && t.end === undefined) t.end = now;
+    }
+    if (closeAll) for (const t of times.values()) t.end ??= now;
+    let n = 0;
+    for (const t of times.values()) if (t.end === undefined) n++;
+    setShellsRunning(n);
+  }, []);
+
   const upsert = useCallback((m: Message) => {
+    trackShells(m);
     const e: Entry = { kind: "assistant", id: m.id, msg: snapshot(m) };
     setEntries((es) => {
       const i = es.findIndex((x) => x.kind === "assistant" && x.id === m.id);
@@ -179,7 +237,16 @@ export function App(props: AppProps) {
       next[i] = e;
       return next;
     });
-  }, []);
+  }, [trackShells]);
+
+  /** A turn is over: the screen is idle again, a stopped turn says so, and the header's git rereads. */
+  const endTurn = (stopped: boolean) => {
+    setBusy(false);
+    setLive(undefined);
+    if (stopped) setEntries((es) => [...es, { kind: "stopped", id: newId() }]);
+    trackShells(undefined, true);
+    refreshGit();
+  };
 
   /** Shows `shown` as the user's line and marks the screen busy; returns the line's id. */
   const startUserTurn = (shown: string): string => {
@@ -232,15 +299,17 @@ export function App(props: AppProps) {
     }
     if (!mine()) return;
     if (stopped !== stops.current) {
-      setBusy(false);
-      setLive(undefined);
+      endTurn(true);
       return;
     }
-    turn(text, gen, attachments.length ? { attachments } : undefined);
+    turn(text, gen, attachments.length ? { attachments } : undefined, stopped);
   };
 
-  /** Runs the turn for a user line already shown (`gen`: the session it was started in). */
-  const turn = (text: string, gen: number, opts?: SendOptions) => {
+  /**
+   * Runs the turn for a user line already shown (`gen`: the session it was started in; `stopsAt`:
+   * the Esc count when the turn began, so a stop shows as `⊘ Stopped`).
+   */
+  const turn = (text: string, gen: number, opts?: SendOptions, stopsAt = stops.current) => {
     const mine = () => gen === generation.current;
     if (!mine()) return;
     const ui: SessionUi = {
@@ -253,9 +322,7 @@ export function App(props: AppProps) {
     (opts ? s.send(text, ui, opts) : s.send(text, ui))
       .catch((e: unknown) => mine() && addNotice(`Error: ${e instanceof Error ? e.message : String(e)}`, "error"))
       .finally(() => {
-        if (!mine()) return;
-        setBusy(false);
-        setLive(undefined);
+        if (mine()) endTurn(stops.current !== stopsAt);
       });
   };
 
@@ -270,6 +337,10 @@ export function App(props: AppProps) {
     setBusy(false);
     setLive(undefined);
     setTop(null);
+    setFlipped(new Set());
+    setFocus(undefined);
+    shellTimes.current.clear();
+    setShellsRunning(0);
   };
 
   /** A template's `` !`command` ``: run through the session's shell tool, shown as a tool line. */
@@ -325,12 +396,11 @@ export function App(props: AppProps) {
     if (!mine()) return;
     if (text !== undefined && !text.trim() && stopped === stops.current) addNotice(`/${c.name} is empty.`, "warn");
     if (!text?.trim() || stopped !== stops.current) {
-      setBusy(false);
-      setLive(undefined);
+      endTurn(stopped !== stops.current);
       return;
     }
     const opts: SendOptions = { ...(model ? { model } : {}), ...(images.length ? { attachments: images } : {}) };
-    turn(text, gen, Object.keys(opts).length ? opts : undefined);
+    turn(text, gen, Object.keys(opts).length ? opts : undefined, stopped);
   };
 
   const commandCtx: CommandCtx = {
@@ -389,13 +459,73 @@ export function App(props: AppProps) {
   const overlay = picker || permsView !== undefined;
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
   const viewH = Math.max(1, rows - CHROME_ROWS - bottomRows);
+  const choice = models.find((m) => same(m.ref, model));
+  const modelLabel = choice?.label ?? model.modelId;
+  const blocks = useMemo(() => expandableBlocks(entries, thinking), [entries, thinking]);
+  // A new session's empty transcript shows the welcome view until the first message.
+  const fresh = !entries.some((e) => e.kind === "user");
+  const instructionFiles = useMemo(
+    () =>
+      session.current?.instructionFiles?.map((f) => {
+        const rel = path.relative(folder, f);
+        return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : f;
+      }),
+    // A new session (/new) rereads its instructions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session.current, folder],
+  );
+  const welcome = useMemo(
+    () =>
+      fresh
+        ? welcomeLines({ width, model: modelLabel, folder, extras: { instructions: instructionFiles ?? [], mcp: mcpNames, providers: props.welcome?.providers ?? 0 } }, g).flatMap((l) =>
+            wrapLine(l, width),
+          )
+        : [],
+    [fresh, width, modelLabel, folder, instructionFiles, mcpNames, props.welcome?.providers, g],
+  );
   const lines = useMemo(() => {
-    const ls = transcriptLines(entries, width, details, g);
+    const now = Date.now();
+    const elapsed = new Map<string, number>();
+    for (const [id, t] of shellTimes.current) elapsed.set(id, Math.floor(((t.end ?? now) - t.start) / 1000));
+    const ls = transcriptLines(entries, width, { thinking, flipped, ...(focus ? { focus } : {}), elapsed, frame: tick }, g);
     const status: Line[] = busy && !prompt ? [[seg(`${liveText(live, g)}  Esc to stop`, { dim: true })]] : [];
-    return [...ls, ...status];
-  }, [entries, width, details, busy, prompt, live, g]);
+    return [...welcome, ...ls, ...status];
+  }, [welcome, entries, width, thinking, flipped, focus, tick, busy, prompt, live, g]);
   const total = useRef(0);
   total.current = lines.length;
+
+  // Keep the focused block in view.
+  useEffect(() => {
+    const row = focusedRow(lines);
+    if (row < 0) return;
+    const first = firstRow(lines.length, viewH, top);
+    if (row < first) setTop(row);
+    else if (row >= first + viewH) setTop(row - viewH + 1 >= Math.max(0, lines.length - viewH) ? null : row - viewH + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+
+  /** Up/Down: the focus marker to the previous/next expandable block (Down past the last clears it). */
+  const moveFocus = (dir: -1 | 1) => {
+    if (!blocks.length) return;
+    const i = focus ? blocks.indexOf(focus) : -1;
+    if (i < 0) {
+      if (dir < 0) setFocus(blocks[blocks.length - 1]);
+      return;
+    }
+    const next = i + dir;
+    setFocus(next >= blocks.length ? undefined : blocks[Math.max(0, next)]);
+  };
+
+  /** Tab: opens or closes the focused block (none focused: the latest one). */
+  const toggleFocused = () => {
+    const key = focus && blocks.includes(focus) ? focus : blocks[blocks.length - 1];
+    if (!key) return;
+    setFlipped((f) => {
+      const next = new Set(f);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  };
 
   const scroll = (delta: number) => {
     setTop((t) => {
@@ -419,8 +549,10 @@ export function App(props: AppProps) {
       return;
     }
     if (overlay && !prompt) return;
-    // The command palette has Esc (closes it) and Tab (completes) while it is open.
-    if (palette && !prompt && (k.kind === "escape" || k.kind === "tab")) return;
+    // Typing makes the box non-empty at once (its own report comes after this chunk's keys).
+    if (k.kind === "text") inputEmpty.current = false;
+    // The command palette and the file picker have Esc, Tab and Up/Down while open.
+    if (palette && !prompt && (k.kind === "escape" || k.kind === "tab" || k.kind === "up" || k.kind === "down")) return;
     if (k.kind === "escape") {
       stops.current++;
       session.current!.stop();
@@ -430,7 +562,8 @@ export function App(props: AppProps) {
     else if (k.kind === "pagedown" && !prompt) scroll(viewH - 1);
     else if (k.kind === "wheelup") scroll(-WHEEL_LINES);
     else if (k.kind === "wheeldown") scroll(WHEEL_LINES);
-    else if (k.kind === "tab" && !prompt) setDetails((d) => !d);
+    else if (k.kind === "tab" && !prompt) toggleFocused();
+    else if ((k.kind === "up" || k.kind === "down") && !prompt && inputEmpty.current) moveFocus(k.kind === "up" ? -1 : 1);
   });
 
   const used = useMemo(() => {
@@ -441,22 +574,13 @@ export function App(props: AppProps) {
     return undefined;
   }, [entries]);
 
-  const choice = models.find((m) => same(m.ref, model));
-  const modelLabel = choice?.label ?? model.modelId;
-  const rule = <Muted role="border">{g.rule.repeat(columns)}</Muted>;
+  const rule =<Muted role="border">{g.rule.repeat(columns)}</Muted>;
   const scrolled = top !== null && firstRow(lines.length, viewH, top) < Math.max(0, lines.length - viewH);
 
   return (
     <Box flexDirection="column" width={columns}>
-      <Box paddingX={1} justifyContent="space-between" width={columns}>
-        <Text wrap="truncate" color={theme("text")}>
-          <Text color={theme("accent")} bold>
-            ZeeChat
-          </Text>
-          {"  "}
-          {truncate(folder, Math.max(10, width - modelLabel.length - 12), g.ellipsis)}
-        </Text>
-        <Text color={theme("text")}>{modelLabel}</Text>
+      <Box paddingX={1} width={columns}>
+        <Header width={width} folder={folder} model={modelLabel} agent={AGENT} {...(git ? { git } : {})} />
       </Box>
       {rule}
       <Box paddingX={1}>
@@ -510,6 +634,7 @@ export function App(props: AppProps) {
             onRows={setInputRows}
             commands={commands}
             onPalette={setPalette}
+            onEmpty={onInputEmpty}
             {...(props.files ? { files: props.files } : {})}
             maxRows={Math.max(1, Math.min(10, rows - CHROME_ROWS - 4))}
             placeholder="Ask anything, or type /help"

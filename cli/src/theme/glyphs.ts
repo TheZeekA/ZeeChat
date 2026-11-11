@@ -14,6 +14,8 @@ export interface Glyphs {
   denied: string;
   /** A folded block that opens. */
   collapsed: string;
+  /** An open block. */
+  expanded: string;
   /** The prompt marker. */
   prompt: string;
   /** Leads a warning line (plain `!` in both sets). */
@@ -36,6 +38,7 @@ const fancy: Glyphs = {
   fail: "✗",
   denied: "⊘",
   collapsed: "▸",
+  expanded: "▾",
   prompt: "❯",
   warn: "!",
   attachment: "📎",
@@ -53,6 +56,7 @@ const ascii: Glyphs = {
   fail: "x",
   denied: "-",
   collapsed: ">",
+  expanded: "v",
   prompt: ">",
   warn: "!",
   attachment: "+",
