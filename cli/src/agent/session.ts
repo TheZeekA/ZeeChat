@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { estimateMessageTokens, estimateSystemTokens, estimateTokens, estimateToolTokens, withSummary } from "../../../src/engine/context";
 import { contextLimitFor, requestParams } from "../../../src/engine/params";
 import { getAdapter, isLocalProvider } from "../../../src/engine/providers";
 import { runTurn, type LiveState, type RunnerDeps } from "../../../src/engine/runner";
@@ -16,7 +17,7 @@ import { summarizeMessages } from "../../../src/engine/summarize";
 import { cleanTitle, fallbackTitle, generateTitle } from "../../../src/engine/title";
 import { enabledTools } from "../../../src/engine/tools/registry";
 import type { Tool } from "../../../src/engine/tools/types";
-import type { ContextSummary, Conversation, Message, Part, ProviderAdapter, ProviderKind } from "../../../src/engine/types";
+import type { ContextSummary, Conversation, Message, Part, ProviderAdapter, ProviderConfig, ProviderKind } from "../../../src/engine/types";
 import type { LoadedConfig } from "../config/load";
 import { agentConvParams, smallContextWarning } from "../config/model";
 import { writeFileAtomic, type ModelRef } from "../config/state";
@@ -33,6 +34,7 @@ import type { ZSettings } from "../settings/schema";
 import { outputCaps, type OutputCaps } from "../tools/common";
 import { createFileTools } from "../tools/files";
 import { createShellTool, type ShellInfo } from "../tools/shell";
+import { bufferTokens, DEFAULT_KEEP_TOKENS, splitForCompaction } from "./compact";
 import { buildAgentSystemPrompt, type AgentEnv } from "./systemPrompt";
 
 export interface SessionUi {
@@ -566,6 +568,139 @@ export class AgentSession {
     });
   }
 
+  private convFor(cfg: ProviderConfig, modelId: string): Conversation {
+    const { config } = this.opts;
+    return {
+      id: this.id,
+      title: "",
+      createdAt: this.createdAt,
+      updatedAt: this.now(),
+      providerId: cfg.id,
+      modelId,
+      pinned: false,
+      archived: false,
+      // `compaction.auto: false` leaves overflow to plain truncation (no summaries at all).
+      params: {
+        ...agentConvParams(cfg, modelId, config.settings),
+        overflow: this.opts.settings?.compaction?.auto === false ? "truncate" : "summarize",
+        ...(this.summary ? { contextSummary: this.summary } : {}),
+      },
+    };
+  }
+
+  /** What a request carries: the messages after the compaction, and the system prompt with its summary. */
+  private sent(): { messages: Message[]; system: string } {
+    const c = this.compacted;
+    const at = c ? this.messages.findIndex((m) => m.id === c.throughId) : -1;
+    if (!c || at < 0) return { messages: [...this.messages], system: this.systemPrompt };
+    return { messages: this.messages.slice(at + 1), system: withSummary(this.systemPrompt, c.text) };
+  }
+
+  /**
+   * `/compact`: summarises the older turns now (everything but the last `keep_tokens` of recent
+   * turns), with `small_model` when set. Returns the notice text; throws when the summary fails.
+   * Runs like a turn: later sends wait for it and Esc stops it.
+   */
+  async compact(reason: "manual" | "auto" = "manual"): Promise<string> {
+    const stops = this.stops;
+    const job = this.running.then(async (): Promise<string> => {
+      if (stops !== this.stops) return "Compaction stopped.";
+      const abort = new AbortController();
+      this.abort = abort;
+      try {
+        const n = await this.compactNow(this.model, abort.signal);
+        if (n === 0) return reason === "auto" ? "" : "Nothing to compact yet.";
+        const err = await this.saveQuietly();
+        return `Compacted ${n} earlier message${n === 1 ? "" : "s"} into a summary.${err ? ` Couldn't save the session: ${err}` : ""}`;
+      } catch (e) {
+        if (abort.signal.aborted) return "Compaction stopped.";
+        throw new Error(this.mask(e instanceof Error ? e.message : String(e)));
+      } finally {
+        if (this.abort === abort) this.abort = undefined;
+      }
+    });
+    this.running = job.catch(() => {});
+    return job;
+  }
+
+  /** Before a turn: compacts when the request would pass the window minus `compaction.buffer`. Never blocks the turn. */
+  private async autoCompact(ui: SessionUi, model: ModelRef, conv: Conversation, text: string, signal: AbortSignal): Promise<void> {
+    if (this.opts.settings?.compaction?.auto === false || signal.aborted) return;
+    const entry = this.opts.config.providers.find((p) => p.cfg.id === model.providerId);
+    if (!entry) return;
+    const limit = contextLimitFor(entry.cfg, model.modelId, this.opts.config.settings, conv);
+    if (!limit) return;
+    const sent = this.sent();
+    const estimate =
+      estimateSystemTokens(sent.system) +
+      estimateToolTokens(this.tools().map((t) => t.definition)) +
+      sent.messages.reduce((n, m) => n + estimateMessageTokens(m), 0) +
+      estimateTokens(text);
+    if (estimate <= limit - bufferTokens(this.opts.settings?.compaction?.buffer, limit)) return;
+    try {
+      const n = await this.compactNow(model, signal);
+      if (n > 0) {
+        ui.onNotice(`Compacted ${n} earlier message${n === 1 ? "" : "s"} into a summary.`);
+        await this.trySave(ui);
+      }
+    } catch (e) {
+      if (signal.aborted) return;
+      ui.onNotice(`Couldn't summarise the earlier messages (${e instanceof Error ? e.message : String(e)}); carrying on without.`);
+    }
+  }
+
+  /**
+   * Summarises the older part of what is sent into `this.compacted` (the earlier summary and the
+   * engine's own overflow summary are folded in). Returns how many messages it covered; 0 when
+   * nothing is older than `keep_tokens`. Throws on a failed or empty summary, changing nothing.
+   */
+  private async compactNow(model: ModelRef, signal: AbortSignal): Promise<number> {
+    const { config } = this.opts;
+    const keep = this.opts.settings?.compaction?.keep_tokens ?? DEFAULT_KEEP_TOKENS;
+    const { older } = splitForCompaction(this.sent().messages, keep);
+    if (!older.length) return 0;
+
+    // The small model when it is available, else the turn's.
+    const small = this.opts.smallModel;
+    const entry =
+      (small && config.providers.find((p) => p.cfg.id === small.providerId && p.cfg.models.some((x) => x.id === small.modelId))) ||
+      config.providers.find((p) => p.cfg.id === model.providerId);
+    if (!entry) throw new Error(`The model ${model.modelId} is no longer available.`);
+    const modelId = small && entry.cfg.id === small.providerId && entry.cfg.models.some((x) => x.id === small.modelId) ? small.modelId : model.modelId;
+
+    // What the older messages are summarised on top of: the earlier compaction and, when it covers
+    // part of them, the engine's overflow summary (its covered messages are not sent again).
+    let toSummarise = older;
+    const previous: string[] = [];
+    if (this.compacted) previous.push(this.compacted.text);
+    const s = this.summary;
+    const j = s ? older.findIndex((m) => m.id === s.throughId) : -1;
+    if (s && j >= 0) {
+      previous.push(s.text);
+      toSummarise = older.slice(j + 1);
+    }
+    const prev = previous.length ? previous.join("\n\n") : undefined;
+
+    let text = prev ?? "";
+    if (toSummarise.length) {
+      const conv = this.convFor(entry.cfg, modelId);
+      const { numCtx, keepAlive, reasoning } = requestParams(entry.cfg, modelId, config.settings, conv);
+      const adapter = (this.opts.adapterFor ?? getAdapter)(entry.cfg.kind);
+      text = await summarizeMessages(
+        { adapter, cfg: entry.cfg, apiKey: entry.apiKey, modelId, params: { numCtx, keepAlive, reasoning } },
+        toSummarise,
+        prev,
+        signal,
+        2048,
+      );
+    }
+    if (signal.aborted) throw new Error("Compaction stopped.");
+    // Built from messages that were masked already, but model output: masked again before it is kept.
+    this.compacted = { text: this.mask(text), throughId: older[older.length - 1].id, createdAt: this.now() };
+    this.summary = undefined;
+    return older.length;
+  }
+
   private async turn(text: string, ui: SessionUi, opts: SendOptions): Promise<void> {
     // Set before anything else, so a stop during the steps below is not lost.
     const abort = new AbortController();
@@ -588,17 +723,7 @@ export class AgentSession {
     const { cfg, apiKey } = entry;
     const key = `${cfg.id}/${info.id}`;
 
-    const conv: Conversation = {
-      id: this.id,
-      title: "",
-      createdAt: this.createdAt,
-      updatedAt: this.now(),
-      providerId: cfg.id,
-      modelId: info.id,
-      pinned: false,
-      archived: false,
-      params: { ...agentConvParams(cfg, info.id, config.settings), overflow: "summarize", ...(this.summary ? { contextSummary: this.summary } : {}) },
-    };
+    const conv = this.convFor(cfg, info.id);
 
     if (!this.warned.has(key)) {
       this.warned.add(key);
@@ -608,6 +733,8 @@ export class AgentSession {
       const small = smallContextWarning(contextLimitFor(cfg, info.id, config.settings, conv), isLocalProvider(cfg));
       if (small) ui.onNotice(small);
     }
+
+    await this.autoCompact(ui, model, conv, text, abort.signal);
 
     // Stopped before the message went anywhere: drop it.
     if (abort.signal.aborted) return;
@@ -635,15 +762,17 @@ export class AgentSession {
     }
 
     const adapter = (this.opts.adapterFor ?? getAdapter)(cfg.kind);
+    // After a compaction only the messages since it go out, with its summary in the system prompt.
+    const sent = this.sent();
     const deps: RunnerDeps = {
       adapter,
       cfg,
       apiKey,
       settings: config.settings,
       conv,
-      messages: [...this.messages],
+      messages: sent.messages,
       tools: this.tools(),
-      systemPrompt: this.systemPrompt,
+      systemPrompt: sent.system,
       ...AGENT_RUN_OPTIONS,
       // What is kept and saved has its error text masked; the runner's own copy (and so what goes
       // to the provider) is never changed.
