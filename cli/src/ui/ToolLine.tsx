@@ -59,8 +59,8 @@ function shortResult(call: ToolCall, g: Glyphs): Pick<ToolSummary, "result" | "t
   const r = call.result;
   if (r.startsWith("The user declined")) return { result: "declined", tone: "warn" };
   if (r === "The user stopped the turn." || r === "Stopped by the user") return { result: "stopped", tone: "warn" };
-  if (r.startsWith("Error: ")) return { result: truncate(firstLine(r.slice(7)), 60), tone: "error" };
-  if (call.status === "error") return { result: truncate(firstLine(r), 60), tone: "error" };
+  if (r.startsWith("Error: ")) return { result: truncate(firstLine(r.slice(7)), 60, g.ellipsis), tone: "error" };
+  if (call.status === "error") return { result: truncate(firstLine(r), 60, g.ellipsis), tone: "error" };
   switch (call.name) {
     case "read": {
       if (r === "(empty file)") return { result: "empty" };
@@ -81,14 +81,14 @@ function shortResult(call: ToolCall, g: Glyphs): Pick<ToolSummary, "result" | "t
       const created = /^Created .* \((\d+) lines?\)$/.exec(r);
       if (created) return { result: `+${created[1]} new` };
       if (r.startsWith("No change")) return { result: "no change", tone: "dim" };
-      return { result: truncate(firstLine(r), 60) };
+      return { result: truncate(firstLine(r), 60, g.ellipsis) };
     }
     case "shell": {
       const head = firstLine(r);
       const exit = /^Exit code: (-?\d+)$/.exec(head);
       if (exit) return exit[1] === "0" ? { result: "exit 0" } : { result: `exit ${exit[1]}`, tone: "error" };
       if (head.startsWith("Timed out")) return { result: "timed out", tone: "error" };
-      return { result: truncate(head, 60) };
+      return { result: truncate(head, 60, g.ellipsis) };
     }
     default:
       return { result: plural(rowCount(r), "line") };
@@ -99,9 +99,10 @@ export function toolSummary(call: ToolCall, g: Glyphs = GLYPHS.fancy): ToolSumma
   return { name: call.name, target: target(call, g), ...shortResult(call, g) };
 }
 
-const TONE: Record<NonNullable<ToolSummary["tone"]>, { role?: Role; dim?: boolean }> = {
-  error: { role: "error" },
-  warn: { role: "warning" },
+const TONE: Record<NonNullable<ToolSummary["tone"]>, { role?: Role; marker?: boolean; dim?: boolean }> = {
+  // The short result word is itself the status marker: it keeps its colour when status text is plain.
+  error: { role: "error", marker: true },
+  warn: { role: "warning", marker: true },
   dim: { dim: true },
 };
 
@@ -114,7 +115,7 @@ export function toolLines(call: ToolCall, expanded = false, width = 100, g: Glyp
     seg(`${g.bullet} `, { dim: call.status === "running" || call.status === "pending" }),
     seg(name, { role: "tool", bold: true }),
     seg(" "),
-    seg(truncate(clean(s.target), room)),
+    seg(truncate(clean(s.target), room, g.ellipsis)),
     seg("  "),
     seg(s.result, s.tone ? TONE[s.tone] : { dim: true }),
   ];

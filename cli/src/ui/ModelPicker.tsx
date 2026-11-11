@@ -85,7 +85,7 @@ export function ModelPicker({ models, current, width, maxRows = 10, onPick, onCa
   for (const r of visible) {
     if ("head" in r) {
       lines.push([
-        seg(truncate(r.head.provider, room), { bold: true }),
+        seg(truncate(r.head.provider, room, g.ellipsis), { bold: true }),
         ...(r.head.origin === "settings" ? [seg(" (settings)", { dim: true })] : []),
       ]);
       continue;
@@ -94,7 +94,7 @@ export function ModelPicker({ models, current, width, maxRows = 10, onPick, onCa
     const on = r.item === at;
     lines.push([
       seg(on ? `${g.marker} ` : "  ", { bold: true }),
-      seg(truncate(m.label, room), on ? { bold: true } : {}),
+      seg(truncate(m.label, room, g.ellipsis), on ? { bold: true } : {}),
       ...(same(m.ref, current) ? [seg("  (current)", { dim: true })] : []),
     ]);
   }

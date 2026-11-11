@@ -15,12 +15,12 @@ describe("glyphs", () => {
     expect(GLYPHS.ascii).toBe(a);
   });
 
-  it("ascii when tui.ascii, or legacy conhost (no WT_SESSION, before Windows 10 1809)", () => {
-    expect(wantAsciiGlyphs(true, {}, "win32", "10.0.22631")).toBe(true);
-    expect(wantAsciiGlyphs(false, {}, "win32", "10.0.14393")).toBe(false);
-    expect(wantAsciiGlyphs(undefined, {}, "win32", "10.0.14393")).toBe(true);
-    expect(wantAsciiGlyphs(undefined, { WT_SESSION: "x" }, "win32", "10.0.14393")).toBe(false);
-    expect(wantAsciiGlyphs(undefined, {}, "win32", "10.0.17763")).toBe(false);
-    expect(wantAsciiGlyphs(undefined, {}, "linux", "6.1.0")).toBe(false);
+  it("ascii in any conhost unless tui.ascii says otherwise (unset = automatic)", () => {
+    expect(wantAsciiGlyphs(true, { WT_SESSION: "x" }, "win32")).toBe(true);
+    expect(wantAsciiGlyphs(false, {}, "win32")).toBe(false);
+    expect(wantAsciiGlyphs(undefined, {}, "win32")).toBe(true);
+    expect(wantAsciiGlyphs(undefined, { WT_SESSION: "x" }, "win32")).toBe(false);
+    expect(wantAsciiGlyphs(undefined, { TERM_PROGRAM: "vscode" }, "win32")).toBe(false);
+    expect(wantAsciiGlyphs(undefined, {}, "linux")).toBe(false);
   });
 });

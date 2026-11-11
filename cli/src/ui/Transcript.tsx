@@ -3,7 +3,7 @@
 
 import { Box } from "ink";
 import type { Message } from "../../../src/engine/types";
-import { StyledLine, clean, seg, wrapLine, type Line } from "./lines";
+import { StyledLine, clean, seg, statusMark, wrapLine, type Line } from "./lines";
 import { markdownLines } from "./Markdown";
 import { toolLines } from "./ToolLine";
 import { GLYPHS, type Glyphs } from "./theme";
@@ -23,7 +23,7 @@ function userLines(text: string, attachments: string[], g: Glyphs): Line[] {
 
 function assistantLines(m: Message, width: number, details: boolean, g: Glyphs): Line[] {
   const out: Line[] = [];
-  for (const n of m.meta?.notices ?? []) out.push([seg(n, { role: "warning" })]);
+  for (const n of m.meta?.notices ?? []) out.push([statusMark("warn", g), seg(n, { role: "warning" })]);
   let prev: "text" | "tool" | undefined;
   const block = (kind: "text" | "tool") => {
     if (prev && prev !== kind) out.push([]);
@@ -44,7 +44,7 @@ function assistantLines(m: Message, width: number, details: boolean, g: Glyphs):
       out.push(...toolLines(p, details, width, g));
     }
   }
-  if (m.meta?.error) out.push([seg(`Error: ${m.meta.error}`, { role: "error" })]);
+  if (m.meta?.error) out.push([seg("Error:", { role: "error", bold: true, marker: true }), seg(` ${m.meta.error}`, { role: "error" })]);
   return out;
 }
 
@@ -61,7 +61,7 @@ export function entryLines(e: Entry, width: number, details: boolean, g: Glyphs 
       ? userLines(e.text, e.attachments ?? [], g)
       : e.kind === "assistant"
         ? assistantLines(e.msg, width, details, g)
-        : e.text.split("\n").map((l) => [seg(clean(l), TONE[e.tone ?? "info"])]);
+        : e.text.split("\n").map((l, i) => [...(i === 0 && e.tone && e.tone !== "info" ? [statusMark(e.tone, g)] : []), seg(clean(l), TONE[e.tone ?? "info"])]);
   const lines = raw.length ? [...raw.flatMap((l) => wrapLine(l, width, e.kind === "user" ? 2 : 0)), []] : [];
   cache.set(e, { width, details, g, lines });
   return lines;

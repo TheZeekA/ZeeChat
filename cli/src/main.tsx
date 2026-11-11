@@ -37,10 +37,10 @@ import { PromptBridge } from "./ui/promptBridge";
 import { clean } from "./ui/lines";
 import { RENDER_OPTIONS } from "./ui/renderOptions";
 import { TrustScreen } from "./ui/TrustScreen";
-import { detectBackground } from "./theme/background";
+import { probeBackground } from "./theme/background";
 import { autoTheme } from "./theme/builtin";
 import { detectColorDepth, isConhost, type ColorDepth } from "./theme/color";
-import { pickTheme, ThemeProvider } from "./theme/context";
+import { isExplicitTheme, pickTheme, statusLook, ThemeProvider } from "./theme/context";
 import { wantAsciiGlyphs } from "./theme/glyphs";
 import { loadThemes } from "./theme/load";
 import type { Background } from "./theme/roles";
@@ -48,6 +48,8 @@ import type { Background } from "./theme/roles";
 const REINSTALL = "Reinstall ZeeChat if this keeps happening.";
 /** Longest wait on exit for the session, the MCP servers and the backend to stop. */
 const EXIT_TIMEOUT_MS = 6000;
+/** state.json id of the one-time light-console tip. */
+const LIGHT_CONSOLE_TIP_ID = "light-console";
 
 const errText = (e: unknown) =>
   e instanceof Error ? e.message : typeof e === "object" && e && typeof (e as HostError).message === "string" ? (e as HostError).message : String(e);
@@ -99,6 +101,8 @@ function muteConsole(): void {
 interface Look {
   depth: ColorDepth;
   background: Background;
+  /** The background was answered by the terminal (OSC 11), not assumed. */
+  detected: boolean;
 }
 
 function modelChoices(config: LoadedConfig): ModelChoice[] {
@@ -126,7 +130,7 @@ function askTrust(check: TrustCheck, look: Look, onMount: (screen: Instance | un
     };
     // Before the settings are read: the automatic theme for the background (scarlet on dark).
     screen = render(
-      <ThemeProvider theme={autoTheme(look.background)} depth={look.depth} background={look.background} ascii={wantAsciiGlyphs(undefined)}>
+      <ThemeProvider theme={autoTheme(look.background)} depth={look.depth} background={look.background} ascii={wantAsciiGlyphs(undefined)} plainStatus={!look.detected}>
         <TrustScreen
           parts={check.parts}
           changed={check.status === "changed" ? check.changed : undefined}
@@ -205,7 +209,8 @@ async function main(argv: string[]): Promise<number> {
   }
   // Asked before anything reads the keyboard, so the terminal's answer is never typed (≤ 150 ms,
   // Windows Terminal only).
-  const look: Look = { depth: detectColorDepth(process.env, isConhost()), background: await detectBackground() };
+  const probed = await probeBackground();
+  const look: Look = { depth: detectColorDepth(process.env, isConhost()), background: probed.background, detected: probed.detected };
 
   // ---- the backend ----
   let host: HostClient;
@@ -353,6 +358,18 @@ async function main(argv: string[]): Promise<number> {
   // read only inside the project folder).
   const { themes, warnings: themeWarnings } = await loadThemes({ dataDir, folder: resolved.check.folder });
   const picked = pickTheme(settings.theme, themes, look.background);
+  // Background only assumed and no theme chosen on purpose: status text plain, markers coloured
+  // (ruling R13), and once, in conhost, a tip for light consoles.
+  const status = statusLook({
+    detected: look.detected,
+    explicitTheme: isExplicitTheme(loadedSettings.sources.map((s) => s.settings.theme)),
+    conhost: isConhost(),
+    tipShown: state.tipShown(LIGHT_CONSOLE_TIP_ID),
+  });
+  if (status.tip) {
+    notices.push(status.tip);
+    void state.markTipShown(LIGHT_CONSOLE_TIP_ID).catch(() => {});
+  }
   notices.push(...[...themeWarnings, ...(picked.warning ? [picked.warning] : [])].map(masked));
   const ascii = wantAsciiGlyphs(settings.tui?.ascii);
   const createSession = (model: ModelRef) => {
@@ -381,7 +398,7 @@ async function main(argv: string[]): Promise<number> {
   enterScreen();
   muteConsole();
   app = render(
-    <ThemeProvider theme={picked.theme} depth={look.depth} background={look.background} ascii={ascii}>
+    <ThemeProvider theme={picked.theme} depth={look.depth} background={look.background} ascii={ascii} plainStatus={status.plainStatus}>
       <App
         folder={folder}
         models={models}

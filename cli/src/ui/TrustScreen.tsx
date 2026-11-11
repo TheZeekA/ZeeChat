@@ -65,7 +65,7 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
   const lines: Line[] = [
     [seg(isChanged ? "ZeeChat settings that can run programs changed since you trusted this folder:" : "This folder has ZeeChat settings that can run programs:", { bold: true })],
     [],
-    ...shown.map((p) => [seg(`  • ${clean(p.label)}`)]),
+    ...shown.map((p) => [seg(`  ${g.item} ${clean(p.label)}`)]),
   ];
   if (isChanged && parts.length > shown.length) lines.push([seg(`  (${parts.length - shown.length} already trusted)`, { dim: true })]);
   lines.push([], [seg("From ", { dim: true }), seg(clean(file))]);

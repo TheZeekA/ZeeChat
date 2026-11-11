@@ -64,9 +64,14 @@ describe("key decoder", () => {
     expect(d.decode("11;rgb:ff", 7)).toEqual([]);
     expect(d.decode("ff/ffff/ffff", 8)).toEqual([]);
     expect(d.decode("\x1b\\", 9)).toEqual([]);
-    // Alt+] then typing is not a reply: the typing is kept.
+    // Alt+] then typing is not a reply: Alt+] decodes as it always did and the typing is kept.
+    const before = createKeyDecoder();
     expect(d.decode("\x1b]", 10)).toEqual([]);
-    expect(d.decode("hey", 11)).toEqual([{ kind: "text", text: "hey" }]);
+    expect(d.decode("hey", 11)).toEqual([...before.decode("\x1b]", 10), { kind: "text", text: "hey" }]);
+    expect(d.decode("\x1b]", 12)).toEqual([]);
+    expect(d.decode("\r", 13)).toEqual([{ kind: "enter" }]);
+    expect(d.decode("\x1b]", 14)).toEqual([]);
+    expect(d.decode("\x1b", 15)).toEqual([{ kind: "escape" }]);
     // One that never ends gives the keys back after a moment.
     expect(d.decode("\x1b]", 20)).toEqual([]);
     expect(d.decode("11;rgb:0", 21)).toEqual([]);
