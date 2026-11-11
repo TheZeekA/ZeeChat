@@ -142,6 +142,16 @@ function sameParts(a: RiskyPart[], b: RiskyPart[]): boolean {
 }
 
 /**
+ * Whether the folder counts as trusted for "Always allow" on every prompt and auto-approve: the
+ * user trusted it this time, or it has a trust record (the first-visit question was answered) and
+ * safe settings weren't chosen. Worked out again on every `/config reload`.
+ */
+export function approvalsTrustedFor(resolved: Pick<ResolvedSettings, "outcome" | "check">, store: Pick<TrustStore, "knows">): boolean {
+  if (resolved.outcome === "safe") return false;
+  return resolved.outcome === "trusted" || store.knows(resolved.check.folder);
+}
+
+/**
  * Whether the header may run `git status` (for the dirty mark) in `folder`: unless the user chose
  * safe settings for it (R14, revised 2026-11-12). A folder whose settings have nothing to trust
  * never shows the trust screen, so it isn't treated as distrusted; git always runs with the

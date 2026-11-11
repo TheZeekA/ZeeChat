@@ -109,4 +109,47 @@ describe("PermissionStore", () => {
     expect(again.rules("C:\\Proj")).toEqual(["git status"]);
     expect(again.mcpRules("C:\\Proj")).toEqual([]);
   });
+
+  it("round-trips exact commands, edits and auto-approve; removing them writes them out", async () => {
+    const key = path.resolve("C:\\Proj").toLowerCase();
+    const a = new PermissionStore(file);
+    await a.load();
+    expect(a.exactRules("C:\\Proj")).toEqual([]);
+    expect(a.edits("C:\\Proj")).toBe(false);
+    expect(a.auto("C:\\Proj")).toBe(false);
+    await a.addExact("C:\\Proj", 'python -c "print(1)"');
+    await a.addExact("c:\\proj", 'python -c "print(1)"');
+    await a.setEdits("C:\\Proj", true);
+    await a.setAuto("C:\\Proj", true);
+    expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ [key]: { shell: [], exact: ['python -c "print(1)"'], edits: true, auto: true } });
+
+    const b = new PermissionStore(file);
+    await b.load();
+    expect(b.exactRules("C:\\PROJ")).toEqual(['python -c "print(1)"']);
+    expect(b.edits("C:\\Proj")).toBe(true);
+    expect(b.auto("C:\\Proj")).toBe(true);
+    await b.removeRule("C:\\Proj", "exact", 'python -c "print(1)"');
+    await b.setEdits("C:\\Proj", false);
+    await b.setAuto("C:\\Proj", false);
+    expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ [key]: { shell: [] } });
+  });
+
+  it("loads an older file unchanged, and keeps a folder that has only edits or auto", async () => {
+    const old = path.resolve("C:\\Old").toLowerCase();
+    const only = path.resolve("C:\\Only").toLowerCase();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    // Non-true values are not an approval: only `true` turns edits or auto-approve on.
+    const bogus = path.resolve("C:\\Bogus").toLowerCase();
+    await fs.writeFile(file, JSON.stringify({ [old]: { shell: ["npm test"] }, [only]: { auto: true }, [bogus]: { edits: "yes", auto: 1, exact: [3] } }));
+    const s = new PermissionStore(file);
+    await s.load();
+    expect(s.rules("C:\\Old")).toEqual(["npm test"]);
+    expect(s.exactRules("C:\\Old")).toEqual([]);
+    expect(s.edits("C:\\Old")).toBe(false);
+    expect(s.auto("C:\\Old")).toBe(false);
+    expect(s.auto("C:\\Only")).toBe(true);
+    expect(s.edits("C:\\Bogus")).toBe(false);
+    expect(s.auto("C:\\Bogus")).toBe(false);
+    expect(s.exactRules("C:\\Bogus")).toEqual([]);
+  });
 });

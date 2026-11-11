@@ -188,7 +188,7 @@ From top to bottom the screen has four parts: the **header**, the **transcript**
 
 ### The header
 
-`◆ ZeeChat`, then the folder, then the git branch (if the folder is in a git repository), and on the right `build · <model>`.
+`◆ ZeeChat`, then the folder, then the git branch (if the folder is in a git repository), and on the right `build · <model>`. While [auto-approve](#auto-approve-mode) is on, `auto` comes first, in the warning colour: `auto build · <model>`.
 
 - **The folder** is cut in the middle when the window is narrow, so you still see the drive and the folder's own name.
 - **The branch** is read straight from the repository's files, without running git.
@@ -268,6 +268,8 @@ Where you type. It starts with `>` and shows `Ask anything, or type /help` when 
 On the left: `/ commands · @ files · Esc stop`, or a passing hint such as `Press Ctrl+C again to exit`. On the right, once the first reply has come back: how much of the model's context window is in use, like `18% · 23.4k tokens` (or just `23.4k tokens` when the window size isn't known). ZeeChat never shows a cost.
 
 The footer names your stop key: change `keybinds.stop` and it says, for example, `Ctrl+Q stop`. `/help` shows all your keys.
+
+While [auto-approve](#auto-approve-mode) is on, the footer starts with `auto-approve on · /auto off`.
 
 ### The trust screen
 
@@ -395,7 +397,7 @@ These keys are fixed. Changing `keybinds.submit` doesn't change them, so they wo
 | View | Keys |
 |---|---|
 | `/model` | Type to filter, Backspace, Up/Down/Tab, PgUp/PgDn, Enter picks, Esc cancels. |
-| `/permissions` | Up/Down/Tab, PgUp/PgDn, `d` removes a saved rule, Esc closes. |
+| `/permissions` | Up/Down/Tab, PgUp/PgDn, `d` removes a saved rule (on `auto-approve (saved)`: turns auto-approve off), Esc closes. |
 | `/theme` | Up/Down/Tab (and PgUp/PgDn) preview, Enter keeps, Esc goes back to the theme you had. |
 | `/config` | Up/Down/PgUp/PgDn scroll, `e` edit your file, `p` edit the project file, `r` reload, Esc closes. |
 
@@ -444,6 +446,7 @@ Type a command at the start of the message box and press Enter. Commands are not
 | `/new` | Starts a fresh session in the same folder: empty conversation, project instructions read again, and approvals given "for this session" forgotten. Saved "Always allow" rules stay. |
 | `/init` | Asks the agent to study the project and write a concise `AGENTS.md` in the project root (or improve the one that's there). It's an ordinary request: you approve the file change as usual. Only when no reply is running. |
 | `/permissions` | Lists every permission rule in effect and where it comes from; removes rules saved with "Always allow". See [The /permissions view](#the-permissions-view). |
+| `/auto`, `/auto on`, `/auto off` | Shows, turns on or turns off auto-approve for this project (trusted folders only): actions run without asking, except paths outside the folder and what your settings' `deny` and `ask` rules cover. Read [Auto-approve mode](#auto-approve-mode) and its risks first. |
 | `/theme` | Opens the theme picker. The screen previews each theme as you move; Enter keeps it and saves it in your settings file. |
 | `/config` | Shows the settings in effect and lets you open your settings files in your editor and reload them. See [/config](#the-config-view). |
 | `/config reload` | Rereads the settings files straight away (same as `r` in `/config`). |
@@ -503,6 +506,7 @@ When the agent wants to do something that needs your OK, a box replaces the inpu
 |---|---|
 | Allow once | Make this change. |
 | Allow all edits this session | Make this change, and every later edit inside the folder without asking, until `/new` or you quit. Not offered when a settings `ask` rule matched, or for files outside the folder. |
+| Always allow edits in this project | Make this change, and from now on every edit and new file inside the project folder without asking, also after you quit and start again. Saved in `permissions.json`. Only in a [trusted folder](#always-allow-in-a-trusted-folder); never for files outside the folder, and not offered when a settings `ask` rule matched. |
 | Deny | Don't make it. The agent is told *The user declined this action.* |
 | Deny and tell it why | Type a reason, then Enter. The agent gets your reason. |
 
@@ -512,6 +516,7 @@ When the agent wants to do something that needs your OK, a box replaces the inpu
 |---|---|
 | Allow once | Run it. |
 | Always allow `npm test` in this project | Run it, and from now on run any command made of these commands without asking, in this project. Saved in `permissions.json`. See below for when it is offered. |
+| Always allow this exact command in this project | Only in a trusted folder, for a command no first-words rule can safely cover (see below). Run it, and from now on run this same command, word for word, without asking. Saved in `permissions.json`. |
 | Deny / Deny and tell it why | As above. |
 
 The *Always allow* rule is the first word of each part of the command, plus the second word when it's a plain word: `npm test -- --watch` offers `npm test`; `Get-ChildItem -Recurse` offers `Get-ChildItem`; `git status; npm test` offers both.
@@ -522,6 +527,19 @@ The *Always allow* rule is the first word of each part of the command, plus the 
 - the command can't be safely split (it uses `$` variables, `( )`, `{ }`, redirection like `>`, the `&` call operator, backticks, comments, `--%`, unbalanced quotes, or runs another shell such as `pwsh -c` or `Invoke-Expression`),
 - the rule would allow a whole program that can run any code: `node`, `python`, `py`, `npx`, `git`, `npm`, `yarn`, `pnpm`, `dotnet`, `java`, `deno`, `bun` and similar (a two-word rule such as `npm test` or `git status` is fine),
 - a settings `ask` rule matched the command.
+
+In a [trusted folder](#always-allow-in-a-trusted-folder), the first three cases (and a command with an option that runs code, such as `python -c …`, or a `git` command writing to a file with `--output`) offer **Always allow this exact command in this project** instead. Only an `ask` rule removes every *Always allow* choice.
+
+#### Always allow in a trusted folder
+
+A folder counts as **trusted** when you answered *Yes* on its trust screen (or the first-visit question) and didn't choose *Use safe settings only*. There, every edit and shell prompt has an *Always allow* choice:
+
+- **Edits and new files:** *Always allow edits in this project* covers every file inside the project folder. Files outside the folder still ask, every time.
+- **Commands ZeeChat can split safely** (`npm test`, `git status; npm run lint`): the first-words rule, as above.
+- **Every other command** (`python metaedit.py --fix`, `node -e …`, `Get-ChildItem | ForEach-Object { … }`, a `cmd` command): *Always allow this exact command in this project*. Later, only **the very same text** runs without asking. Spaces at the ends are ignored and several spaces in a row count as one; anything else, an argument, a letter's case, a quote, a line break, makes it a different command that asks again. So approving `python metaedit.py --fix` doesn't approve `python metaedit.py --fix --all` or `python -c "…"`.
+- **MCP tools:** as before.
+
+In a folder that isn't trusted (or with safe settings) none of these choices appear, and edits or exact commands saved earlier don't apply until it is trusted again.
 
 **Paths outside the folder** (`read: a path outside the project folder`): Allow once or Deny. If the path was reached through a link, both are shown as `link → target`. A change to a file outside the folder asks twice: first for the path, then with the diff.
 
@@ -847,7 +865,7 @@ Details:
 
 - `powershell` always means Windows PowerShell 5.1 from `C:\Windows\System32\WindowsPowerShell\v1.0\`. `cmd` always means `C:\Windows\System32\cmd.exe`.
 - A program name is looked up only in the PATH's absolute folders, **never in the project folder**. A relative path such as `.\tools\sh.exe` is refused. If the program isn't found, `zeechat` doesn't start (see [Troubleshooting](#zeechat-stops-with-shellprogram--was-not-found)).
-- Only PowerShell (`pwsh` or `powershell`) supports allow rules and *Always allow*. With `cmd` or any other program, every command asks (deny rules still apply). Any other program is run as `<program> -c "<command>"`.
+- Only PowerShell (`pwsh` or `powershell`) supports allow rules and first-words *Always allow* rules. With `cmd` or any other program, every command asks (deny rules still apply), except that a trusted folder offers *Always allow this exact command* and honours auto-approve. Any other program is run as `<program> -c "<command>"`.
 - In a project file, `program` and `env` need trust (`timeout` doesn't).
 
 ```jsonc
@@ -1065,7 +1083,7 @@ Without any rules, the agent works like this:
 | Web search, fetch a web page, date/time, calculator (if on in the desktop app) | Allowed. |
 | Anything **outside** the folder, reads included | Asks. |
 
-Rules in the settings files change this. There are also two kinds of approval you give in prompts: **session** approvals ("Allow all edits this session", "Allow `<tool>` this session"), which end with `/new` or when you quit, and **saved** approvals ("Always allow … in this project"), stored in `%APPDATA%\com.zeechat.app\cli\permissions.json`.
+Rules in the settings files change this. There are also two kinds of approval you give in prompts: **session** approvals ("Allow all edits this session", "Allow `<tool>` this session"), which end with `/new` or when you quit, and **saved** approvals ("Always allow … in this project"), stored in `%APPDATA%\com.zeechat.app\cli\permissions.json`. In a trusted folder you can also turn on [auto-approve](#auto-approve-mode), which answers *allow* for you.
 
 ### Rule syntax
 
@@ -1105,9 +1123,10 @@ For every action:
 1. **A `deny` rule in any file** that matches: refused at once, no prompt. The agent is told *This action is not allowed by the user's settings (rule "<pattern>" in <file>).*
 2. **An `ask` rule in any file** that matches: you are asked, **even if** a saved or session approval would have allowed it. In that prompt, the "session" and "always" choices are not offered.
 3. **An `allow` rule** (from your file or a trusted project), a **saved** approval, or a **session** approval: allowed without asking.
-4. Otherwise the default from the table above.
+4. **Auto-approve**, when it is on (trusted folders only): allowed without asking, except paths outside the folder.
+5. Otherwise the default from the table above.
 
-So **deny beats ask beats allow**, and it doesn't matter which file a rule is in or how specific it is. A project can't override your own `deny`, and you can't override a project's `deny` from your file either.
+So **deny beats ask beats allow** (and every saved approval and auto-approve), and it doesn't matter which file a rule is in or how specific it is. A project can't override your own `deny`, and you can't override a project's `deny` from your file either.
 
 A project's `deny` and `ask` rules always apply, even when the folder isn't trusted. Its `allow` rules apply only once you trust the folder.
 
@@ -1208,7 +1227,8 @@ Here `docs.example.com` pages are not allowed straight through: the `"*": "ask"`
 
 - Allow rules from an untrusted project, and refused allow rules, are not listed (they don't apply).
 - Session approvals are not listed.
-- With the selection on a **saved** rule, `d` removes it. A rule from a settings file can't be removed here; `d` tells you which file to edit.
+- Saved approvals show as tool `shell` (first-words rules), `exact` (whole commands), `edits` (*all edits inside the project folder*), `mcp`, and `auto` (*auto-approve (saved)*).
+- With the selection on a **saved** rule, `d` removes it; on `auto-approve (saved)` it turns auto-approve off. A rule from a settings file can't be removed here; `d` tells you which file to edit.
 - With no rules at all: *No permission rules: every action asks as usual.*
 
 Saved approvals belong to the **project**: the folder holding the project settings file (when it was found above the start folder, not given with `--config`), or else the repository's top folder (the one with `.git`), or else the folder you started in. Your user folder and drive roots are never used, so a dotfiles repository in your user folder doesn't make every folder share approvals. So starting in a subfolder of a repository uses the same saved approvals as its top folder. Approvals saved by older versions for a subfolder still apply there.
@@ -1216,6 +1236,36 @@ Saved approvals belong to the **project**: the folder holding the project settin
 ### MCP "Always allow"
 
 The MCP prompt's *Always allow this tool in this project* saves that one tool for the project in `permissions.json`, next to the saved shell commands. It shows up in `/permissions` (tool `mcp`), where `d` removes it. A settings `ask` or `deny` rule still beats it.
+
+### Auto-approve mode
+
+If approving every step gets in the way in a project you trust, `/auto on` turns on **auto-approve** for that project. From then on the agent's edits, new files, shell commands, MCP tools and web tools run **without asking**.
+
+| Command | Does |
+|---|---|
+| `/auto on` | Turns it on for this project (saved: it is still on after a restart). |
+| `/auto off` | Turns it off. Prompts come back. |
+| `/auto` | Says whether it is on. |
+
+While it is on, the header shows `auto` (in the warning colour) before the agent's name, and the footer starts with `auto-approve on · /auto off`. `/permissions` lists it as `auto-approve (saved)`; `d` there turns it off too.
+
+**What still asks or is refused, even with auto-approve on:**
+
+- anything a settings `deny` rule covers (refused, as always) and anything an `ask` rule covers (asked, as always), from any settings file or the agent's own rules;
+- **paths outside the project folder**: reading, editing or writing them always asks;
+- the **plan** agent stays read-only: it has no edit or write tools, and its shell runs only the read-only commands your allow rules or saved approvals cover, never because of auto-approve.
+
+It is only offered in a **trusted folder** (see [Always allow in a trusted folder](#always-allow-in-a-trusted-folder)). Elsewhere `/auto on` says *Auto-approve needs a trusted folder.* If you later choose *Use safe settings only* for the folder (for example after `/config reload`), auto-approve stops applying until the folder is trusted again.
+
+**The risks, plainly.** With auto-approve on you no longer see what the agent does before it happens. A wrong or misled step, from a bad instruction, a confusing error message, or text the agent read in a file, web page or tool result that tells it to do something, runs straight away: it can delete or overwrite files in the project, run any program, install packages, push code or call any MCP tool your servers offer. Shell commands can reach anything your Windows account can, outside the folder included: only the agent's own file tools are kept inside the folder. `/undo` puts back the agent's file edits, but not what shell commands did.
+
+Use it only in a project under version control, with your work committed, and with the agent's model one you trust. Add `deny` or `ask` rules for anything you never want done unseen, for example:
+
+```jsonc
+{ "permissions": { "shell": { "git push*": "ask", "npm publish*": "ask", "Remove-Item*": "ask" } } }
+```
+
+Turn it off (`/auto off`) when you step away or start something unfamiliar.
 
 ---
 
@@ -1801,6 +1851,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `/new` | Fresh session |
 | `/init` | Write `AGENTS.md` |
 | `/permissions` | Rules in effect; `d` removes saved ones |
+| `/auto on`, `/auto off` | Auto-approve for this project (trusted folders) |
 | `/theme` | Pick a theme (saved) |
 | `/config` | Settings in effect; `e` `p` edit, `r` reload |
 | `/config reload` | Reread the settings |
@@ -1824,8 +1875,9 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | Rule | Effect |
 |---|---|
 | `"deny"` | Refused, no prompt. Wins over everything. |
-| `"ask"` | Always prompts, even if saved before. |
+| `"ask"` | Always prompts, even if saved before or with auto-approve on. |
 | `"allow"` | No prompt (your file or a trusted project only). |
+| Auto-approve (`/auto on`) | No prompt, except outside the folder; deny and ask rules still win. |
 | Shell `*` | Any characters; every part of the command must be allowed. |
 | Path without `/` | Matches the name at any depth. |
 | Path with `/` or `./` | From the top of the folder. |
