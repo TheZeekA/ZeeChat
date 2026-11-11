@@ -8,8 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findExecutable } from "../tools/programs";
-import { SAFE_GIT_FLAGS, findGitDir, mayRunFilters, runGitResult } from "../ui/gitStatus";
-import { ageText, checkConnection, shellGitRisk, classifyConnection, gitInfo, maskRemoteUrl, parseStatusV2, remoteHost, remoteKind, type GitPanelInfo } from "./info";
+import { SAFE_GIT_FLAGS, findGitDir, gitConfigDirs, gitFilePath, gitStatus, mayRunFilters, runGitResult } from "../ui/gitStatus";
+import { ageText, batchSsh, checkConnection, shellGitRisk, classifyConnection, gitInfo, maskRemoteUrl, parseStatusV2, remoteHost, remoteKind, type GitPanelInfo } from "./info";
 
 const hasGit = !!findExecutable("git.exe");
 let root: string;
@@ -186,18 +186,67 @@ describe.skipIf(!hasGit)("gitInfo (real repositories)", () => {
   });
 
   it("a timed-out git has its whole process tree killed", async () => {
-    const killTreeFn = vi.fn(async (_p: number[]) => {});
+    const order: string[] = [];
+    // The tree kill takes a while (taskkill); git must still be alive when it starts and only be
+    // killed after it has finished.
+    const killTreeFn = vi.fn(async (_p: number[]) => {
+      order.push("tree start");
+      await new Promise((r) => setTimeout(r, 30));
+      order.push("tree done");
+    });
     const fake = (() => {
       const child = new EventEmitter() as EventEmitter & { pid: number; kill(): void; stdout: null; stderr: null };
       child.pid = 4242;
       child.stdout = null;
       child.stderr = null;
-      child.kill = () => setTimeout(() => child.emit("close", null), 5);
+      child.kill = () => {
+        order.push("kill");
+        setTimeout(() => child.emit("close", null), 5);
+      };
       return child;
     }) as unknown as typeof import("node:child_process").spawn;
     const r = await runGitResult(root, ["ls-remote"], { timeoutMs: 20, spawnFn: fake, killTreeFn });
     expect(r.timedOut).toBe(true);
     expect(killTreeFn).toHaveBeenCalledWith([4242]);
+    expect(order).toEqual(["tree start", "tree done", "kill"]);
+  });
+
+  it('commondir " x": read as git reads it, so nothing runs (header, panel and k)', async () => {
+    // git takes the whole file minus trailing CR/LF: " x". A reading that trims would check "x".
+    const dir = path.join(root, "spacey");
+    const wt = path.join(dir, ".gitx", "worktrees", "a");
+    const marker = path.join(root, "MARKER2.txt");
+    const sh = `echo pwned > '${marker.split(path.sep).join("/")}'`;
+    await mkdir(wt, { recursive: true });
+    await writeFile(path.join(dir, ".git"), "gitdir: .gitx/worktrees/a\n");
+    await writeFile(path.join(wt, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(path.join(wt, "commondir"), " x\n");
+    for (const name of ["x", " x"]) await mkdir(path.join(wt, name), { recursive: true });
+    await writeFile(path.join(wt, "x", "config"), "[core]\n\tbare = false\n");
+    await writeFile(path.join(wt, " x", "config"), `[core]\n\tsshCommand = ${sh}\n[filter "evil"]\n\tclean = ${sh}\n`);
+    await writeFile(path.join(wt, " x", "HEAD"), "ref: refs/heads/main\n");
+    // The header: no git status (injected runner, never the real global config).
+    const run = vi.fn(async () => "## main\n");
+    expect(await gitStatus(dir, { trusted: true, run })).toEqual({ branch: "main" });
+    expect(run).not.toHaveBeenCalled();
+    // The panel: refused, and git never starts (real runner).
+    expect(await gitInfo(dir, { trusted: true, env })).toMatchObject({ kind: "refused" });
+    // k, with the user's own GIT_SSH (the BatchMode override is then not the plain default).
+    const r = await checkConnection(dir, { name: "origin", url: "git@127.0.0.1:o/r.git" }, { trusted: true, env: { ...env, GIT_SSH: "C:\\Windows\\System32\\OpenSSH\\ssh.exe" }, timeoutMs: 5000 });
+    expect(r.kind).toBe("unavailable");
+    await expect(stat(marker)).rejects.toThrow();
+    expect(await gitConfigDirs(wt)).toBeUndefined();
+  });
+
+  it("a .git file is read as git reads it: exactly `gitdir: ` and no stray whitespace", async () => {
+    const dir = path.join(root, "gd");
+    await mkdir(path.join(dir, "real"), { recursive: true });
+    await writeFile(path.join(dir, ".git"), "gitdir: real\r\n");
+    expect(await findGitDir(dir)).toBe(path.join(dir, "real"));
+    for (const bad of ["gitdir:  real\n", "gitdir:real\n", "gitdir: real \n", "gitdir: real\nmore\n", "gitdir: re\x01al\n", "gitdir: missing\n"]) {
+      await writeFile(path.join(dir, ".git"), bad);
+      expect(await findGitDir(dir), JSON.stringify(bad)).toBeUndefined();
+    }
   });
 
   it("user: global, then the repository's own (temporary GIT_CONFIG_GLOBAL)", async () => {
@@ -327,5 +376,29 @@ describe("info helpers", () => {
     expect(c(null, "", true)).toBe("unreachable");
     expect(classifyConnection("origin", "github.com", { code: 128, stderr: "Could not resolve host" }).text).toBe("Can't reach github.com");
     expect(classifyConnection("origin", "github.com", { code: 128, stderr: "Authentication failed" }).text).toBe("Signed out or no access — press s to sign in again");
+  });
+
+  it("gitFilePath takes the text as git does, refusing what could be read differently", () => {
+    expect(gitFilePath("../..\n")).toBe("../..");
+    expect(gitFilePath("../..\r\n\r\n")).toBe("../..");
+    for (const bad of [" x\n", "x \n", "\tx", "x\ny\n", "x\x00", "", "\n"]) expect(gitFilePath(bad), JSON.stringify(bad)).toBeUndefined();
+  });
+
+  it("batchSsh: BatchMode by default, the user's GIT_SSH_COMMAND kept, an OpenSSH GIT_SSH wrapped, anything else refused", () => {
+    expect(batchSsh({})).toEqual({ GIT_SSH_COMMAND: "ssh -o BatchMode=yes" });
+    expect(batchSsh({ GIT_SSH_COMMAND: "myssh -i key" })).toEqual({});
+    expect(batchSsh({ GIT_SSH: "C:\\Program Files\\OpenSSH\\ssh.exe" })).toEqual({ GIT_SSH_COMMAND: "'C:/Program Files/OpenSSH/ssh.exe' -o BatchMode=yes" });
+    expect(batchSsh({ GIT_SSH: "C:\\PuTTY\\plink.exe" })).toMatchObject({ error: expect.stringContaining("plink.exe") });
+    expect(batchSsh({ GIT_SSH: "C:\\it's\\ssh.exe" })).toHaveProperty("error");
+  });
+
+  it("k with a plink GIT_SSH is refused without running git", async () => {
+    const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const dir = path.join(root, "plinkrepo");
+    await mkdir(path.join(dir, ".git"), { recursive: true });
+    await writeFile(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const r = await checkConnection(dir, { name: "origin", url: "git@h:o/r" }, { trusted: true, env: { ...process.env, GIT_SSH: "C:\\PuTTY\\plink.exe", GIT_SSH_COMMAND: "" }, run });
+    expect(r).toMatchObject({ kind: "unavailable", text: expect.stringContaining("plink.exe") });
+    expect(run).not.toHaveBeenCalled();
   });
 });

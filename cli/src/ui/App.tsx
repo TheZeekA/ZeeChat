@@ -750,11 +750,12 @@ export function App(props: AppProps) {
       case "init":
         if (await gitShell(["git init"])) openGit("gitignore");
         return;
-      case "user":
+      case "user": {
         const u = userCommands(a.name, a.email, a.global, family);
         if ("error" in u) return addNotice(u.error, "warn");
         await gitShell(u.commands);
         return;
+      }
       case "check": {
         const api = props.git;
         if (!api) return;
