@@ -299,3 +299,10 @@ describe("git output options", () => {
     expect(evaluate("shell", "git diff HEAD", layers, true).effect).toBe("allow");
   });
 });
+
+describe("U+0085 (NEL)", () => {
+  it("a command containing it is never allowed by an allow rule", () => {
+    const layers = [layer({ shell: { "git diff*": "allow" } })];
+    expect(evaluate("shell", "git diff HEAD\u0085--output=x", layers, true)).toEqual({});
+  });
+});
