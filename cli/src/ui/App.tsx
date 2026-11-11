@@ -206,6 +206,10 @@ const AUTO_ON_TEXT =
   "Auto-approve is on for this project: edits, shell commands and MCP tools run without asking. Paths outside the folder still ask, and your settings' deny and ask rules still apply. /auto off turns it off.";
 /** Header, three rules and the footer, plus one spare row so Ink never treats the frame as overflowing. */
 const CHROME_ROWS = 6;
+/** The screen row (1-based) of the transcript's first line: the header row, then the rule. */
+const TRANSCRIPT_TOP = 3;
+/** How long a copy result stays in the footer. */
+const COPY_HINT_MS = 4000;
 
 /** /help with only the built-in commands. */
 export const HELP = helpText(builtinCommands());
@@ -333,12 +337,17 @@ export function App(props: AppProps) {
 
   /** Puts `text` on the clipboard and says so (`notice`), or why not. */
   const copyText = (text: string, notice: string) => {
+    const mask = (t: string) => (props.mask ? props.mask(t) : t);
+    // Also in the footer, so it is seen when the transcript is scrolled up.
+    const say = (t: string, tone: "info" | "error") => {
+      addNotice(t, tone);
+      setHint(t.replace(/\s+/g, " "));
+      clearTimeout(hintTimer.current);
+      hintTimer.current = setTimeout(() => setHint(undefined), COPY_HINT_MS);
+    };
     (props.clipboard ?? copyToClipboard)(clipboardText(text)).then(
-      () => addNotice(notice),
-      (e: unknown) => {
-        const msg = e instanceof Error ? e.message : String(e);
-        addNotice(props.mask ? props.mask(msg) : msg, "error");
-      },
+      () => say(mask(notice), "info"),
+      (e: unknown) => say(mask(e instanceof Error ? e.message : String(e)), "error"),
     );
   };
 
@@ -812,14 +821,16 @@ export function App(props: AppProps) {
   const commandCtx: CommandCtx = {
     openGit: () => openGit(),
     copy: (arg) => {
-      let reply: string | undefined;
-      for (let i = entries.length - 1; i >= 0 && reply === undefined; i--) {
-        const e = entries[i];
+      // The latest turn: every assistant message after the last thing the user said.
+      let from = entries.length - 1;
+      while (from >= 0 && entries[from].kind !== "user") from--;
+      const replies: string[] = [];
+      for (const e of entries.slice(from + 1)) {
         if (e.kind !== "assistant") continue;
         const text = e.msg.parts.flatMap((p) => (p.type === "text" && p.text.trim() ? [p.text] : [])).join("\n\n");
-        if (text) reply = text;
+        if (text) replies.push(text);
       }
-      const plan = planCopy(arg, reply);
+      const plan = planCopy(arg, replies);
       if (plan.ok) copyText(plan.text, plan.notice);
       else addNotice(plan.notice, plan.tone);
     },
@@ -1068,8 +1079,8 @@ export function App(props: AppProps) {
     else if (k.kind === "wheelup") scroll(-wheel);
     else if (k.kind === "wheeldown") scroll(wheel);
     else if (k.kind === "click" && !prompt) {
-      // The transcript starts on screen row 3 (header, rule), inside one column of padding each side.
-      const id = blockAt(lines, { height: viewH, top, width, rowOffset: 3, inset: 1 }, k.x, k.y);
+      // The transcript is inside one column of padding each side.
+      const id = blockAt(lines, { height: viewH, top, width, rowOffset: TRANSCRIPT_TOP, inset: 1 }, k.x, k.y);
       const block = id !== undefined ? codes.get(id) : undefined;
       if (block) copyText(block.code, copiedBlockNotice(block));
     }

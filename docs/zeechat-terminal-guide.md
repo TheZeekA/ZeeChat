@@ -271,9 +271,9 @@ Answers are laid out to be scanned: they are indented two columns, level with yo
 
 ### Copying code
 
-Every code block in an answer shows a dim `click to copy` at the right end of its top edge. **Click anywhere on the block** (its top edge, any line of the code, or its bottom edge) and the code is put on the Windows clipboard, exactly as the model wrote it: no box lines, no line numbers, with Windows line breaks. A notice says what was copied, like `Copied 12 lines (typescript).`. A long line that wraps over several rows is still one block: click any of its rows. Clicking anywhere else does nothing, and so do diffs.
+Every code block in an answer shows a dim `click to copy` at the right end of its top edge. **Click anywhere on the block** (its top edge, any line of the code, or its bottom edge) and the code is put on the Windows clipboard, exactly as the model wrote it: no box lines, no line numbers, with Windows line breaks. A notice says what was copied, like `Copied 12 lines (typescript).`; it also shows in the footer for a few seconds, so you see it when you have scrolled up. Only a plain left click copies: Shift, Alt or Ctrl with the click do nothing. A long line that wraps over several rows is still one block: click any of its rows. Clicking anywhere else does nothing, and so do diffs.
 
-- **`/copy`** copies the last code block of the latest answer. `/copy 2` copies the second one, and `/copy all` the whole answer as Markdown text. If there is no code you are told (`No code in the last reply.`).
+- **`/copy`** copies the last code block of the latest turn: everything the agent wrote since your last message, so code from before a tool call is found too. `/copy 2` copies the second block of that turn (blocks are counted in order across all of its messages), and `/copy all` the turn's text as Markdown. If there is no code you are told (`No code in the last reply.`).
 - **Any other text:** hold **Shift** and drag to select it with the mouse; copy it as usual with Ctrl+C (or by right-clicking in Windows Terminal).
 - **Normal selection:** with `"tui": { "mouse": false }` ZeeChat leaves the mouse alone, so plain dragging selects text again (the wheel then no longer scrolls the transcript, and the code blocks show `/copy` instead of `click to copy`). `/copy` works either way.
 
