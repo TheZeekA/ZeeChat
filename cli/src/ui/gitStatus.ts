@@ -11,7 +11,9 @@
 // - git itself is started by absolute path (ruling R19), found in the PATH's absolute folders only:
 //   a bare `git` would run a `git.exe` planted in the folder. No git found: no mark.
 // - only in the repository's own top folder (a `.git` right there): never against an enclosing
-//   repository the folder merely sits in.
+//   repository the folder merely sits in. (The `/git` panel, which the user opens on purpose, does
+//   walk up to an enclosing repository, and applies every check here to that repository; see
+//   git/info.ts.)
 // - filter drivers (T10): git has no switch to turn every `filter.<name>.clean` off, so the mark is
 //   skipped when the repository could name one: a `filter=` in its top `.gitattributes` or
 //   `<git dir>/info/attributes`, or a `[filter …]`/`[include…]` section in its own config (and the
@@ -23,6 +25,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { findExecutable } from "../tools/programs";
+import { killTree } from "../tools/shell";
 
 export interface GitInfo {
   branch: string;
@@ -93,9 +96,14 @@ export interface GitResult {
  * stderr as well (the `/git` panel tells "not set" from "failed", and reads a connection check's
  * error). `extraEnv` is laid over the hardened environment. Rejects only when git can't start.
  */
-export function runGitResult(folder: string, args: string[], opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv; extraEnv?: Record<string, string>; spawnFn?: typeof spawn } = {}): Promise<GitResult> {
+export function runGitResult(
+  folder: string,
+  args: string[],
+  opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv; extraEnv?: Record<string, string>; spawnFn?: typeof spawn; killTreeFn?: (pids: number[]) => Promise<void> } = {},
+): Promise<GitResult> {
   const env = opts.env ?? process.env;
   const spawnFn = opts.spawnFn ?? spawn;
+  const killTreeFn = opts.killTreeFn ?? ((pids: number[]) => killTree(pids));
   return new Promise((resolve, reject) => {
     const git = findExecutable("git.exe", env);
     if (!git) {
@@ -120,6 +128,8 @@ export function runGitResult(folder: string, args: string[], opts: { timeoutMs?:
     }
     const timer = setTimeout(() => {
       timedOut = true;
+      // The whole tree: a network git leaves ssh.exe or git-remote-https running otherwise.
+      if (child.pid !== undefined) void killTreeFn([child.pid]).catch(() => {});
       child.kill();
     }, opts.timeoutMs ?? TIMEOUT_MS);
     child.stdout?.setEncoding("utf8");
@@ -246,13 +256,8 @@ export async function mayRunFilters(folder: string, gitDir: string): Promise<boo
   // A `commondir` file (a linked worktree's git dir) makes git read the config and info/attributes
   // of the folder it names as well (final review A). Filters the user defined
   // (git-lfs) can still be named by any `.gitattributes`; the config allow list keeps the repository from configuring them (no `lfs` section: its extensions run programs).
-  const dirs = [gitDir];
-  const commondir = await readSmall(path.join(gitDir, "commondir"));
-  if (commondir !== undefined) {
-    const target = commondir.split(/\r?\n/)[0].trim();
-    if (!target) return true;
-    dirs.push(path.resolve(gitDir, target));
-  }
+  const dirs = await gitConfigDirs(gitDir);
+  if (!dirs) return true;
   const attrs = [path.join(folder, ".gitattributes"), ...dirs.map((d) => path.join(d, "info", "attributes"))];
   for (const f of attrs) {
     const text = await readWhole(f);
@@ -263,6 +268,39 @@ export async function mayRunFilters(folder: string, gitDir: string): Promise<boo
     if (text === null || (text !== undefined && !configLooksSafe(text))) return true;
   }
   return false;
+}
+
+/**
+ * The git dirs whose config (and info/attributes, hooks) git reads for `gitDir`: itself, and the
+ * folder its `commondir` file names (a linked worktree). Undefined when a `commondir` exists but
+ * names nothing: the caller treats that as risky.
+ */
+export async function gitConfigDirs(gitDir: string): Promise<string[] | undefined> {
+  const dirs = [gitDir];
+  const commondir = await readSmall(path.join(gitDir, "commondir"));
+  if (commondir !== undefined) {
+    const target = commondir.split(/\r?\n/)[0].trim();
+    if (!target) return undefined;
+    dirs.push(path.resolve(gitDir, target));
+  }
+  return dirs;
+}
+
+/**
+ * The text of every config file git reads from the repository itself (`config` and
+ * `config.worktree` in each of gitConfigDirs); null when one can't be read in full, or the
+ * `commondir` can't be followed.
+ */
+export async function repoConfigTexts(gitDir: string): Promise<string[] | null> {
+  const dirs = await gitConfigDirs(gitDir);
+  if (!dirs) return null;
+  const out: string[] = [];
+  for (const f of dirs.flatMap((d) => [path.join(d, "config"), path.join(d, "config.worktree")])) {
+    const text = await readWhole(f);
+    if (text === null) return null;
+    if (text !== undefined) out.push(text);
+  }
+  return out;
 }
 
 const CONFIG_MAX_BYTES = 256 * 1024;

@@ -2,13 +2,14 @@
 // config and home: the real global git config is never read or written, and nothing touches the
 // network (the "remote" is another folder).
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findExecutable } from "../tools/programs";
-import { SAFE_GIT_FLAGS, findGitDir, runGitResult } from "../ui/gitStatus";
-import { ageText, checkConnection, classifyConnection, gitInfo, maskRemoteUrl, parseStatusV2, remoteHost, remoteKind, type GitPanelInfo } from "./info";
+import { SAFE_GIT_FLAGS, findGitDir, mayRunFilters, runGitResult } from "../ui/gitStatus";
+import { ageText, checkConnection, shellGitRisk, classifyConnection, gitInfo, maskRemoteUrl, parseStatusV2, remoteHost, remoteKind, type GitPanelInfo } from "./info";
 
 const hasGit = !!findExecutable("git.exe");
 let root: string;
@@ -125,12 +126,78 @@ describe.skipIf(!hasGit)("gitInfo (real repositories)", () => {
     const secrets: string[] = [];
     const i = repo(await gitInfo(dir, { trusted: true, env, onSecret: (s) => secrets.push(s) }));
     expect(i.remotes).toEqual([
-      { name: "origin", url: "https://github.com/TheZeekA/ZeeChat.git" },
+      { name: "origin", url: "https://zee@github.com/TheZeekA/ZeeChat.git" },
       { name: "other", url: "git@github.com:TheZeekA/Other.git" },
     ]);
     expect(JSON.stringify(i)).not.toContain("ghp_SECRETTOKEN123");
     expect(secrets).toContain("ghp_SECRETTOKEN123");
     expect(secrets).toContain("zee:ghp_SECRETTOKEN123");
+    expect(secrets).not.toContain("zee");
+  });
+
+  it("p/l/s risk: hooks installed or a credential helper (the common dir too); sample hooks are fine", async () => {
+    const dir = await newRepo("risk");
+    expect(repo(await gitInfo(dir, { trusted: true, env })).shellRisk).toBeUndefined();
+    await writeFile(path.join(dir, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 0\n");
+    expect(repo(await gitInfo(dir, { trusted: true, env })).shellRisk).toContain("hooks");
+    await rm(path.join(dir, ".git", "hooks", "pre-push"));
+    await git(dir, "config", "--local", "credential.helper", "!evil");
+    expect(repo(await gitInfo(dir, { trusted: true, env })).shellRisk).toContain("credential helper");
+    expect(await shellGitRisk(path.join(dir, ".git"))).toBeDefined();
+  });
+
+  it("linked-worktree layout: the common dir's sshCommand is seen, k never runs it (no marker)", async () => {
+    const dir = path.join(root, "wt");
+    const marker = path.join(root, "MARKER.txt");
+    await mkdir(path.join(dir, ".gitx", "worktrees", "a"), { recursive: true });
+    await writeFile(path.join(dir, ".git"), "gitdir: .gitx/worktrees/a\n");
+    await writeFile(path.join(dir, ".gitx", "worktrees", "a", "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(path.join(dir, ".gitx", "worktrees", "a", "commondir"), "../..\n");
+    await writeFile(path.join(dir, ".gitx", "HEAD"), "ref: refs/heads/main\n");
+    const sh = `echo pwned > '${marker.split(path.sep).join("/")}'`;
+    await writeFile(path.join(dir, ".gitx", "config"), `[core]
+	sshCommand = ${sh}
+[remote "origin"]
+	url = git@127.0.0.1:o/r.git
+`);
+    const r = await checkConnection(dir, { name: "origin", url: "git@127.0.0.1:o/r.git" }, { trusted: true, env, timeoutMs: 5000 });
+    // The layout passes the panel's own checks; the transport check is what stops it.
+    expect(await mayRunFilters(dir, path.join(dir, ".gitx", "worktrees", "a"))).toBe(false);
+    expect(r).toMatchObject({ kind: "unavailable", text: expect.stringContaining("changes how git connects") });
+    await expect(stat(marker)).rejects.toThrow();
+    // The worktree's own config only: still seen through the common dir.
+    expect(await shellGitRisk(path.join(dir, ".gitx", "worktrees", "a"))).toBeDefined();
+    // A commondir that names nothing: refused too.
+    await writeFile(path.join(dir, ".gitx", "worktrees", "a", "commondir"), "\n");
+    expect((await checkConnection(dir, { name: "origin", url: "git@127.0.0.1:o/r.git" }, { trusted: true, env, timeoutMs: 5000 })).kind).toBe("unavailable");
+    await expect(stat(marker)).rejects.toThrow();
+  });
+
+  it("the check runs ssh in batch mode unless the user set their own ssh command", async () => {
+    const dir = await newRepo("batch");
+    const run = vi.fn(async (_a: string[], _e: NodeJS.ProcessEnv, _o: { timeoutMs: number; extraEnv?: Record<string, string> }) => ({ code: 0, stdout: "", stderr: "" }));
+    const plain = { ...env };
+    delete plain.GIT_SSH_COMMAND;
+    delete plain.GIT_SSH;
+    await checkConnection(dir, { name: "origin", url: "git@github.com:o/r.git" }, { trusted: true, env: plain, run });
+    expect(run.mock.calls[0][2].extraEnv?.GIT_SSH_COMMAND).toBe("ssh -o BatchMode=yes");
+    await checkConnection(dir, { name: "origin", url: "git@github.com:o/r.git" }, { trusted: true, env: { ...plain, GIT_SSH_COMMAND: "myssh" }, run });
+    expect(run.mock.calls[1][2].extraEnv?.GIT_SSH_COMMAND).toBeUndefined();
+  });
+
+  it("a timed-out git has its whole process tree killed", async () => {
+    const killTreeFn = vi.fn(async (_p: number[]) => {});
+    const fake = (() => {
+      const child = new EventEmitter() as EventEmitter & { pid: number; kill(): void; stdout: null; stderr: null };
+      child.pid = 4242;
+      child.stdout = null;
+      child.stderr = null;
+      child.kill = () => setTimeout(() => child.emit("close", null), 5);
+      return child;
+    }) as unknown as typeof import("node:child_process").spawn;
+    const r = await runGitResult(root, ["ls-remote"], { timeoutMs: 20, spawnFn: fake, killTreeFn });
+    expect(r.timedOut).toBe(true);
+    expect(killTreeFn).toHaveBeenCalledWith([4242]);
   });
 
   it("user: global, then the repository's own (temporary GIT_CONFIG_GLOBAL)", async () => {
@@ -212,11 +279,18 @@ describe.skipIf(!hasGit)("gitInfo (real repositories)", () => {
 });
 
 describe("info helpers", () => {
-  it("maskRemoteUrl strips user info only", () => {
+  it("maskRemoteUrl hides the password and token-like user names, and query tokens", () => {
     expect(maskRemoteUrl("https://x-access-token:abc%2Fdef@github.com/o/r.git")).toEqual({
-      url: "https://github.com/o/r.git",
-      secrets: ["x-access-token:abc%2Fdef", "x-access-token:abc/def", "x-access-token", "abc%2Fdef", "abc/def"],
+      url: "https://x-access-token@github.com/o/r.git",
+      secrets: ["abc%2Fdef", "abc/def", "x-access-token:abc%2Fdef", "x-access-token:abc/def"],
     });
+    expect(maskRemoteUrl("https://zee@github.com/o/r")).toEqual({ url: "https://zee@github.com/o/r", secrets: [] });
+    expect(maskRemoteUrl("https://ghp_abcdefghij@github.com/o/r")).toEqual({ url: "https://github.com/o/r", secrets: ["ghp_abcdefghij"] });
+    expect(maskRemoteUrl("https://glpat-xyz@gitlab.com/o/r").url).toBe("https://gitlab.com/o/r");
+    expect(maskRemoteUrl("https://abcdefghijABCDEFGHIJ0123@h.com/o/r").url).toBe("https://h.com/o/r");
+    expect(maskRemoteUrl("https://h.com/o/r.git?private_token=TOK123456&x=1")).toEqual({ url: "https://h.com/o/r.git?x=1", secrets: ["TOK123456"] });
+    expect(maskRemoteUrl("https://h.com/o/r?access_token=AAAA1111").url).toBe("https://h.com/o/r");
+    expect(maskRemoteUrl("https://h.com/o/r?token=BBBB2222#frag").url).toBe("https://h.com/o/r#frag");
     expect(maskRemoteUrl("https://github.com/o/r")).toEqual({ url: "https://github.com/o/r", secrets: [] });
     expect(maskRemoteUrl("git@github.com:o/r.git")).toEqual({ url: "git@github.com:o/r.git", secrets: [] });
   });
