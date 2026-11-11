@@ -60,6 +60,8 @@ export interface SessionLike {
   readonly instructionFiles?: string[];
   /** `/export`: writes the session as Markdown into the folder; the notice text. */
   exportMarkdown?(): Promise<string>;
+  /** `/compact`: summarises the older turns; the notice text (Esc stops it). */
+  compact?(reason: "manual" | "auto"): Promise<string>;
   /** `@file` mentions resolved for a turn on `model` (default: the session's); see resolveMentions. */
   attach?(paths: string[], model?: ModelRef): Promise<{ parts: Part[]; notices: string[]; labels: string[] }>;
   /** `/undo` and `/redo` (Ctrl+Z on an empty box): `ask` shows a hand-edit question as a prompt. */
@@ -624,6 +626,7 @@ export function App(props: AppProps) {
     undo: () => void undoRedo("undo"),
     redo: () => void undoRedo("redo"),
     exportSession: async () => (await session.current!.exportMarkdown?.()) ?? "Export isn't available here.",
+    compact: async () => (await session.current!.compact?.("manual")) ?? "Compaction isn't available here.",
     commands,
     keys: {
       submit: keyLabel(keybinds.submit.spec),

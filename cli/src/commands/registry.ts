@@ -29,6 +29,8 @@ export interface CommandCtx {
   openSessionPicker(): void;
   /** `/export`: writes the session as Markdown into the folder (asks like an edit); shows the result as a notice. */
   exportSession(): Promise<string>;
+  /** `/compact`: summarises the older turns now; the notice text. Esc stops it. */
+  compact(): Promise<string>;
   /** `/config`: the settings in effect; `reload` reloads them first. */
   showConfig(reload?: boolean): void;
   /** Sends `text` as a user turn, shown in the transcript as `shown`. */
@@ -99,6 +101,7 @@ export function builtinCommands(): CommandDef[] {
     b("undo", "put back the files the agent changed in the last turn, and remove the turn", (_a, ctx) => ctx.undo(), { idle: true }),
     b("redo", "re-apply what /undo took back", (_a, ctx) => ctx.redo(), { idle: true }),
     b("export", "save this session as a Markdown file in the folder", async (_a, ctx) => ctx.notice(await ctx.exportSession()), { idle: true }),
+    b("compact", "summarise the older part of the conversation to free up context", async (_a, ctx) => ctx.notice(await ctx.compact()), { idle: true }),
     b("permissions", "show the permission rules; remove saved ones", (_a, ctx) => ctx.showPermissions()),
     b("theme", "choose the colour theme (previews as you move)", (_a, ctx) => ctx.openThemePicker()),
     b("config", "show the settings in effect; /config reload rereads the files", (a, ctx) => {

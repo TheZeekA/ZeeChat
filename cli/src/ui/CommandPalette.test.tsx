@@ -137,10 +137,10 @@ describe("the palette in the app", () => {
     await tick(20);
     stdin.write("/");
     await tick(30);
-    expect(lastFrame()).toContain("/permissions");
+    expect(lastFrame()).toContain("/compact");
     stdin.write("\x1b");
     await tick(30);
-    expect(lastFrame()).not.toContain("/permissions");
+    expect(lastFrame()).not.toContain("/compact");
     // Esc closed the palette; it didn't stop a turn.
     expect(sessions[0].stop).not.toHaveBeenCalled();
   });
