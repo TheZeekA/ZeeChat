@@ -7,7 +7,7 @@ import path from "node:path";
 import picomatch from "picomatch";
 import { projectFolder } from "../settings/discover";
 import type { SettingsSource } from "../settings/load";
-import { isInside } from "../settings/substitute";
+import { fileRefInside } from "../settings/substitute";
 import type { ZSettings } from "../settings/schema";
 
 export const INSTRUCTIONS_CAP = 32768;
@@ -56,12 +56,19 @@ function gitRoot(folder: string): string {
 const hasMagic = (s: string) => /[*?[\]{}()!]/.test(s);
 
 /** Files matched by one glob, walking only below its static base folder. */
-function expandGlob(pattern: string, baseDir: string): string[] {
+function expandGlob(
+  pattern: string,
+  baseDir: string,
+  /** Checked on the static base before anything is read; false: nothing is walked. */
+  baseOk: (p: string) => boolean,
+  warnings: string[],
+): string[] {
   const abs = path.isAbsolute(pattern) ? pattern : path.join(baseDir, pattern);
   const segs = abs.split(/[\\/]+/);
   const i = segs.findIndex(hasMagic);
-  if (i < 0) return [path.resolve(abs)];
+  if (i < 0) return baseOk(path.resolve(abs)) ? [path.resolve(abs)] : [];
   const base = segs.slice(0, i).join(path.sep) || path.sep;
+  if (!baseOk(path.resolve(base))) return [];
   const rest = segs.slice(i).join("/");
   const match = picomatch(rest, { dot: true, nocase: true });
   const out: string[] = [];
@@ -75,7 +82,10 @@ function expandGlob(pattern: string, baseDir: string): string[] {
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const e of entries) {
-      if (++seen > MAX_WALK) return;
+      if (++seen > MAX_WALK) {
+        if (seen === MAX_WALK + 1) warnings.push(`instructions: ${pattern} matched too many entries; stopped after ${MAX_WALK}`);
+        return;
+      }
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (!SKIP_DIRS.has(e.name)) walk(full);
@@ -96,7 +106,7 @@ export function loadInstructionsSync(opts: LoadInstructionsOptions): LoadedInstr
   const root = gitRoot(folder);
   const rel = (f: string) => {
     const r = path.relative(root, f);
-    return r.startsWith("..") || path.isAbsolute(r) ? f : r;
+    return r.split(/[\/]/)[0] === ".." || path.isAbsolute(r) ? f : r;
   };
   const add = (file: string, label: string) => {
     const key = path.resolve(file).toLowerCase();
@@ -133,10 +143,20 @@ export function loadInstructionsSync(opts: LoadInstructionsOptions): LoadedInstr
         warnings.push(`instructions: URLs are not loaded yet (${entry})`);
         continue;
       }
-      for (const file of expandGlob(entry, baseDir)) {
-        if (s.scope !== "global" && !s.trusted && !isInside(baseDir, file)) {
-          warnings.push(`instructions: ${entry} is outside the project folder and the project isn't trusted; not read`);
-          break;
+      const guarded = s.scope !== "global" && !s.trusted;
+      const outside = () =>
+        warnings.push(`instructions: ${entry} is outside the project folder and the project isn't trusted; not read`);
+      // Untrusted: checked lexically, then through links (real paths), before anything is read.
+      const inside = (p: string) => !guarded || fileRefInside(p, baseDir, baseDir) !== undefined;
+      const baseOk = (p: string) => {
+        if (inside(p)) return true;
+        outside();
+        return false;
+      };
+      for (const file of expandGlob(entry, baseDir, baseOk, warnings)) {
+        if (!inside(file)) {
+          outside();
+          continue;
         }
         if (isFile(file)) add(file, rel(file));
       }
@@ -164,9 +184,10 @@ export function loadInstructionsSync(opts: LoadInstructionsOptions): LoadedInstr
 
   let text = parts.join("\n\n");
   if (Buffer.byteLength(text) > INSTRUCTIONS_CAP) {
-    let cut = Buffer.from(text).subarray(0, INSTRUCTIONS_CAP).toString("utf8");
-    if (cut.endsWith("�")) cut = cut.slice(0, -1);
-    text = `${cut}\n\n${TRUNCATED}`;
+    const marker = `\n\n${TRUNCATED}`;
+    let cut = Buffer.from(text).subarray(0, INSTRUCTIONS_CAP - Buffer.byteLength(marker)).toString("utf8");
+    while (cut.endsWith("�")) cut = cut.slice(0, -1);
+    text = cut + marker;
     warnings.push("instructions: the instruction files are over 32 KB; the rest was cut");
   }
   return { text, files, warnings };

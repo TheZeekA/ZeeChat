@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettingsSource } from "../settings/load";
 import type { ZSettings } from "../settings/schema";
-import { loadInstructions } from "./load";
+import { TRUNCATED, loadInstructions } from "./load";
 
 let tmp: string;
 let data: string;
@@ -118,6 +118,55 @@ describe("loadInstructions", () => {
     expect(Buffer.byteLength(r.text.replace("\n\n[instructions truncated at 32 KB]", ""))).toBeLessThanOrEqual(32768);
     expect(r.warnings.join("\n")).toMatch(/32 KB/);
   });
+
+  it("an untrusted project's junction out of the folder is refused (literal and glob)", async () => {
+    const outside = path.join(tmp, "outside");
+    put(path.join(outside, "secret.md"), "SECRET");
+    fs.symlinkSync(outside, path.join(root, "link"), "junction");
+    const file = path.join(root, ".zeechat", "settings.json");
+    for (const entry of ["link/secret.md", "link/*.md"]) {
+      const r = await run(root, [src("project", file, [entry], false)]);
+      expect(r.text).not.toContain("SECRET");
+      expect(r.warnings.join("\n")).toMatch(/outside/);
+    }
+    const ok = await run(root, [src("project", file, ["link/*.md"], true)]);
+    expect(ok.text).toContain("SECRET");
+  });
+
+  it("an untrusted absolute or .. glob is refused without walking", async () => {
+    const file = path.join(root, ".zeechat", "settings.json");
+    const spy = vi.spyOn(fs, "readdirSync");
+    try {
+      for (const entry of [path.join(tmp, "**", "*.md"), "../**/*.md"]) {
+        const r = await run(root, [src("project", file, [entry], false)]);
+        expect(r.warnings.join("\n")).toMatch(/outside/);
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a multibyte character straddling the cap is dropped whole and the total stays within 32 KB", async () => {
+    put(path.join(root, "AGENTS.md"), "é".repeat(20000));
+    const r = await run(root);
+    expect(r.text).not.toContain("�");
+    expect(Buffer.byteLength(r.text)).toBeLessThanOrEqual(32768);
+    expect(r.text.endsWith(TRUNCATED)).toBe(true);
+  });
+
+  it("glob matches come in a deterministic sorted order", async () => {
+    for (const n of ["c", "a", "b"]) put(path.join(root, "docs", `${n}.md`), n.toUpperCase());
+    const r = await run(root, [src("project", path.join(root, ".zeechat", "settings.json"), ["docs/*.md"])]);
+    expect(r.files.map((f) => path.basename(f))).toEqual(["a.md", "b.md", "c.md"]);
+  });
+
+  it("a file named ..notes.md keeps its relative label", async () => {
+    put(path.join(root, "..notes.md"), "N");
+    const r = await run(root, [src("project", path.join(root, ".zeechat", "settings.json"), ["..notes.md"])]);
+    expect(r.text).toContain("## ..notes.md\n\nN");
+  });
+
 
   it("empty when there is nothing", async () => {
     const r = await run(root);

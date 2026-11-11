@@ -65,7 +65,7 @@ export interface AgentSessionOptions {
    */
   secrets?: Iterable<string>;
   /** Project instructions loaded by the caller (`loadInstructions`); added to the system prompt. */
-  instructions?: { text: string; files: string[] };
+  instructions?: { text: string; files: string[]; warnings?: string[] };
 }
 
 /** Agent-turn options for the runner (see the design: long turns, ended by the user with Esc). */
@@ -113,6 +113,8 @@ export class AgentSession {
   readonly caps: OutputCaps;
   /** The instruction files in the system prompt (the welcome view lists them). */
   readonly instructionFiles: string[];
+  /** Warnings from loading them (shown after /new; the first session's go in the start notices). */
+  readonly instructionWarnings: string[];
 
   private readonly opts: AgentSessionOptions;
   private readonly systemPrompt: string;
@@ -154,6 +156,7 @@ export class AgentSession {
       ...opts.env,
     }, opts.instructions?.text);
     this.instructionFiles = [...(opts.instructions?.files ?? [])];
+    this.instructionWarnings = [...(opts.instructions?.warnings ?? [])];
     // A fresh session (at start and on /new) starts without the last one's session approvals.
     opts.gate.resetSession?.();
     this.gate = this.stoppable(opts.gate);

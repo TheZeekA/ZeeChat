@@ -28,6 +28,8 @@ export interface SessionLike {
   stop(): void;
   setModel(m: ModelRef): void;
   dispose(): Promise<void>;
+  /** Warnings from loading project instructions (shown when a fresh session starts). */
+  readonly instructionWarnings?: string[];
 }
 
 export interface AppProps {
@@ -192,7 +194,7 @@ export function App(props: AppProps) {
     generation.current++;
     void old?.dispose().catch(() => {});
     session.current = props.createSession(model);
-    setEntries([]);
+    setEntries((session.current.instructionWarnings ?? []).map((text) => ({ kind: "notice", id: newId(), text, tone: "warn" })));
     setBusy(false);
     setLive(undefined);
     setTop(null);
