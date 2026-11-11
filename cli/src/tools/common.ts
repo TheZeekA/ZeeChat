@@ -3,6 +3,7 @@
 import type { HostClient } from "../host/client";
 import type { PermissionGate } from "../permissions/types";
 import type { ZSettings } from "../settings/schema";
+import type { SnapshotRecorder } from "../snapshots/recorder";
 
 /** How much tool output reaches the model (settings `tool_output`; spec "Context and compaction"). */
 export interface OutputCaps {
@@ -34,6 +35,8 @@ export interface FileToolDeps {
   permissions: PermissionGate;
   /** Output limits (default: round 1's). */
   caps?: OutputCaps;
+  /** Undo snapshots: edit and write record each file they change. */
+  recorder?: SnapshotRecorder;
 }
 
 /** A string argument, or undefined when absent / not a string. */
