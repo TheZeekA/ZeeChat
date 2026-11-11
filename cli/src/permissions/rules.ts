@@ -5,7 +5,7 @@
 
 import picomatch from "picomatch";
 import type { Effect, ZSettings } from "../settings/schema";
-import { commandName, hasCodeFlag, hasRunnerOption, isBlanketRule, isRuntime, splitCommand, words } from "./match";
+import { commandName, hasCodeFlag, hasGitOutputOption, hasRunnerOption, isBlanketRule, isRuntime, splitCommand, words } from "./match";
 
 export type { Effect };
 
@@ -249,8 +249,8 @@ export function evaluate(tool: RuleTool, subject: string, layers: RuleLayer[], s
   const usable = allows.filter(({ e }) => !isRefusedAllow(e));
   let first: { e: RuleEntry; source: string } | undefined;
   for (const part of parts) {
-    // npm runner options and interpreter code options (`node -e`) always ask.
-    if (hasRunnerOption(part) || hasCodeFlag(part)) return {};
+    // npm runner options, interpreter code options (`node -e`) and git writing to a file always ask.
+    if (hasRunnerOption(part) || hasCodeFlag(part) || hasGitOutputOption(part)) return {};
     const a = usable.find(({ e }) => wildcard(e.pattern, true).test(norm(part)));
     if (!a) return {};
     first ??= a;
