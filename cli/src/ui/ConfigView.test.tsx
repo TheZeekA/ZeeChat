@@ -54,12 +54,21 @@ describe("renderConfig", () => {
   });
 
   it("a value set in both files names only the file it comes from", () => {
-    const global = src("global", "C:\\g.json", { theme: "forest", instructions: ["a.md"] });
-    const project = src("project", "C:\\p\\zeechat-terminal-settings.json", { theme: "ocean", instructions: ["b.md"] });
+    const global = src("global", "C:\\g.json", { theme: "forest", disabled_providers: ["a"] });
+    const project = src("project", "C:\\p\\zeechat-terminal-settings.json", { theme: "ocean", disabled_providers: ["b"] });
     const settings = mergeSettings([DEFAULTS, global.settings, project.settings]);
     const text = renderConfig(settings, [global, project], new Set()).map((l) => plain(l).trimEnd()).join("\n");
     expect(text).toContain('// project: C:\\p\\zeechat-terminal-settings.json\n"theme": "ocean",');
     expect(text).not.toContain("// global: C:\\g.json\n");
+  });
+
+  it("instructions from every file are listed under each file (all of them load)", () => {
+    const global = src("global", "C:\\g.json", { instructions: ["a.md"] });
+    const project = src("project", "C:\\p\\zeechat-terminal-settings.json", { instructions: ["b.md"] });
+    const settings = mergeSettings([DEFAULTS, global.settings, project.settings]);
+    const text = renderConfig(settings, [global, project], new Set()).map((l) => plain(l).trimEnd()).join("\n");
+    expect(text).toContain('// global: C:\\g.json\n"instructions": [\n  "a.md"\n]');
+    expect(text).toContain('// project: C:\\p\\zeechat-terminal-settings.json\n"instructions": [\n  "b.md"\n]');
   });
 });
 
