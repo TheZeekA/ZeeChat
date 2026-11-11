@@ -5,9 +5,10 @@ import { Box, Text, useStdout } from "ink";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveState } from "../../../src/engine/runner";
 import type { Message } from "../../../src/engine/types";
-import type { SessionUi } from "../agent/session";
+import type { SendOptions, SessionUi } from "../agent/session";
+import { builtinCommands, findCommand, helpText, parseCommandLine, resolveModel, type CommandCtx, type CommandDef } from "../commands/registry";
+import { expandTemplate } from "../commands/template";
 import type { ModelRef } from "../config/state";
-import { INIT_PROMPT } from "../instructions/load";
 import type { ListedRule } from "../permissions/gate";
 import { Footer } from "./Footer";
 import { Input } from "./Input";
@@ -24,7 +25,10 @@ export type { ModelChoice } from "./ModelPicker";
 
 /** What the screen needs of an AgentSession. */
 export interface SessionLike {
-  send(text: string, ui: SessionUi): Promise<void>;
+  /** `opts.model`: the model for this one turn only. */
+  send(text: string, ui: SessionUi, opts?: SendOptions): Promise<void>;
+  /** A custom command's `` !`command` ``: the shell tool, asking first; its output or the denial text. */
+  runShell?(command: string): Promise<string>;
   stop(): void;
   setModel(m: ModelRef): void;
   dispose(): Promise<void>;
@@ -50,6 +54,10 @@ export interface AppProps {
   laterNotices?: Promise<string[]>;
   /** `/permissions`: the gate's active rules, and removing a saved one. */
   permissions?: { list(): ListedRule[]; remove(rule: ListedRule): Promise<void> };
+  /** The slash commands: built-ins and custom ones (default: the built-ins). */
+  commands?: CommandDef[];
+  /** A template's `@path`: the file's text to inline (default: left as written, for the model to read). */
+  readMention?(p: string): Promise<string>;
 }
 
 const CTRL_C_MS = 2000;
@@ -57,19 +65,9 @@ const WHEEL_LINES = 3;
 /** Header, three rules and the footer, plus one spare row so Ink never treats the frame as overflowing. */
 const CHROME_ROWS = 6;
 
-export const HELP = [
-  "Commands:",
-  "  /model   choose the model",
-  "  /new     start a fresh session in this folder",
-  "  /init    write an AGENTS.md for this project",
-  "  /permissions  show the permission rules; remove saved ones",
-  "  /help    show this help",
-  "  /exit    quit",
-  "Keys:",
-  "  Enter send · Ctrl+J or a trailing \\ adds a line · Esc stops the reply",
-  "  PgUp/PgDn or the mouse wheel scroll · Tab shows thinking and diffs",
-  "  Ctrl+C twice quits · hold Shift to select text with the mouse",
-].join("\n");
+/** /help with only the built-in commands. */
+export const HELP = helpText(builtinCommands());
+const BUSY = "A reply is still running: wait for it, or press Esc to stop it.";
 
 let nextId = 0;
 const newId = () => `e${++nextId}`;
@@ -122,6 +120,11 @@ export function App(props: AppProps) {
   const [hint, setHint] = useState<string | undefined>(undefined);
   const [inputRows, setInputRows] = useState(1);
   const [overlayRows, setOverlayRows] = useState(1);
+  /** The command palette is open (it has Esc and Tab). */
+  const [palette, setPalette] = useState(false);
+  const commands = useMemo(() => props.commands ?? builtinCommands(), [props.commands]);
+  /** Counts Esc presses: a custom command stopped while its `!`commands run sends nothing. */
+  const stops = useRef(0);
   const ctrlC = useRef(0);
   const hintTimer = useRef<NodeJS.Timeout | undefined>(undefined);
 
@@ -166,21 +169,31 @@ export function App(props: AppProps) {
     });
   }, []);
 
-  /** Sends `text` as a user turn; `shown` (default `text`) is what the transcript shows for it. */
-  const send = (text: string, shown: string = text) => {
-    const gen = generation.current;
-    const mine = () => gen === generation.current;
+  /** Shows `shown` as the user's line and marks the screen busy. */
+  const startUserTurn = (shown: string) => {
     setEntries((es) => [...es, { kind: "user", id: newId(), text: shown }]);
     setTop(null);
     setBusy(true);
+  };
+
+  /** Sends `text` as a user turn; `shown` (default `text`) is what the transcript shows for it. */
+  const send = (text: string, shown: string = text, opts?: SendOptions) => {
+    startUserTurn(shown);
+    turn(text, generation.current, opts);
+  };
+
+  /** Runs the turn for a user line already shown (`gen`: the session it was started in). */
+  const turn = (text: string, gen: number, opts?: SendOptions) => {
+    const mine = () => gen === generation.current;
+    if (!mine()) return;
     const ui: SessionUi = {
       onAssistant: (m) => mine() && upsert(m),
       onToolMessage: () => {},
       onLive: (l) => mine() && setLive({ ...l }),
       onNotice: (t) => mine() && addNotice(t, "warn"),
     };
-    session.current!
-      .send(text, ui)
+    const s = session.current!;
+    (opts ? s.send(text, ui, opts) : s.send(text, ui))
       .catch((e: unknown) => mine() && addNotice(`Error: ${e instanceof Error ? e.message : String(e)}`, "error"))
       .finally(() => {
         if (!mine()) return;
@@ -200,31 +213,91 @@ export function App(props: AppProps) {
     setTop(null);
   };
 
+  /** A template's `` !`command` ``: run through the session's shell tool, shown as a tool line. */
+  const shellForTemplate = async (command: string, mine: () => boolean): Promise<string> => {
+    const id = newId();
+    const call = { type: "tool_call" as const, id, name: "shell", args: { command } };
+    const show = (part: Message["parts"][number]) =>
+      mine() && upsert({ id, conversationId: "", role: "assistant", createdAt: Date.now(), parts: [part] });
+    show({ ...call, status: "running" });
+    const s = session.current!;
+    let result: string;
+    try {
+      result = s.runShell ? await s.runShell(command) : "Error: shell commands can't run here.";
+    } catch (e) {
+      result = `Error: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    show({ ...call, status: result.startsWith("Error:") ? "error" : "done", result });
+    return result;
+  };
+
+  /** A custom command: its template filled in (running its `!` commands first), sent as one turn. */
+  const runTemplate = async (c: CommandDef, args: string) => {
+    const gen = generation.current;
+    const stopped = stops.current;
+    const mine = () => gen === generation.current;
+    startUserTurn(args ? `/${c.name} ${args}` : `/${c.name}`);
+    let model: ModelRef | undefined;
+    if (c.model) {
+      model = resolveModel(models, c.model);
+      if (!model) addNotice(`/${c.name} asks for the model "${c.model}", which isn't available; using the current model.`, "warn");
+    }
+    let text: string;
+    try {
+      text = await expandTemplate(c.template ?? "", args, {
+        folder,
+        readMention: props.readMention ?? (async (p) => (/\s/.test(p) ? `@"${p}"` : `@${p}`)),
+        runShell: (cmd) => (stopped === stops.current ? shellForTemplate(cmd, mine) : Promise.resolve("The user stopped the command.")),
+      });
+    } catch (e) {
+      if (mine()) addNotice(`/${c.name} failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+      text = "";
+    }
+    if (!mine()) return;
+    if (!text || stopped !== stops.current) {
+      setBusy(false);
+      setLive(undefined);
+      return;
+    }
+    turn(text, gen, model ? { model } : undefined);
+  };
+
+  const commandCtx: CommandCtx = {
+    notice: addNotice,
+    openModelPicker: () => setPicker(true),
+    newSession: () => freshSession(),
+    exit: () => onExit(),
+    showPermissions: () => {
+      if (props.permissions) setPermsView(props.permissions.list());
+      else addNotice("Permission rules aren't available here.", "warn");
+    },
+    sendPrompt: (text, shown) => send(text, shown),
+    commands,
+  };
+
   const onSubmit = (raw: string): boolean => {
-    const text = raw.trim();
-    const cmd = /^\/(\w+)$/.exec(text)?.[1]?.toLowerCase();
-    if (cmd) {
-      if (cmd === "init") {
-        // Temporary: Task 7's command registry takes this over.
-        if (busy) {
-          addNotice("A reply is still running: wait for it, or press Esc to stop it.", "warn");
-          return false;
-        }
-        send(INIT_PROMPT, "/init");
-      } else if (cmd === "exit" || cmd === "quit") onExit();
-      else if (cmd === "new") freshSession();
-      else if (cmd === "model") setPicker(true);
-      // Temporary: Task 7's command registry takes this over.
-      else if (cmd === "permissions") {
-        if (props.permissions) setPermsView(props.permissions.list());
-        else addNotice("Permission rules aren't available here.", "warn");
+    const line = parseCommandLine(raw);
+    if (line) {
+      const c = findCommand(commands, line.name);
+      if (!c) {
+        addNotice(`Unknown command /${line.name}. Type /help for the list.`, "warn");
+        return true;
       }
-      else if (cmd === "help") addNotice(HELP);
-      else addNotice(`Unknown command /${cmd}. Type /help for the list.`, "warn");
+      if ((c.idle || c.template !== undefined) && busy) {
+        addNotice(BUSY, "warn");
+        return false;
+      }
+      const failed = (e: unknown) => addNotice(`/${c.name} failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+      try {
+        if (c.run) void Promise.resolve(c.run(line.args, commandCtx)).catch(failed);
+        else if (c.template !== undefined) void runTemplate(c, line.args);
+      } catch (e) {
+        failed(e);
+      }
       return true;
     }
     if (busy) {
-      addNotice("A reply is still running: wait for it, or press Esc to stop it.", "warn");
+      addNotice(BUSY, "warn");
       return false;
     }
     send(raw.replace(/\s+$/, ""));
@@ -275,7 +348,12 @@ export function App(props: AppProps) {
       return;
     }
     if (overlay && !prompt) return;
-    if (k.kind === "escape") session.current!.stop();
+    // The command palette has Esc (closes it) and Tab (completes) while it is open.
+    if (palette && !prompt && (k.kind === "escape" || k.kind === "tab")) return;
+    if (k.kind === "escape") {
+      stops.current++;
+      session.current!.stop();
+    }
     // While a permission prompt is open, PgUp/PgDn scroll its detail instead.
     else if (k.kind === "pageup" && !prompt) scroll(-(viewH - 1));
     else if (k.kind === "pagedown" && !prompt) scroll(viewH - 1);
@@ -359,6 +437,8 @@ export function App(props: AppProps) {
             width={width}
             onSubmit={onSubmit}
             onRows={setInputRows}
+            commands={commands}
+            onPalette={setPalette}
             maxRows={Math.max(1, Math.min(10, rows - CHROME_ROWS - 4))}
             placeholder="Ask anything, or type /help"
           />
