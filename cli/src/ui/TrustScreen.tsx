@@ -5,7 +5,7 @@
 // as a key of its own and a digit only as a single key. Ctrl+C cancels at once.
 
 import { Box } from "ink";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { RiskyPart } from "../trust/risky";
 import { useKeys } from "./keys";
 import { PROMPT_GUARD_MS } from "./PermissionPrompt";
@@ -24,6 +24,8 @@ export interface TrustScreenProps {
   onCancel?(): void;
   width?: number;
   guardMs?: number;
+  /** Told how many rows the screen takes (inside the app, for the layout). */
+  onRows?(rows: number): void;
 }
 
 const OPTIONS: Array<{ value: TrustChoice; label: string }> = [
@@ -33,7 +35,7 @@ const OPTIONS: Array<{ value: TrustChoice; label: string }> = [
 ];
 const DEFAULT = 1;
 
-export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS }: TrustScreenProps) {
+export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 80, guardMs = PROMPT_GUARD_MS, onRows }: TrustScreenProps) {
   const g = useGlyphs();
   const theme = useTheme();
   const [sel, setSel] = useState(DEFAULT);
@@ -77,9 +79,15 @@ export function TrustScreen({ parts, changed, file, onChoice, onCancel, width = 
     lines.push([seg(on ? `${g.marker} ` : "  ", { bold: true }), seg(`${i + 1}. ${o.label}`, on ? { bold: true } : {})]);
   });
 
+  const wrapped = wrapLines(lines, inner);
+  // Two more for the border.
+  useEffect(() => {
+    onRows?.(wrapped.length + 2);
+  }, [wrapped.length, onRows]);
+
   return (
     <Box flexDirection="column" borderStyle="single" borderColor={theme("accent")} paddingX={1} width={width}>
-      {wrapLines(lines, inner).map((l, i) => (
+      {wrapped.map((l, i) => (
         <StyledLine key={i} line={l} />
       ))}
     </Box>

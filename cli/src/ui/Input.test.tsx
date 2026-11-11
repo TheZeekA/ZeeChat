@@ -1,6 +1,7 @@
 import { render } from "ink-testing-library";
 import { describe, expect, it, vi } from "vitest";
 import { Input } from "./Input";
+import { parseKey } from "./keybinds";
 import { tick } from "./testkit";
 
 function setup() {
@@ -159,5 +160,50 @@ describe("Up/Down and the transcript's focus", () => {
     await tick(60);
     expect(onEmptyArrow).not.toHaveBeenCalled();
     expect(onSubmit).toHaveBeenCalledWith(expect.stringMatching(/^@src\/map\.ts\s*$/));
+  });
+});
+
+describe("Input with rebound keys", () => {
+  const bound = (submit: string, newline: string) => {
+    const onSubmit = vi.fn();
+    const r = render(<Input active width={60} onSubmit={onSubmit} keybinds={{ submit: parseKey(submit)!, newline: parseKey(newline)! }} />);
+    return { ...r, onSubmit };
+  };
+
+  it("submit on Ctrl+S: Enter adds a line, Ctrl+S sends", async () => {
+    const { stdin, onSubmit } = bound("ctrl+s", "enter");
+    await tick(10);
+    stdin.write("hi");
+    await tick(40);
+    stdin.write("\r");
+    await tick(40);
+    stdin.write("there");
+    await tick(40);
+    expect(onSubmit).not.toHaveBeenCalled();
+    stdin.write("\x13");
+    await tick();
+    expect(onSubmit).toHaveBeenCalledWith("hi\nthere");
+  });
+
+  it("changing submit keeps paste safety: a pasted line break never sends", async () => {
+    const { stdin, onSubmit, lastFrame } = bound("ctrl+j", "enter");
+    await tick(10);
+    // A paste split by the terminal: text, a lone line feed, more text, all at once.
+    stdin.write("abc");
+    stdin.write("\n");
+    stdin.write("def");
+    await tick();
+    stdin.write("one\ntwo");
+    await tick();
+    stdin.write("\x1b[200~x\ny\n\x1b[201~");
+    await tick();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("def");
+    // A real Ctrl+J keypress on its own sends.
+    await tick(40);
+    stdin.write("\n");
+    await tick();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0]).toContain("abc\ndef");
   });
 });

@@ -453,4 +453,12 @@ describe("Gate with settings rules", () => {
     expect(store.mcpRules(folder)).toEqual([]);
     expect(gate.listRules()).toHaveLength(3);
   });
+
+  it("setLayers replaces the settings rules at once (/config reload)", async () => {
+    const { gate } = await ruleGate([{ source: G, trusted: true, rules: { shell: { "git push*": "deny" } } }]);
+    expect(gate.listRules().map((r) => r.pattern)).toEqual(["git push*"]);
+    gate.setLayers([{ source: G, trusted: true, rules: { fetch_url: "deny" } }]);
+    expect(gate.listRules().map((r) => [r.tool, r.effect])).toEqual([["fetch_url", "deny"]]);
+    expect((await gate.askTool("fetch_url", "https://x")).kind).toBe("deny");
+  });
 });

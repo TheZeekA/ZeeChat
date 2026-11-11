@@ -13,7 +13,7 @@ import { ready as yogaReady } from "yoga-layout";
 import { contextLimitFor } from "../../src/engine/params";
 import { hasMcpServers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
 import { AgentSession } from "./agent/session";
-import { parseArgs, USAGE } from "./args";
+import { parseArgs, USAGE, type Args } from "./args";
 import { loadCommands } from "./commands/registry";
 import { loadConfig, type LoadedConfig } from "./config/load";
 import { agentConvParams, pickModel } from "./config/model";
@@ -24,15 +24,21 @@ import { loadInstructionsSync } from "./instructions/load";
 import { Gate } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
 import { PermissionStore } from "./permissions/store";
+import { globalSettingsPath } from "./settings/discover";
+import { configInit, configPathLines, writeStarter } from "./settings/init";
 import { loadSettings } from "./settings/load";
 import { maskSecrets } from "./settings/mask";
+import { SETTINGS_FILE } from "./settings/schema";
+import { writeThemeSetting } from "./settings/writeTheme";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
-import { checkTrust, effectiveSettings, resolveSettings, untrustedNotices, type TrustAnswer, type TrustCheck } from "./trust/apply";
+import { checkTrust, effectiveSettings, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
 import { openInEditor } from "./trust/open";
 import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
-import { App, type ModelChoice } from "./ui/App";
+import { App, type ConfigControl, type ModelChoice, type ThemeControl } from "./ui/App";
+import { renderConfig } from "./ui/ConfigView";
+import { mouseEnabled, resolveKeybinds } from "./ui/keybinds";
 import { gitStatus } from "./ui/gitStatus";
 import { PromptBridge } from "./ui/promptBridge";
 import { clean } from "./ui/lines";
@@ -44,7 +50,7 @@ import { detectColorDepth, isConhost, type ColorDepth } from "./theme/color";
 import { isExplicitTheme, pickTheme, statusLook, ThemeProvider } from "./theme/context";
 import { wantAsciiGlyphs } from "./theme/glyphs";
 import { loadThemes } from "./theme/load";
-import type { Background } from "./theme/roles";
+import type { Background, Theme } from "./theme/roles";
 import { highlightReport } from "./ui/highlight";
 
 const REINSTALL = "Reinstall ZeeChat if this keeps happening.";
@@ -64,8 +70,12 @@ const delay = (ms: number) =>
 
 // ---- the terminal's modes ----
 
-const MOUSE = process.env.ZEECHAT_MOUSE !== "0";
+/** Mouse-wheel reporting: ZEECHAT_MOUSE until the settings are read, then `tui.mouse` under it. */
+let mouseOn = mouseEnabled(undefined, process.env);
 let screenOn = false;
+
+const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
+const MOUSE_OFF = "\x1b[?1006l\x1b[?1000l";
 
 function writeNow(s: string): void {
   try {
@@ -79,14 +89,21 @@ function enterScreen(): void {
   if (screenOn) return;
   screenOn = true;
   // Alternate screen, cleared; bracketed paste; mouse wheel (SGR) reporting.
-  writeNow("\x1b[?1049h\x1b[2J\x1b[H\x1b[?2004h" + (MOUSE ? "\x1b[?1000h\x1b[?1006h" : ""));
+  writeNow("\x1b[?1049h\x1b[2J\x1b[H\x1b[?2004h" + (mouseOn ? MOUSE_ON : ""));
+}
+
+/** Switches mouse-wheel reporting (now, when the screen is up). */
+function setMouse(on: boolean): void {
+  if (on === mouseOn) return;
+  mouseOn = on;
+  if (screenOn) writeNow(on ? MOUSE_ON : MOUSE_OFF);
 }
 
 /** Restores the terminal (safe to call any number of times, from any exit path). */
 function leaveScreen(): void {
   if (!screenOn) return;
   screenOn = false;
-  writeNow((MOUSE ? "\x1b[?1006l\x1b[?1000l" : "") + "\x1b[?2004l\x1b[?1049l\x1b[?25h");
+  writeNow((mouseOn ? MOUSE_OFF : "") + "\x1b[?2004l\x1b[?1049l\x1b[?25h");
 }
 
 /** The engine must not write over the screen: console output is dropped while it is up. */
@@ -189,6 +206,39 @@ async function checkSettings(folder: string): Promise<number> {
   }
 }
 
+/** `zeechat config init [--project]` and `zeechat config path`: no screen, print and exit. */
+async function configCommand(args: Extract<Args, { kind: "config-init" | "config-path" }>, folder: string): Promise<number> {
+  let host: HostClient;
+  try {
+    host = HostClient.start(hostExePath());
+    setHost(host);
+  } catch (e) {
+    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    return 1;
+  }
+  try {
+    const dataDir = await host.invoke<string>("app_data_dir");
+    const out = (s: string) => process.stdout.write(clean(s) + "\n");
+    if (args.kind === "config-path") {
+      for (const line of await configPathLines({ dataDir, folder, ...(args.config ? { configPath: args.config } : {}) })) out(line);
+      return 0;
+    }
+    const r = await configInit({ dataDir, folder, project: args.project });
+    if (!r.created) {
+      process.stderr.write(`zeechat: ${clean(r.path)} already exists; it was not changed.\n`);
+      return 1;
+    }
+    out(`Wrote ${r.path}`);
+    out(`Every setting in it is a comment until you remove the //; inside zeechat, /config shows what is in effect.`);
+    return 0;
+  } catch (e) {
+    process.stderr.write(`zeechat: ${errText(e)}\n`);
+    return 1;
+  } finally {
+    await Promise.race([host.stop().catch(() => {}), delay(3000)]);
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   // Hidden, for checking a build (only with ZEECHAT_DEV=1): proves the bundled highlighter works
   // inside the SEA.
@@ -211,6 +261,7 @@ async function main(argv: string[]): Promise<number> {
   }
   const folder = process.cwd();
   if (args.kind === "check-settings") return checkSettings(folder);
+  if (args.kind === "config-init" || args.kind === "config-path") return configCommand(args, folder);
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     process.stderr.write("zeechat needs an interactive terminal.\n");
     return 2;
@@ -282,7 +333,13 @@ async function main(argv: string[]): Promise<number> {
   } catch (e) {
     trustNotices.push(`Couldn't read the trusted folders (${errText(e)}); this folder is not trusted this session.`);
   }
-  const resolved = await resolveSettings({ folder, dataDir, flags: { model: args.model } }, trustStore, async (check) => {
+  const settingsOpts = {
+    folder,
+    dataDir,
+    ...(args.config ? { configPath: args.config } : {}),
+    flags: { model: args.model, theme: args.theme },
+  };
+  const resolved = await resolveSettings(settingsOpts, trustStore, async (check) => {
     await yogaReady;
     if (exiting) return "cancel";
     enterScreen();
@@ -292,15 +349,14 @@ async function main(argv: string[]): Promise<number> {
   if (exiting) return exiting;
   if (!resolved) return quit(130, "zeechat: stopped at the trust screen; nothing from the folder's settings was used.");
   trustNotices.push(...resolved.notices);
-  if (resolved.outcome === "safe") {
-    trustNotices.push(
-      `Using safe settings only from ${resolved.check.file}: its allow rules, MCP servers, shell program and env, providers and command agents are skipped.`,
-    );
-  }
-  const loadedSettings = resolved.loaded;
-  // Global file + project file (whole if trusted, else its safe settings) + flags. Later tasks hand
-  // this to the permission gate and the session.
-  const settings = effectiveSettings(loadedSettings);
+  const safeNotice = (file: string) =>
+    `Using safe settings only from ${file}: its allow rules, MCP servers, shell program and env, providers and command agents are skipped.`;
+  if (resolved.outcome === "safe") trustNotices.push(safeNotice(resolved.check.file));
+  // `/config reload` replaces these (see `reload` below).
+  let loadedSettings = resolved.loaded;
+  // Global file + project file (whole if trusted, else its safe settings) + flags.
+  let settings = effectiveSettings(loadedSettings);
+  setMouse(mouseEnabled(settings.tui?.mouse, process.env));
   const origins = settingsOrigins(loadedSettings);
   const masked = (text: string) => maskSecrets(text, loadedSettings.secretValues);
 
@@ -334,11 +390,13 @@ async function main(argv: string[]): Promise<number> {
   } catch (e) {
     notices.push(`Couldn't read the saved shell permissions (${errText(e)}); none apply this session.`);
   }
+  // The shell program is fixed for the run (the gate's PowerShell-only allow rules depend on it).
   const shell = await detectShell(settings.shell?.program);
+  const shellProgram = settings.shell?.program;
   // Each settings file's own rules, with its trust: allow rules count only from trusted files.
-  const ruleLayers: RuleLayer[] = loadedSettings.sources
-    .filter((s) => s.settings.permissions)
-    .map((s) => ({ source: s.path, trusted: s.trusted, rules: s.settings.permissions }));
+  const ruleLayersOf = (loaded: typeof loadedSettings): RuleLayer[] =>
+    loaded.sources.filter((s) => s.settings.permissions).map((s) => ({ source: s.path, trusted: s.trusted, rules: s.settings.permissions }));
+  const ruleLayers = ruleLayersOf(loadedSettings);
   for (const l of ruleLayers) if (l.trusted) notices.push(...validateRules(l));
   // Only PowerShell commands can be allowed without asking (cmd and other shells always ask).
   const gate = new Gate(folder, store, prompts.ask, { layers: ruleLayers, shellFamily: shell.family });
@@ -350,22 +408,27 @@ async function main(argv: string[]): Promise<number> {
   // Slash commands: the project's command files sit with its settings (the trust check's folder);
   // untrusted, they load without their `agent`. Each file's `commands` are passed separately (never
   // the merged view), so a project's entry can't rewrite part of the user's own.
-  const commandsTrusted = resolved.outcome === "trusted";
-  const projectSource = resolved.check.project;
-  const { commands, warnings: commandWarnings } = await loadCommands({
-    folder: resolved.check.folder,
-    dataDir,
-    settings: loadedSettings.sources.find((s) => s.scope === "global")?.settings ?? {},
-    ...(projectSource
-      ? { projectSettings: { path: projectSource.path, settings: projectSource.trusted ? projectSource.settings : safeSettings(projectSource.settings) } }
-      : {}),
-    trusted: commandsTrusted,
-  });
+  const readCommands = (r: ResolvedSettings) => {
+    const projectSource = r.check.project;
+    return loadCommands({
+      folder: r.check.folder,
+      dataDir,
+      settings: r.loaded.sources.find((s) => s.scope === "global")?.settings ?? {},
+      ...(projectSource
+        ? { projectSettings: { path: projectSource.path, settings: projectSource.trusted ? projectSource.settings : safeSettings(projectSource.settings) } }
+        : {}),
+      trusted: r.outcome === "trusted",
+    });
+  };
+  const { commands, warnings: commandWarnings } = await readCommands(resolved);
   notices.push(...commandWarnings.map(masked));
   // Themes: built-in, the user's, the project's (only colours, so trust doesn't matter; files are
   // read only inside the project folder).
-  const { themes, warnings: themeWarnings } = await loadThemes({ dataDir, folder: resolved.check.folder });
+  let { themes, warnings: themeWarnings } = await loadThemes({ dataDir, folder: resolved.check.folder });
   const picked = pickTheme(settings.theme, themes, look.background);
+  /** The theme in effect, and the one `/theme` is previewing. */
+  let activeTheme = picked.theme;
+  let previewTheme: Theme | undefined;
   // Background only assumed and no theme chosen on purpose: status text plain, markers coloured
   // (ruling R13), and once, in conhost, a tip for light consoles.
   const status = statusLook({
@@ -379,7 +442,12 @@ async function main(argv: string[]): Promise<number> {
     void state.markTipShown(LIGHT_CONSOLE_TIP_ID).catch(() => {});
   }
   notices.push(...[...themeWarnings, ...(picked.warning ? [picked.warning] : [])].map(masked));
-  const ascii = wantAsciiGlyphs(settings.tui?.ascii);
+  /** Picking a theme in /theme (or previewing one) is choosing it on purpose: full colours (R13). */
+  let plainStatus = status.plainStatus;
+  let ascii = wantAsciiGlyphs(settings.tui?.ascii);
+  const keyWarnings: string[] = [];
+  const keybinds = resolveKeybinds(settings.keybinds, (w) => keyWarnings.push(w));
+  notices.push(...keyWarnings.map(masked));
   const createSession = (model: ModelRef) => {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
@@ -404,13 +472,119 @@ async function main(argv: string[]): Promise<number> {
   const laterNotices = mcpStart?.then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)));
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
 
+  // ---- /theme ----
+  const findTheme = (name: string) => themes.find((t) => t.name.toLowerCase() === name.toLowerCase());
+  const redraw = () => app?.rerender(tree());
+  const themeControl: ThemeControl = {
+    get names() {
+      return themes.map((t) => t.name);
+    },
+    current: () => activeTheme.name,
+    preview: (name) => {
+      previewTheme = name === undefined ? undefined : findTheme(name);
+      redraw();
+    },
+    pick: async (name) => {
+      const t = findTheme(name);
+      if (!t) return [`No theme named "${name}".`];
+      activeTheme = t;
+      previewTheme = undefined;
+      plainStatus = false;
+      redraw();
+      const file = globalSettingsPath(dataDir);
+      try {
+        await writeThemeSetting(file, t.name);
+      } catch (e) {
+        return [masked(`Theme: ${t.name} for this session; couldn't save it (${errText(e)}).`)];
+      }
+      const out = [`Theme: ${t.name}, saved in ${file}.`];
+      // A project file or --theme sets it too: that one wins here next time.
+      const over = loadedSettings.sources.filter((s) => s.scope !== "global" && s.settings.theme !== undefined && s.settings.theme !== t.name);
+      for (const s of over) out.push(s.scope === "flag" ? `--theme ${s.settings.theme} was given for this run; your setting applies from the next run without it.` : `${s.path} sets "theme": "${s.settings.theme}", which wins in this folder from the next start.`);
+      return out.map(masked);
+    },
+  };
+
+  // ---- /config ----
+  const openAndSay = async (file: string, created: boolean): Promise<string> => {
+    const made = created ? `Created ${file} (a commented starter). ` : "";
+    return (await openInEditor(file))
+      ? `${made}Opened ${file} in your editor; press r here after saving it.`
+      : `${made}Couldn't open an editor; open ${file} yourself, then press r here.`;
+  };
+  let resolvedNow = resolved;
+  const configControl: ConfigControl = {
+    lines: () => renderConfig(settings, loadedSettings.sources, loadedSettings.secretValues),
+    openFile: (file) => openInEditor(file),
+    open: async (which) => {
+      if (which === "global") {
+        const file = globalSettingsPath(dataDir);
+        return masked(await openAndSay(file, await writeStarter(file, "global")));
+      }
+      // The project file in effect (or --config's), else a new one here.
+      const file = resolvedNow.check.project?.path ?? (args.config ? path.resolve(folder, args.config) : path.join(folder, SETTINGS_FILE));
+      return masked(await openAndSay(file, await writeStarter(file, "project")));
+    },
+    reload: async (ask) => {
+      const r = await resolveSettings(settingsOpts, trustStore, ask);
+      if (!r) return { notices: ["Reload stopped; the settings are unchanged."] };
+      const before = settings;
+      resolvedNow = r;
+      loadedSettings = r.loaded;
+      settings = effectiveSettings(loadedSettings);
+      const out: string[] = [...r.notices, ...(r.outcome === "safe" ? [safeNotice(r.check.file)] : []), ...loadedSettings.warnings, ...untrustedNotices(loadedSettings)];
+      // Permission rules: now.
+      const layers = ruleLayersOf(loadedSettings);
+      gate.setLayers(layers);
+      for (const l of layers) if (l.trusted) out.push(...validateRules(l));
+      // Providers: from /new (the desktop's own settings stay as started: the MCP servers are those).
+      let models: ModelChoice[] | undefined;
+      try {
+        const next = await loadConfig(settings, settingsOrigins(loadedSettings));
+        out.push(...next.warnings);
+        if (modelChoices(next).length) {
+          config = { ...next, settings: config.settings };
+          models = modelChoices(config);
+        } else out.push("The reloaded settings leave no models; keeping the providers from before.");
+      } catch (e) {
+        out.push(`Couldn't reread the providers (${errText(e)}); keeping the ones from before.`);
+      }
+      // Commands, themes, keys: now. Instructions: the next session rereads them.
+      const cmds = await readCommands(r);
+      out.push(...cmds.warnings);
+      const th = await loadThemes({ dataDir, folder: r.check.folder });
+      themes = th.themes;
+      out.push(...th.warnings);
+      const p = pickTheme(settings.theme, themes, look.background);
+      if (p.warning) out.push(p.warning);
+      activeTheme = p.theme;
+      previewTheme = undefined;
+      if (isExplicitTheme(loadedSettings.sources.map((s) => s.settings.theme))) plainStatus = false;
+      ascii = wantAsciiGlyphs(settings.tui?.ascii);
+      const kb = resolveKeybinds(settings.keybinds, (w) => out.push(w));
+      setMouse(mouseEnabled(settings.tui?.mouse, process.env));
+      if (settings.shell?.program !== shellProgram) out.push("shell.program changes apply when ZeeChat restarts.");
+      if (JSON.stringify(settings.mcp ?? {}) !== JSON.stringify(before.mcp ?? {})) out.push("MCP server changes apply when ZeeChat restarts.");
+      redraw();
+      return {
+        notices: out.map(masked),
+        summary: "Settings reloaded: permission rules, commands, keys and the look apply now; providers, instructions and shell env from /new.",
+        commands: cmds.commands,
+        ...(models ? { models } : {}),
+        tui: {
+          keybinds: kb,
+          ...(settings.tui?.scroll_speed !== undefined ? { scrollSpeed: settings.tui.scroll_speed } : {}),
+          timestamps: settings.tui?.timestamps ?? false,
+          showThinking: settings.tui?.show_thinking ?? "collapsed",
+          diffStyle: settings.tui?.diff_style ?? "unified",
+        },
+      };
+    },
+  };
+
   // ---- the screen ----
-  await yogaReady;
-  if (exiting) return exiting;
-  enterScreen();
-  muteConsole();
-  app = render(
-    <ThemeProvider theme={picked.theme} depth={look.depth} background={look.background} ascii={ascii} plainStatus={status.plainStatus}>
+  const tree = () => (
+    <ThemeProvider theme={previewTheme ?? activeTheme} depth={look.depth} background={look.background} ascii={ascii} plainStatus={previewTheme ? false : plainStatus}>
       <App
         folder={folder}
         models={models}
@@ -426,13 +600,24 @@ async function main(argv: string[]): Promise<number> {
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
         gitStatus={() => gitStatus(folder, { trusted: gitTrusted })}
-        welcome={{ providers: config.providers.filter((p) => p.origin === "settings").length, ...(mcpNames ? { mcp: mcpNames } : {}) }}
-        showThinking={settings.tui?.show_thinking ?? "collapsed"}
-        diffStyle={settings.tui?.diff_style ?? "unified"}
+        welcome={welcome}
+        showThinking={startTui.show_thinking ?? "collapsed"}
+        diffStyle={startTui.diff_style ?? "unified"}
+        keybinds={keybinds}
+        {...(startTui.scroll_speed !== undefined ? { scrollSpeed: startTui.scroll_speed } : {})}
+        timestamps={startTui.timestamps ?? false}
+        theme={themeControl}
+        config={configControl}
       />
-    </ThemeProvider>,
-    RENDER_OPTIONS,
+    </ThemeProvider>
   );
+  const startTui = settings.tui ?? {};
+  const welcome = { providers: config.providers.filter((p) => p.origin === "settings").length, ...(mcpNames ? { mcp: mcpNames } : {}) };
+  await yogaReady;
+  if (exiting) return exiting;
+  enterScreen();
+  muteConsole();
+  app = render(tree(), RENDER_OPTIONS);
   await app.waitUntilExit();
   return shutdown(0);
 }

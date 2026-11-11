@@ -11,7 +11,8 @@ import { canExpand, toolLines } from "./ToolLine";
 import { GLYPHS, type Glyphs } from "./theme";
 
 export type Entry =
-  | { kind: "user"; id: string; text: string; attachments?: string[] }
+  /** `at`: when sent, shown as `HH:MM` (`tui.timestamps`). */
+  | { kind: "user"; id: string; text: string; attachments?: string[]; at?: number }
   | { kind: "assistant"; id: string; msg: Message }
   | { kind: "notice"; id: string; text: string; tone?: "info" | "warn" | "error" }
   /** A turn the user stopped (Esc). */
@@ -56,10 +57,17 @@ export function expandableBlocks(entries: Entry[], thinking: ThinkingMode): stri
 
 const isOpen = (key: string, thinking: boolean, view: TranscriptView) => (thinking && view.thinking === "expanded") !== view.flipped.has(key);
 
-/** The user's line, then one `📎 src/app.ts (312 lines)` line per `@file` attached to it. */
-function userLines(text: string, attachments: string[], g: Glyphs): Line[] {
+/** `HH:MM`, local time. */
+export const clockTime = (t: number) => {
+  const d = new Date(t);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+
+/** The user's line (after its time, with `at`), then one `📎 src/app.ts (312 lines)` line per `@file` attached to it. */
+function userLines(text: string, attachments: string[], g: Glyphs, at?: number): Line[] {
+  const stamp = at === undefined ? [] : [seg(`${clockTime(at)} `, { dim: true })];
   return [
-    ...text.split("\n").map((l, i) => [i === 0 ? seg(`${g.marker} `, { role: "accent", bold: true }) : seg("  "), seg(clean(l), { role: "user", bold: true })]),
+    ...text.split("\n").map((l, i) => [...(i === 0 ? [...stamp, seg(`${g.marker} `, { role: "accent", bold: true })] : [seg("  ")]), seg(clean(l), { role: "user", bold: true })]),
     ...attachments.map((a) => [seg(`  ${g.attachment} ${clean(a)}`, { dim: true })]),
   ];
 }
@@ -145,7 +153,7 @@ function drawEntry(e: Entry, width: number, view: TranscriptView, g: Glyphs): Dr
   const hl = highlightVersion();
   const raw =
     e.kind === "user"
-      ? userLines(e.text, e.attachments ?? [], g)
+      ? userLines(e.text, e.attachments ?? [], g, e.at)
       : e.kind === "assistant"
         ? assistantLines(e.id, e.msg, width, view, g, focus, pending)
         : e.kind === "stopped"
