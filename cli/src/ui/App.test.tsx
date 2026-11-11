@@ -184,7 +184,8 @@ describe("App", () => {
     const { stdin, lastFrame, sessions, onModelChange } = setup();
     await tick(10);
     await type(stdin, "/model");
-    expect(lastFrame()).toContain("Local/m2");
+    // grouped under the provider's name
+    expect(lastFrame()).toMatch(/Local\s*\n\s*> m1 {2}\(current\)\s*\n {3}m2/);
     stdin.write("\x1b[B");
     await tick(20);
     stdin.write("\r");

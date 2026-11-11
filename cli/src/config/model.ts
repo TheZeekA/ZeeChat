@@ -30,11 +30,31 @@ function fromFlag(cfg: LoadedConfig, flag: string): ModelRef | undefined {
 }
 
 /**
- * Launch model: `--model <provider>/<model>` (undefined when it names nothing known), else the model
- * last used in the terminal, else the desktop default, else the first enabled model.
+ * Launch model: `--model <provider>/<model>` (undefined when it names nothing known), else the
+ * settings files' `model`, else the model last used in the terminal, else the desktop default,
+ * else the first enabled model. A settings `model` that names nothing available (its provider was
+ * hidden, skipped or not trusted) falls through, with one `notice` saying so.
  */
-export function pickModel(cfg: LoadedConfig, state: CliState, flag?: string): ModelRef | undefined {
+export function pickModel(cfg: LoadedConfig, state: CliState, flag?: string, notice?: (text: string) => void): ModelRef | undefined {
   if (flag !== undefined) return fromFlag(cfg, flag);
+  const wanted = cfg.settingsModel;
+  if (wanted) {
+    const found = fromFlag(cfg, wanted.name);
+    if (found) return found;
+    const next = fallback(cfg, state);
+    if (next && notice) notice(`Model "${wanted.name}" from ${wanted.source} isn't available; using ${modelName(cfg, next)}.`);
+    return next;
+  }
+  return fallback(cfg, state);
+}
+
+/** `<provider name>/<model id>` for messages. */
+export function modelName(cfg: LoadedConfig, ref: ModelRef): string {
+  const p = cfg.providers.find((x) => x.cfg.id === ref.providerId)?.cfg;
+  return `${p?.name || ref.providerId}/${ref.modelId}`;
+}
+
+function fallback(cfg: LoadedConfig, state: CliState): ModelRef | undefined {
   const last = state.lastModel;
   const fromState = has(cfg, last?.providerId, last?.modelId);
   if (fromState) return fromState;
