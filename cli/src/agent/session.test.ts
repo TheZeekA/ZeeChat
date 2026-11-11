@@ -519,7 +519,7 @@ describe("AgentSession", () => {
     const { run, seen } = fakeRunTurn();
     const s = session({ runTurn: run, config: two });
     const blind = await s.attach(["a.txt", "p.png"]);
-    expect(blind.labels).toEqual(["a.txt (1 lines)"]);
+    expect(blind.labels).toEqual(["a.txt (1 line)"]);
     expect(blind.notices).toEqual(["@p.png is an image, and this model can't see images; not attached"]);
     const eyes = await s.attach(["p.png"], { providerId: "p", modelId: "eyes" });
     expect(eyes.parts[0]).toMatchObject({ type: "image", mime: "image/png" });
