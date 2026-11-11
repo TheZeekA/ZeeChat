@@ -16,6 +16,9 @@ import { findMentions } from "../mentions/resolve";
 import { AUTO_NEEDS_TRUST, type ListedRule } from "../permissions/gate";
 import type { DiffStyle } from "./Diff";
 import { forgetFiles, mentionText } from "./FilePicker";
+import { COMMIT_PROMPT, GITIGNORE_PROMPT, PLAN_REFUSAL, connectCommand, pullCommand, pushCommand, reconnectPlan, userCommands } from "../git/actions";
+import type { ConnectionResult, GitPanelInfo, GitRemote } from "../git/info";
+import { GitView, type GitAction } from "./GitView";
 import { Footer } from "./Footer";
 import type { GitInfo } from "./gitStatus";
 import { Header, agentRole } from "./Header";
@@ -110,6 +113,8 @@ export interface AppProps {
   readMention?(p: string): Promise<string>;
   /** The `@` file picker's source: the folder, the host for `fs_glob`, and what read rules hide. */
   files?: { root: string; host: Pick<HostClient, "invoke">; hidden?(abs: string): boolean };
+  /** `/git`: the repository panel's rows, the connection check, and whether Git Credential Manager is there. */
+  git?: GitControl;
   /** The folder's git branch and state for the header, read at start and after each turn. */
   gitStatus?(): Promise<GitInfo | undefined>;
   /** The welcome view's extras: settings-file providers, and the MCP servers once started. */
@@ -140,6 +145,13 @@ export interface AppProps {
   };
   /** The transcript to start with (`-c` / `--session`: the resumed session's). */
   initialEntries?: Entry[];
+}
+
+/** What `/git` needs: read-only git in the folder (hardened; see git/info.ts). */
+export interface GitControl {
+  info(): Promise<GitPanelInfo>;
+  check(remote: GitRemote): Promise<ConnectionResult>;
+  hasCredentialManager(): Promise<boolean>;
 }
 
 /** What `/theme` can do: the themes, the one in effect, a live preview, and keeping one. */
@@ -254,6 +266,8 @@ export function App(props: AppProps) {
   const [picker, setPicker] = useState(false);
   /** `/permissions` open: the rules it lists. */
   const [permsView, setPermsView] = useState<ListedRule[] | undefined>(undefined);
+  /** `/git` open: its rows (undefined while read) and, after `i`, the .gitignore offer. */
+  const [gitView, setGitView] = useState<{ info?: GitPanelInfo; offer?: "gitignore" } | undefined>(undefined);
   /** `/sessions` open: the folder's sessions. */
   const [sessionList, setSessionList] = useState<SessionMeta[] | undefined>(undefined);
   const [hint, setHint] = useState<string | undefined>(undefined);
@@ -289,6 +303,7 @@ export function App(props: AppProps) {
           setPicker(false);
           setPermsView(undefined);
           setSessionList(undefined);
+          setGitView(undefined);
           // The theme picker closes as if Esc was pressed: back to the theme in effect.
           if (themeOpen.current) {
             themeOpen.current = false;
@@ -527,7 +542,7 @@ export function App(props: AppProps) {
   };
 
   /** A template's `` !`command` ``: run through the session's shell tool, shown as a tool line. */
-  const shellForTemplate = async (command: string, mine: () => boolean): Promise<string> => {
+  const shellForTemplate = async (command: string, mine: () => boolean, display: (s: string) => string = (t) => t): Promise<string> => {
     const id = newId();
     const call = { type: "tool_call" as const, id, name: "shell", args: { command } };
     const show = (part: Message["parts"][number]) =>
@@ -540,7 +555,7 @@ export function App(props: AppProps) {
     } catch (e) {
       result = `Error: ${e instanceof Error ? e.message : String(e)}`;
     }
-    show({ ...call, status: result.startsWith("Error:") ? "error" : "done", result });
+    show({ ...call, status: result.startsWith("Error:") ? "error" : "done", result: display(result) });
     return result;
   };
 
@@ -650,7 +665,121 @@ export function App(props: AppProps) {
   /** Shift+Tab: the next primary agent, build and plan first, wrapping round. */
   const nextAgentName = primaries.length ? primaries[(primaries.findIndex((a) => a.name === agentName) + 1) % primaries.length].name : "build";
 
+  // ---- /git ----
+  /** Bumped each time the panel opens: a slow read for an older one is dropped. */
+  const gitSeq = useRef(0);
+  const openGit = (offer?: "gitignore") => {
+    const api = props.git;
+    if (!api) return addNotice("The git panel isn't available here.", "warn");
+    const seq = ++gitSeq.current;
+    setGitView({ ...(offer ? { offer } : {}) });
+    api.info().then(
+      (info) => seq === gitSeq.current && setGitView((v) => (v ? { ...v, info } : v)),
+      (e: unknown) => {
+        if (seq !== gitSeq.current) return;
+        setGitView(undefined);
+        addNotice(`Couldn't read the repository: ${e instanceof Error ? e.message : String(e)}`, "error");
+      },
+    );
+  };
+
+  /** Runs `commands` one after another through the session's shell tool (each asked about), shown as tool lines; stops at the first that fails. True when all succeeded. */
+  const gitShell = async (commands: string[]): Promise<boolean> => {
+    const gen = generation.current;
+    const stopped = stops.current;
+    const mine = () => gen === generation.current;
+    setBusy(true);
+    let ok = true;
+    try {
+      for (const c of commands) {
+        if (stopped !== stops.current) {
+          ok = false;
+          break;
+        }
+        const r = await shellForTemplate(c, mine, (t) => (props.mask ? props.mask(t) : t));
+        if (!/^Exit code: 0\b/.test(r)) {
+          ok = false;
+          break;
+        }
+      }
+    } finally {
+      if (mine()) {
+        setBusy(false);
+        refreshGit();
+      }
+    }
+    return ok && stopped === stops.current && mine();
+  };
+
+  const gitAction = async (a: GitAction) => {
+    const info = gitView?.info;
+    gitSeq.current++;
+    setGitView(undefined);
+    if (agentName === "plan" && a.kind !== "check") return addNotice(PLAN_REFUSAL, "warn");
+    if (busy && a.kind !== "check") return addNotice(BUSY, "warn");
+    const failed = (e: unknown) => addNotice(`/git: ${e instanceof Error ? e.message : String(e)}`, "error");
+    switch (a.kind) {
+      case "commit":
+        return send(COMMIT_PROMPT, "/git commit");
+      case "gitignore":
+        return send(GITIGNORE_PROMPT, "/git .gitignore");
+      case "push":
+      case "pull": {
+        if (!info) return;
+        const r = a.kind === "push" ? pushCommand(info) : pullCommand(info);
+        if ("error" in r) return addNotice(r.error, "warn");
+        await gitShell([r.command]);
+        return;
+      }
+      case "connect": {
+        if (!info) return;
+        const r = connectCommand(info, a.url);
+        addNotice(r.replaces ? "origin exists: changing its URL (git remote set-url)." : "Adding the remote origin (git remote add).");
+        await gitShell([r.command]);
+        return;
+      }
+      case "init":
+        if (await gitShell(["git init"])) openGit("gitignore");
+        return;
+      case "user":
+        await gitShell(userCommands(a.name, a.email, a.global));
+        return;
+      case "check": {
+        const api = props.git;
+        if (!api) return;
+        addNotice(`Checking the connection to ${a.remote.name}…`);
+        try {
+          const r = await api.check(a.remote);
+          addNotice(r.text, r.kind === "connected" ? "info" : "warn");
+        } catch (e) {
+          failed(e);
+        }
+        return;
+      }
+      case "reconnect": {
+        const api = props.git;
+        if (!api) return;
+        let gcm = false;
+        try {
+          gcm = await api.hasCredentialManager();
+        } catch {
+          gcm = false;
+        }
+        const plan = reconnectPlan(a.remote, gcm);
+        if (plan.kind === "explain") return addNotice(plan.text, "warn");
+        addNotice(
+          plan.via === "github"
+            ? "Signing in to GitHub with Git Credential Manager: it opens its own sign-in window. Press k afterwards in /git to check."
+            : `Fetching from ${a.remote.name} so Git Credential Manager can ask you to sign in (nothing is changed). Press k afterwards in /git to check.`,
+        );
+        await gitShell([plan.command]);
+        return;
+      }
+    }
+  };
+
   const commandCtx: CommandCtx = {
+    openGit: () => openGit(),
     switchAgent,
     listAgents: () => addNotice(`Agents: ${primaries.map((a) => a.name).join(", ")}. In use: ${agentName}.`),
     notice: addNotice,
@@ -804,7 +933,7 @@ export function App(props: AppProps) {
   };
 
   // ---- layout and scrolling ----
-  const overlay = picker || sessionList !== undefined || permsView !== undefined || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
+  const overlay = picker || sessionList !== undefined || permsView !== undefined || gitView !== undefined || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
   // The working line has its own row under the transcript (own ticker); not while a prompt or overlay is open.
   const showStatus = busy && !prompt && !overlay;
@@ -983,6 +1112,21 @@ export function App(props: AppProps) {
               );
             }}
             onClose={() => setPermsView(undefined)}
+            onRows={setOverlayRows}
+          />
+        )}
+        {gitView && !prompt && !picker && !sessionList && !permsView && (
+          <GitView
+            info={gitView.info}
+            {...(gitView.offer ? { offer: gitView.offer } : {})}
+            plan={agentName === "plan"}
+            busy={busy}
+            width={width}
+            onAction={(a) => void gitAction(a)}
+            onClose={() => {
+              gitSeq.current++;
+              setGitView(undefined);
+            }}
             onRows={setOverlayRows}
           />
         )}
