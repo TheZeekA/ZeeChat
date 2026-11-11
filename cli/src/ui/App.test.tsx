@@ -963,6 +963,32 @@ describe("App: theme, config, keybinds and tui settings", () => {
       expect(remove).not.toHaveBeenCalled();
     });
 
+    it("picking the session that is already open closes the picker with a notice and opens nothing", async () => {
+      const fresh = { ...fakeSession(), id: "old1" };
+      const open = vi.fn(async () => opened("m1"));
+      const { stdin, lastFrame } = render(
+        <App
+          folder="C:\\p"
+          models={MODELS}
+          initialModel={MODEL}
+          createSession={() => fresh}
+          prompts={new PromptBridge()}
+          contextLimit={() => undefined}
+          onExit={() => {}}
+          sessions={{ list: async () => [meta("old1", "Earlier work")], open, remove: vi.fn(async () => {}) }}
+        />,
+      );
+      await tick(10);
+      stdin.write("\x12");
+      await tick(60);
+      stdin.write("\r");
+      await tick(80);
+      expect(open).not.toHaveBeenCalled();
+      expect(fresh.dispose).not.toHaveBeenCalled();
+      expect(lastFrame()).toContain("That session is already open.");
+      expect(lastFrame()).not.toContain("Earlier work");
+    });
+
     it("picking a session while a reply is running shows the busy notice and stays", async () => {
       let finish = () => {};
       const slow = {

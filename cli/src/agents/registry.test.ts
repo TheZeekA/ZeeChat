@@ -96,6 +96,25 @@ describe("loadAgents", () => {
     expect(warnings.some((w) => w.includes("badperm.md") && w.includes('"permissions"'))).toBe(true);
   });
 
+  it("an agent file's permission tool names: any case is the tool; a misspelled one is warned about", async () => {
+    const file = path.join(projectDir(), "careful.md");
+    await put(file, '---\npermissions: {"shel": {"rm *": "deny"}, "Edit": "deny", "bash": "ask"}\n---\nX\n');
+    const { agents, warnings } = await load({ trusted: false });
+    expect(agents.find((a) => a.name === "careful")?.permissions).toEqual({ edit: "deny" });
+    expect(warnings).toEqual([
+      `${file}: permissions: "shel" is not a tool (shell, edit, write, read, mcp, fetch_url, web_search); its rules are ignored. Did you mean "shell"?`,
+      `${file}: permissions: "bash" is not a tool (shell, edit, write, read, mcp, fetch_url, web_search); its rules are ignored. Did you mean "shell"?`,
+    ]);
+  });
+
+  it("a settings agent's misspelled permission tool is warned about where the settings file is loaded", async () => {
+    // loadSettings checks `agents.<name>.permissions` like `permissions` (see load.test.ts); what
+    // reaches loadAgents is already keyed by tool, so nothing is lost or warned twice here.
+    const { agents, warnings } = await load({ settings: { agents: { s: { permissions: { shell: { "rm *": "deny" } } } } } });
+    expect(agents.find((a) => a.name === "s")?.permissions).toEqual({ shell: { "rm *": "deny" } });
+    expect(warnings).toEqual([]);
+  });
+
   it("project agent replaces the user's of the same name when trusted", async () => {
     await put(path.join(globalDir(), "helper.md"), "---\ndescription: mine\n---\nUser prompt\n");
     await put(path.join(projectDir(), "helper.md"), "---\ndescription: theirs\n---\nProject prompt\n");

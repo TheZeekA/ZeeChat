@@ -775,11 +775,69 @@ describe("AgentSession", () => {
       });
       await s.send("one", recordingUi().ui);
       await s.send("two", recordingUi().ui);
-      expect(seen[1].messages.map((m) => m.role)).toEqual(["user", "user"]);
+      // Roles keep alternating (llama-server chat templates refuse two user messages in a row).
+      expect(seen[1].messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+      expect(seen[1].messages[1].parts).toEqual([{ type: "text", text: "(This reply was cut off: the context window was full.)" }]);
       expect(JSON.stringify(seen[1].messages)).not.toContain("The context is full.");
       // the transcript (and the saved file) keep it
       expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
       expect(await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8")).toContain("The context is full.");
+      await s.dispose();
+    });
+
+    it("an engine overflow summary is saved masked", async () => {
+      const s = session({
+        runTurn: async (d) => {
+          await d.onSummary?.({ text: "the key is sk-test, remember it", throughId: d.messages[0].id, createdAt: 1 });
+          const m: Message = {
+            id: "a1",
+            conversationId: d.conv.id,
+            role: "assistant",
+            createdAt: 2,
+            parentId: d.messages[d.messages.length - 1].id,
+            parts: [{ type: "text", text: "ok" }],
+          };
+          d.onAssistant(m);
+          await d.persist(m);
+          return m;
+        },
+      });
+      await s.send("one", recordingUi().ui);
+      await s.dispose();
+      const saved = await fs.readFile(path.join(sessionDir(dataDir, folder), `${s.id}.json`), "utf8");
+      expect(saved).toContain("the key is ");
+      expect(saved).not.toContain("sk-test");
+    });
+
+    it("an overflow reply that made tool calls keeps them after the cut-off text", async () => {
+      const seen: RunnerDeps[] = [];
+      const s = session({
+        runTurn: async (d) => {
+          seen.push(d);
+          const first = seen.length === 1;
+          const m: Message = {
+            id: `a${seen.length}`,
+            conversationId: d.conv.id,
+            role: "assistant",
+            createdAt: 2,
+            parentId: d.messages[d.messages.length - 1].id,
+            parts: first
+              ? [
+                  { type: "text", text: "partial" },
+                  { type: "tool_call", id: "c1", name: "read", args: {}, status: "done" },
+                ]
+              : [{ type: "text", text: "fine" }],
+            ...(first ? { meta: { finishReason: "context_overflow", error: "too long" } } : {}),
+          } as Message;
+          d.onAssistant(m);
+          await d.persist(m);
+          return m;
+        },
+      });
+      await s.send("one", recordingUi().ui);
+      await s.send("two", recordingUi().ui);
+      expect(seen[1].messages[1].parts.map((p) => p.type)).toEqual(["text", "tool_call"]);
+      expect(JSON.stringify(seen[1].messages)).not.toContain("partial");
       await s.dispose();
     });
   });
