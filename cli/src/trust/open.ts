@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { findProgram, systemRoot } from "../tools/programs";
 
 /** The editor and its arguments: `code --new-window`, or a quoted path with arguments after it. */
 export function editorCommand(file: string, env: NodeJS.ProcessEnv): { cmd: string; args: string[] } {
@@ -26,27 +27,8 @@ export function editorCommand(file: string, env: NodeJS.ProcessEnv): { cmd: stri
   return { cmd, args: [...rest.split(/\s+/).filter(Boolean), file] };
 }
 
-const isFile = (p: string) => {
-  try {
-    return fs.statSync(p).isFile();
-  } catch {
-    return false;
-  }
-};
-
-/** `cmd` as a file: as given when it has a folder, else on PATH; tried with each PATHEXT extension. */
-export function findProgram(cmd: string, env: NodeJS.ProcessEnv): string | undefined {
-  const exts = ["", ...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)];
-  // Only absolute PATH entries: a relative one (".") would search the project folder.
-  const dirs = /[\\/]/.test(cmd) ? [""] : (env.PATH ?? env.Path ?? "").split(path.delimiter).filter((d) => d && path.isAbsolute(d));
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const p = dir ? path.join(dir, cmd + ext) : cmd + ext;
-      if (isFile(p)) return p;
-    }
-  }
-  return undefined;
-}
+/** `cmd` as an absolute file (absolute PATH folders only; a relative path is never resolved). */
+export { findProgram };
 
 export interface LaunchSpec {
   cmd: string;
@@ -62,7 +44,7 @@ export interface LaunchSpec {
 /** Characters cmd.exe treats specially even inside an argument Node did not quote. */
 const CMD_META = /[&|<>^%!"()]/;
 
-const windowsDir = (env: NodeJS.ProcessEnv) => env.SystemRoot || env.windir || "C:\\Windows";
+const windowsDir = (env: NodeJS.ProcessEnv) => systemRoot(env);
 
 /** A folder a project cannot write to: `%SystemRoot%\System32`. */
 export function safeDir(env: NodeJS.ProcessEnv): string {
@@ -90,7 +72,7 @@ export function launchSpec(cmd: string, args: string[], env: NodeJS.ProcessEnv):
   if (/\.(cmd|bat)$/i.test(found)) {
     if ([found, ...args].some((a) => CMD_META.test(a))) return undefined;
     const line = [found, ...args].map((a) => `"${a}"`).join(" ");
-    return { cmd: env.ComSpec || path.join(cwd, "cmd.exe"), args: ["/d", "/s", "/c", `"${line}"`], cwd, verbatim: true };
+    return { cmd: env.ComSpec && path.isAbsolute(env.ComSpec) ? env.ComSpec : path.join(cwd, "cmd.exe"), args: ["/d", "/s", "/c", `"${line}"`], cwd, verbatim: true };
   }
   return { cmd: found, args, cwd };
 }

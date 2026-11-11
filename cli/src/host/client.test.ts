@@ -165,6 +165,9 @@ describe("hostExePath", () => {
     try {
       process.env.ZEECHAT_HOST = "C:\\x\\host.exe";
       expect(hostExePath()).toBe("C:\\x\\host.exe");
+      // Always absolute (R19): a relative value is the user's own path from here, never a PATH search.
+      process.env.ZEECHAT_HOST = "src-tauri\\target\\debug\\zeechat-host.exe";
+      expect(hostExePath()).toBe(path.resolve("src-tauri\\target\\debug\\zeechat-host.exe"));
       delete process.env.ZEECHAT_HOST;
       expect(hostExePath()).toBe(path.join(path.dirname(process.execPath), "zeechat-host.exe"));
     } finally {

@@ -10,6 +10,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Tool } from "../../../src/engine/tools/types";
 import { shellFamilyOf, type ShellFamily } from "../permissions/gate";
+import { findExecutable, system32 } from "./programs";
 import { denialText, type PermissionGate } from "../permissions/types";
 import { DEFAULT_OUTPUT_CAPS, errMessage, intArg, strArg } from "./common";
 
@@ -55,54 +56,55 @@ const CLOSE_GRACE_MS = 1_000;
 /** After a kill, the longest wait for the pipes to close before giving up on them. */
 const FORCE_FINISH_MS = 2_000;
 
-async function findOnPath(file: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const pathVar = env.PATH ?? env.Path ?? "";
-  for (const dir of pathVar.split(";")) {
-    const d = dir.trim().replace(/^"(.*)"$/, "$1");
-    if (!d) continue;
-    const exe = path.join(d, file);
-    try {
-      if ((await fs.stat(exe)).isFile()) return exe;
-    } catch {
-      /* not here */
-    }
-  }
-  return undefined;
-}
-
-const systemRoot = (env: NodeJS.ProcessEnv) => env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows";
-
 /** Where Windows PowerShell 5.1 lives (it ships with Windows). */
-export const windowsPowerShellPath = (env: NodeJS.ProcessEnv = process.env) =>
-  path.join(systemRoot(env), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+export const windowsPowerShellPath = (env: NodeJS.ProcessEnv = process.env) => system32(path.join("WindowsPowerShell", "v1.0", "powershell.exe"), env);
+
+/** `taskkill.exe` by full path: a bare name would run a `taskkill.exe` planted in the project folder. */
+export const taskkillPath = (env: NodeJS.ProcessEnv = process.env) => system32("taskkill.exe", env);
+
+/** The shell could not be found (by absolute path): zeechat refuses to start rather than guess. */
+export class ShellNotFoundError extends Error {}
+
+const exists = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
 
 async function windowsPowerShell(env: NodeJS.ProcessEnv): Promise<DetectedShell> {
   const builtin = windowsPowerShellPath(env);
-  try {
-    await fs.access(builtin);
-    return { exe: builtin, name: "Windows PowerShell 5.1", family: "powershell" };
-  } catch {
-    return { exe: "powershell.exe", name: "Windows PowerShell 5.1", family: "powershell" };
-  }
+  if (await exists(builtin)) return { exe: builtin, name: "Windows PowerShell 5.1", family: "powershell" };
+  throw new ShellNotFoundError(`Windows PowerShell was not found at ${builtin}; set shell.program to the full path of a shell.`);
 }
 
+const notFound = (p: string) =>
+  new ShellNotFoundError(
+    `shell.program "${p}" was not found. A program name is looked up only in the PATH's absolute folders (never the project folder); use a full path otherwise.`,
+  );
+
 /**
- * The shell for settings `shell.program`: `pwsh` (PowerShell 7 from the PATH), `powershell`
- * (Windows PowerShell 5.1), `cmd`, or a path to an exe (its family from its file name). Unset:
- * `pwsh.exe` when it is on the PATH, otherwise Windows PowerShell 5.1 (round 1).
+ * The shell for settings `shell.program`, always as an absolute path (ruling R19): `pwsh` (PowerShell
+ * 7 from the PATH), `powershell` (Windows PowerShell 5.1), `cmd` (System32's), a program name (found
+ * in the PATH's absolute folders, never the project folder), or a full path (its family from its file
+ * name). Unset: `pwsh.exe` when it is on the PATH, otherwise Windows PowerShell 5.1 (round 1). Throws
+ * ShellNotFoundError when nothing is found.
  */
 export async function detectShell(program?: string, env: NodeJS.ProcessEnv = process.env): Promise<DetectedShell> {
   const p = program?.trim();
   if (!p) {
-    const pwsh = await findOnPath("pwsh.exe", env);
+    const pwsh = findExecutable("pwsh.exe", env);
     return pwsh ? { exe: pwsh, name: "PowerShell 7", family: "powershell" } : windowsPowerShell(env);
   }
-  const lower = p.toLowerCase();
-  if (lower === "pwsh") return { exe: (await findOnPath("pwsh.exe", env)) ?? "pwsh.exe", name: "PowerShell 7", family: "powershell" };
-  if (lower === "powershell") return windowsPowerShell(env);
-  if (lower === "cmd") return { exe: path.join(systemRoot(env), "System32", "cmd.exe"), name: "cmd.exe", family: "cmd" };
   const base = path.win32.basename(p);
   const family = shellFamilyOf(base);
+  const hasFolder = /[\\/]/.test(p);
+  if (!hasFolder) {
+    const lower = base.toLowerCase().replace(/\.exe$/, "");
+    if (lower === "cmd") return { exe: system32("cmd.exe", env), name: "cmd.exe", family: "cmd" };
+    if (lower === "powershell") return windowsPowerShell(env);
+    const found = findExecutable(p, env);
+    if (!found) throw notFound(p);
+    if (lower === "pwsh") return { exe: found, name: "PowerShell 7", family: "powershell" };
+    return { exe: found, name: base, family: "other" };
+  }
+  // A relative path would be read against the project folder.
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(p)) throw notFound(p);
   if (family === "powershell") return { exe: p, name: /^pwsh(\.exe)?$/i.test(base) ? "PowerShell 7" : "Windows PowerShell 5.1", family };
   return { exe: p, name: family === "cmd" ? "cmd.exe" : base, family };
 }
@@ -217,11 +219,16 @@ class Output {
 }
 
 /** Kills each process and everything it started, and waits for taskkill to finish. */
-export function killTree(pids: number[]): Promise<void> {
+export function killTree(pids: number[], spawnFn: typeof spawn = spawn): Promise<void> {
   if (pids.length === 0) return Promise.resolve();
   return new Promise((resolve) => {
     const args = ["/T", "/F", ...pids.flatMap((p) => ["/PID", String(p)])];
-    const k = spawn("taskkill", args, { windowsHide: true, stdio: "ignore" });
+    let k: ChildProcess;
+    try {
+      k = spawnFn(taskkillPath(), args, { windowsHide: true, stdio: "ignore" });
+    } catch {
+      return resolve();
+    }
     k.on("error", () => resolve());
     k.on("close", () => resolve());
   });
@@ -338,7 +345,9 @@ export function createShellTool(deps: ShellToolDeps): Tool {
   const maxOutput = deps.maxOutputChars ?? DEFAULT_OUTPUT_CAPS.shellChars;
   const notes = shellNotes(family, which);
   // Listing processes to reap orphans needs PowerShell, whatever shell runs the commands.
-  const lister = family === "powershell" ? deps.shell.exe : windowsPowerShellPath();
+  // Every program by absolute path (R19): a bare name would be looked up in the project folder first.
+  const exe = path.win32.isAbsolute(deps.shell.exe) ? deps.shell.exe : findExecutable(deps.shell.exe);
+  const lister = family === "powershell" && exe ? exe : windowsPowerShellPath();
   const env = deps.env && Object.keys(deps.env).length ? mergeEnv(process.env, deps.env) : undefined;
   return {
     definition: {
@@ -366,7 +375,8 @@ export function createShellTool(deps: ShellToolDeps): Tool {
       const signal = ctx.signal;
       if (signal?.aborted) return "Stopped by the user";
 
-      const line = commandLine(family, deps.shell.exe, command, which);
+      if (!exe) return `Error: the shell ${deps.shell.exe} was not found on the PATH (only its absolute folders are searched); set shell.program to a full path.`;
+      const line = commandLine(family, exe, command, which);
       if ("error" in line) return line.error;
       try {
         if (!(await fs.stat(deps.root)).isDirectory()) return `Error: the project folder ${deps.root} is not a folder`;
@@ -384,12 +394,12 @@ export function createShellTool(deps: ShellToolDeps): Tool {
         const childEnv = line.env ? mergeEnv(env ?? process.env, line.env) : env;
         const opts: SpawnOptions = { cwd: deps.root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...(childEnv ? { env: childEnv } : {}) };
         // Verbatim: Node would otherwise quote the cmd line again; argv[0] is then quoted by hand.
-        if (line.verbatim) Object.assign(opts, { windowsVerbatimArguments: true, argv0: `"${deps.shell.exe}"` });
-        child = spawn(deps.shell.exe, line.args, opts);
+        if (line.verbatim) Object.assign(opts, { windowsVerbatimArguments: true, argv0: `"${exe}"` });
+        child = spawn(exe, line.args, opts);
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
         if (code === "ENAMETOOLONG" || code === "E2BIG") return tooLong(command);
-        return `Error: could not start ${deps.shell.exe}: ${errMessage(e)}`;
+        return `Error: could not start ${exe}: ${errMessage(e)}`;
       }
 
       return new Promise<string>((resolve) => {
@@ -464,7 +474,7 @@ export function createShellTool(deps: ShellToolDeps): Tool {
           if (settled) return;
           settled = true;
           cleanup();
-          resolve(`Error: could not start ${deps.shell.exe}: ${errMessage(e)}`);
+          resolve(`Error: could not start ${exe}: ${errMessage(e)}`);
         });
         child.on("exit", (code) => {
           exitCode = code ?? 1;
