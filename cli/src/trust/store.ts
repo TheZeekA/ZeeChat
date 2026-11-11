@@ -87,13 +87,19 @@ export class TrustStore {
     return this.changedSince(folder, parts).length === 0 ? "trusted" : "changed";
   }
 
+  /**
+   * Records the folder's parts. The file is read again first and merged, so folders another
+   * zeechat trusted meanwhile are kept.
+   */
   async trust(folder: string, parts: RiskyPart[]): Promise<void> {
-    this.data[folderKey(folder)] = {
-      hash: partsHash(parts),
-      parts: parts.map(({ kind, label, key }) => ({ kind, label, key })),
-    };
-    const text = JSON.stringify(this.data, null, 2) + "\n";
-    const run = this.writing.then(() => writeFileAtomic(this.file, text));
+    const key = folderKey(folder);
+    const entry: Entry = { hash: partsHash(parts), parts: parts.map(({ kind, label, key: k }) => ({ kind, label, key: k })) };
+    this.data[key] = entry;
+    const run = this.writing.then(async () => {
+      await this.load();
+      this.data = { ...this.data, [key]: entry };
+      await writeFileAtomic(this.file, JSON.stringify(this.data, null, 2) + "\n");
+    });
     this.writing = run.catch(() => {});
     await run;
   }

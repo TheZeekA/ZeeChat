@@ -17,6 +17,12 @@ const isFile = (p: string) =>
     () => false,
   );
 
+/** The project folder for a project settings file (`<folder>\.zeechat\settings.json` → `<folder>`). */
+export function projectFolder(settingsFile: string): string {
+  const dir = path.dirname(path.resolve(settingsFile));
+  return path.basename(dir).toLowerCase() === ".zeechat" ? path.dirname(dir) : dir;
+}
+
 /** The global settings file for a data dir (`<data dir>\cli\zeechat-terminal-settings.json`). */
 export const globalSettingsPath = (dataDir: string) => path.join(dataDir, "cli", SETTINGS_FILE);
 
