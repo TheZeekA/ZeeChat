@@ -1917,6 +1917,10 @@ MCP changes in a settings file apply only after restarting `zeechat`. All server
 
 It was started with its input or output redirected (piped, or from a script). Run it directly in Windows Terminal, PowerShell or a Command Prompt window. The `--help`, `--version` and `config` commands work without an interactive terminal.
 
+### `Error: The model returned an empty reply.`
+
+The model ended its turn with no text and no further steps, usually right after reading files (Claude does this now and then). ZeeChat already asks it once more to carry on from the tool results before showing this, so seeing it means the retry came back empty too. Send your message again, or ask it to continue. When the reply ended for an unusual reason, the error names it, for example `(stop reason: refusal)`: the model declined; rephrase the request.
+
 ### `zeechat: could not start zeechat-host.exe (…)` / `Reinstall ZeeChat if this keeps happening.`
 
 The terminal's backend program, `zeechat-host.exe`, must be next to `zeechat.exe`. Reinstall ZeeChat. The same advice follows `couldn't read ZeeChat's settings` and `the backend stopped`.
