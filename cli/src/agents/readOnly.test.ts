@@ -3,7 +3,7 @@ import { isReadOnlyCommand, PLAN_SHELL_REFUSAL } from "./readOnly";
 
 describe("isReadOnlyCommand", () => {
   it("allows commands on the plan list, any case, with arguments", () => {
-    for (const c of ["git status", "GIT Status -s", "git diff HEAD~1 -- src", "git log --oneline -5", "dir", "dir src", "Get-ChildItem -Recurse", "get-content README.md", "git status; git diff"]) {
+    for (const c of ["git diff -w", "Get-Content 'my file.txt' -Tail 5", "git status", "GIT Status -s", "git diff HEAD~1 -- src", "git log --oneline -5", "dir", "dir src", "Get-ChildItem -Recurse", "get-content README.md", "git status; git diff"]) {
       expect(isReadOnlyCommand(c), c).toBe(true);
     }
   });
@@ -21,6 +21,15 @@ describe("isReadOnlyCommand", () => {
       "Get-Content $(Remove-Item x)",
       "git diff --output=patch.txt",
       "git log --output patch.txt",
+      'git diff "--output=src/main.ts"',
+      "git log '--output=x' -1",
+      'git log "--output"=x',
+      "git diff --output x",
+      "git diff --outp=x",
+      'git log "-p"',
+      "Get-Content a.log -Wait",
+      'Get-Content a.log "-Wait"',
+      "Get-Content a.log -wai",
       "",
       "   ",
     ]) {

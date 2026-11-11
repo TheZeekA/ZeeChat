@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasCodeFlag, isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
+import { hasCodeFlag, hasGitOutputOption, isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
 
 const rules = ["npm test", "git status"];
 
@@ -223,5 +223,27 @@ describe("quotes inside option words", () => {
     for (const cmd of ["deno eval x", "deno repl", `deno "eval" x`, "bun repl"]) expect(hasCodeFlag(cmd), cmd).toBe(true);
     expect(hasCodeFlag("deno run main.ts")).toBe(false);
     expect(isAllowed("deno eval x", ["deno eval"])).toBe(false);
+  });
+});
+
+describe("git options that write a file", () => {
+  const writing = [
+    "git diff --output=src/main.ts",
+    'git diff "--output=src/main.ts"',
+    "git log '--output=x' -1",
+    'git log "--output"=x',
+    "git diff --output x",
+    "git diff --OUT=x",
+    "git format-patch --output-directory out",
+    "git.exe diff --output=x",
+  ];
+  it("are found with quotes removed and long-option abbreviations", () => {
+    for (const cmd of writing) expect(hasGitOutputOption(cmd), cmd).toBe(true);
+    for (const cmd of ["git diff", "git log --oneline -5", "git diff -w", "git log --ours", "node --output=x a.js"]) expect(hasGitOutputOption(cmd), cmd).toBe(false);
+  });
+
+  it("are never allowed by a saved approval", () => {
+    for (const cmd of writing.slice(0, 5)) expect(isAllowed(cmd, ["git diff", "git log"]), cmd).toBe(false);
+    expect(isAllowed("git diff HEAD", ["git diff"])).toBe(true);
   });
 });

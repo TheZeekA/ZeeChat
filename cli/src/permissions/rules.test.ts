@@ -289,3 +289,13 @@ describe("quoted code options under accepted allow rules", () => {
     }
   });
 });
+
+describe("git output options", () => {
+  it("a git part writing a file is never allowed by an allow rule", () => {
+    const layers = [layer({ shell: { "git diff*": "allow", "git log*": "allow" } })];
+    for (const cmd of ['git diff "--output=src/main.ts"', "git log '--output=x' -1", "git diff --output x", 'git log "--output"=x']) {
+      expect(evaluate("shell", cmd, layers, true), cmd).toEqual({});
+    }
+    expect(evaluate("shell", "git diff HEAD", layers, true).effect).toBe("allow");
+  });
+});

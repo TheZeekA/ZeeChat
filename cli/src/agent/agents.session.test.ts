@@ -288,6 +288,40 @@ describe("AgentSession with agents", () => {
     await s.dispose();
   });
 
+  it("a turn that ends after a newer session took over the gate leaves the newer session's agent rules", async () => {
+    const { gate } = await realGate([]);
+    const agents = [...builtinAgents(), custom({ name: "strict", permissions: { fetch_url: "deny" } }), custom({ name: "other", permissions: { web_search: "deny" } })];
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const run = async (deps: RunnerDeps): Promise<Message> => {
+      await held;
+      return fakeRunTurn().run(deps);
+    };
+    const old = session({ agents, agent: "strict", gate, runTurn: run, disposeTimeoutMs: 10 });
+    const turn = old.send("hi", recordingUi().ui);
+    await new Promise((r) => setTimeout(r, 20));
+    await old.dispose();
+    const fresh = session({ agents, agent: "other", gate });
+    release();
+    await turn;
+    expect((await gate.askTool("fetch_url", "https://x")).kind).toBe("allow");
+    expect((await gate.askTool("web_search", "q")).kind).toBe("deny");
+    // the old session's setAgent no longer moves the gate either
+    old.setAgent("strict");
+    expect((await gate.askTool("fetch_url", "https://x")).kind).toBe("allow");
+    await fresh.dispose();
+  });
+
+  it("plan keeps no lsp_* tool that isn't on its list", () => {
+    // Read-only LSP tools join PLAN_TOOLS by name when they exist; nothing is let in by prefix.
+    const s = session({ agents: builtinAgents(), agent: "plan" });
+    const fake = { definition: { name: "lsp_rename", description: "", parameters: { type: "object", properties: {} } }, run: async () => "" };
+    (s as unknown as { baseTools: unknown[] }).baseTools.push(fake);
+    const tools = (s as unknown as { tools(): { definition: { name: string } }[] }).tools();
+    expect(tools.map((t) => t.definition.name)).not.toContain("lsp_rename");
+    return s.dispose();
+  });
+
   it("max_steps reaches the runner as maxToolRounds; temperature reaches conv params", async () => {
     const { run, seen } = fakeRunTurn();
     const agents = [...builtinAgents(), custom({ name: "short", maxSteps: 3, temperature: 0.1 })];
