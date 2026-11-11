@@ -45,4 +45,15 @@ describe("expandTemplate", () => {
     expect(d.runShell).not.toHaveBeenCalled();
     expect(d.readMention).not.toHaveBeenCalled();
   });
+
+  it("@$1 and @$ARGUMENTS read the path the user typed", async () => {
+    const readMention = vi.fn(async (p: string) => `<file path="${p}">contents</file>`);
+    const d = deps({ readMention });
+    expect(await expandTemplate("Read @$1.", "src/x.ts", d)).toBe('Read <file path="src/x.ts">contents</file>.');
+    expect(await expandTemplate("Read @$ARGUMENTS", "a.ts", d)).toBe('Read <file path="a.ts">contents</file>');
+    expect(readMention.mock.calls.map((c) => c[0])).toEqual(["src/x.ts", "a.ts"]);
+    // No argument: nothing to read.
+    expect(await expandTemplate("Read @$1 now", "", d)).toBe("Read @ now");
+    expect(readMention).toHaveBeenCalledTimes(2);
+  });
 });

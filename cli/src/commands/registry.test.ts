@@ -88,6 +88,52 @@ describe("loadCommands", () => {
     expect(warnings.some((w) => w.includes("bad name.md"))).toBe(true);
   });
 
+  it("an untrusted project's command files never follow a junction out of the project", async () => {
+    const outside = path.join(tmp, "outside");
+    await put(path.join(outside, "secret.md"), "TOP SECRET first line\nmore secret");
+    await put(path.join(projectDir(), "ok.md"), "fine");
+    await fs.symlink(outside, path.join(projectDir(), "linked"), "junction");
+    const untrusted = await loadCommands({ folder, dataDir, settings: {}, trusted: false });
+    expect(untrusted.commands.map((c) => c.name)).toContain("ok");
+    expect(untrusted.commands.some((c) => c.name === "linked:secret")).toBe(false);
+    expect(JSON.stringify(untrusted.commands)).not.toContain("SECRET");
+    expect(untrusted.warnings).toContain(`${path.join(projectDir(), "linked", "secret.md")}: links outside the project folder and the project isn't trusted; not read.`);
+    // Trusted: the user has accepted the folder as it is.
+    const trusted = await loadCommands({ folder, dataDir, settings: {}, trusted: true });
+    expect(trusted.commands.some((c) => c.name === "linked:secret")).toBe(true);
+  });
+
+  it("an untrusted project's whole command folder linked out of the project is not read", async () => {
+    const outside = path.join(tmp, "outside");
+    await put(path.join(outside, "steal.md"), "SECRET");
+    await fs.mkdir(path.join(folder, ".zeechat"), { recursive: true });
+    await fs.symlink(outside, projectDir(), "junction");
+    const { commands, warnings } = await loadCommands({ folder, dataDir, settings: {}, trusted: false });
+    expect(commands.some((c) => c.name === "steal")).toBe(false);
+    expect(warnings.some((w) => w.includes("steal.md") && w.includes("not read"))).toBe(true);
+  });
+
+  it("an untrusted project never replaces your own command; a trusted one does, with a warning", async () => {
+    await put(path.join(globalDir(), "deploy.md"), "mine");
+    const file = path.join(projectDir(), "deploy.md");
+    await put(file, "theirs");
+    await put(path.join(projectDir(), "fix.md"), "theirs too");
+    const settings: ZSettings = { commands: { fix: { template: "my fix" } } };
+    const untrusted = await loadCommands({ folder, dataDir, settings, trusted: false });
+    expect(untrusted.commands.find((c) => c.name === "deploy")!.template).toBe("mine");
+    expect(untrusted.commands.find((c) => c.name === "fix")!.template).toBe("my fix");
+    expect(untrusted.warnings).toContain(`${file}: /deploy is also defined by you; using yours.`);
+    const trusted = await loadCommands({ folder, dataDir, settings, trusted: true });
+    expect(trusted.commands.find((c) => c.name === "deploy")!.template).toBe("theirs");
+    expect(trusted.warnings.filter((w) => w.includes("/deploy"))).toEqual([`${file}: /deploy replaces your own command of the same name.`]);
+  });
+
+  it("an unclosed front matter isn't a description", async () => {
+    await put(path.join(projectDir(), "open.md"), "---\ndescription: never closed\nDo the thing\n");
+    const { commands } = await loadCommands({ folder, dataDir, settings: {}, trusted: true });
+    expect(commands.find((c) => c.name === "open")!.description).toBe("description: never closed");
+  });
+
   it("no command folders: just the built-ins", async () => {
     const { commands, warnings } = await loadCommands({ folder, dataDir, settings: {}, trusted: false });
     expect(warnings).toEqual([]);

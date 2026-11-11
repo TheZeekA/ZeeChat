@@ -242,7 +242,7 @@ export function App(props: AppProps) {
       model = resolveModel(models, c.model);
       if (!model) addNotice(`/${c.name} asks for the model "${c.model}", which isn't available; using the current model.`, "warn");
     }
-    let text: string;
+    let text: string | undefined;
     try {
       text = await expandTemplate(c.template ?? "", args, {
         folder,
@@ -251,10 +251,11 @@ export function App(props: AppProps) {
       });
     } catch (e) {
       if (mine()) addNotice(`/${c.name} failed: ${e instanceof Error ? e.message : String(e)}`, "error");
-      text = "";
+      text = undefined;
     }
     if (!mine()) return;
-    if (!text || stopped !== stops.current) {
+    if (text !== undefined && !text.trim() && stopped === stops.current) addNotice(`/${c.name} is empty.`, "warn");
+    if (!text?.trim() || stopped !== stops.current) {
       setBusy(false);
       setLive(undefined);
       return;
