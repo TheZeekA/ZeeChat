@@ -14,7 +14,7 @@ import { contextLimitFor } from "../../src/engine/params";
 import { hasMcpServers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE, type Args } from "./args";
-import { loadAgents } from "./agents/registry";
+import { checkDefaultAgent, loadAgents } from "./agents/registry";
 import { loadCommands } from "./commands/registry";
 import { loadConfig, type LoadedConfig } from "./config/load";
 import { agentConvParams, modelName, pickModel, smallModelOf } from "./config/model";
@@ -508,6 +508,9 @@ async function main(argv: string[]): Promise<number> {
   const firstAgents = await readAgents(resolved);
   let agents = firstAgents.agents;
   notices.push(...firstAgents.warnings.map(masked));
+  // An unknown default_agent is said now (not with the first turn), and the session starts in build.
+  const defaultAgentWarning = checkDefaultAgent(agents, settings.default_agent).warning;
+  if (defaultAgentWarning) notices.push(masked(defaultAgentWarning));
   // Themes: built-in, the user's, the project's (only colours, so trust doesn't matter; files are
   // read only inside the project folder).
   let { themes, warnings: themeWarnings } = await loadThemes({ dataDir, folder: resolved.check.folder });
@@ -549,7 +552,7 @@ async function main(argv: string[]): Promise<number> {
       ...(small ? { smallModel: small } : {}),
       // A resumed session restores its own agent (passing one would override it); a new one starts
       // in the screen's agent, else `default_agent`.
-      ...(resumed ? { resume: resumed } : agent ? { agent } : {}),
+      ...(resumed ? { resume: resumed } : { agent: agent ?? checkDefaultAgent(agents, settings.default_agent).agent }),
     });
     sessions.add(s);
     return s;
@@ -677,6 +680,8 @@ async function main(argv: string[]): Promise<number> {
       const ags = await readAgents(r);
       out.push(...ags.warnings);
       agents = ags.agents;
+      const dw = checkDefaultAgent(agents, settings.default_agent).warning;
+      if (dw) out.push(dw);
       const th = await loadThemes({ dataDir, folder: r.check.folder });
       themes = th.themes;
       out.push(...th.warnings);

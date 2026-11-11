@@ -70,3 +70,11 @@ describe("welcome tips", () => {
     expect(lines.join("\n")).toContain("Shift+Tab plan mode");
   });
 });
+
+describe("welcome agent key", () => {
+  it("shows the bound agent_cycle key", () => {
+    const lines = welcomeLines({ width: 100, model: "m", folder: "C:\p", extras: NONE, agentKey: "Ctrl+Y" }, GLYPHS.fancy).map(plain).join("\n");
+    expect(lines).toContain("Ctrl+Y plan mode");
+    expect(lines).not.toContain("Shift+Tab");
+  });
+});
