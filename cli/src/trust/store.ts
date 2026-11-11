@@ -16,9 +16,10 @@ interface Entry {
   parts: RiskyPart[];
 }
 
-const KINDS = new Set(["allow-rule", "mcp-server", "shell", "command-agent", "provider", "plugin", "lsp", "formatter"]);
+const KINDS = new Set(["allow-rule", "mcp-server", "shell", "command-agent", "provider", "plugin", "lsp", "formatter", "substitution"]);
 
-const partId = (p: RiskyPart) => `${p.key}\n${p.label}`;
+/** What trust compares: the part's id (hash of key and unmasked label), else its key and label. */
+export const partId = (p: RiskyPart) => p.id ?? `${p.key}\n${p.label}`;
 
 export function partsHash(parts: RiskyPart[]): string {
   const ids = parts.map(partId).sort();
@@ -30,7 +31,8 @@ const isPart = (v: unknown): v is RiskyPart =>
   typeof v === "object" &&
   KINDS.has((v as RiskyPart).kind) &&
   typeof (v as RiskyPart).key === "string" &&
-  typeof (v as RiskyPart).label === "string";
+  typeof (v as RiskyPart).label === "string" &&
+  ((v as RiskyPart).id === undefined || typeof (v as RiskyPart).id === "string");
 
 export class TrustStore {
   private data: Record<string, Entry> = {};
@@ -93,7 +95,7 @@ export class TrustStore {
    */
   async trust(folder: string, parts: RiskyPart[]): Promise<void> {
     const key = folderKey(folder);
-    const entry: Entry = { hash: partsHash(parts), parts: parts.map(({ kind, label, key: k }) => ({ kind, label, key: k })) };
+    const entry: Entry = { hash: partsHash(parts), parts: parts.map(({ kind, label, key: k, id }) => (id ? { kind, label, key: k, id } : { kind, label, key: k })) };
     this.data[key] = entry;
     const run = this.writing.then(async () => {
       await this.load();

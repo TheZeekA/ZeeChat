@@ -256,7 +256,12 @@ describe("resolveSettings", () => {
     );
     const first = asker(["trust"]);
     await resolveSettings(opts({ GH_TOKEN: "ghp_secret_1", ZC_SHELL: "pwsh" }), store, first.ask);
-    expect(first.seen[0].parts.map((p) => p.label)).toEqual(['MCP server "gh": gh-mcp --token {env:GH_TOKEN}', "shell program: {env:ZC_SHELL}"]);
+    expect(first.seen[0].parts.map((p) => p.label)).toEqual([
+      'MCP server "gh": gh-mcp --token {env:GH_TOKEN}',
+      "shell program: {env:ZC_SHELL}",
+      "uses {env:GH_TOKEN} in mcp.servers.gh.command[2]",
+      "uses {env:ZC_SHELL} in shell.program",
+    ]);
     const trustFile = await fs.readFile(path.join(dataDir, "cli", "trust.json"), "utf8");
     expect(trustFile).not.toContain("ghp_secret_1");
 
@@ -265,6 +270,46 @@ describe("resolveSettings", () => {
     expect(second.seen).toEqual([]);
     expect(r?.outcome).toBe("trusted");
     expect(effectiveSettings(r!.loaded).mcp?.servers?.gh.command).toEqual(["gh-mcp", "--token", "ghp_other_2"]);
+  });
+
+  it("{env:} anywhere, or {file:} outside the folder, is a part to trust (R5)", async () => {
+    await write(path.join(folder, "in.txt"), "paper");
+    await write(path.join(root, "out.txt"), "outside-value");
+    await write(projectFile(), '{ "model": "{env:OPENAI_MODEL}", "theme": "{file:in.txt}", "small_model": "{file:../out.txt}" }');
+    const env = { OPENAI_MODEL: "p/m" };
+
+    const untrusted = await checkTrust(await load(env), folder, store);
+    expect(untrusted.status).toBe("untrusted");
+    expect(untrusted.parts.map((p) => [p.kind, p.label])).toEqual([
+      ["substitution", "uses {env:OPENAI_MODEL} in model"],
+      ["substitution", "uses {file:../out.txt} in small_model"],
+    ]);
+
+    const safe = await resolveSettings(opts(env), store, asker(["safe"]).ask);
+    expect(effectiveSettings(safe!.loaded)).toMatchObject({ model: "", theme: "paper", small_model: "" });
+    expect(safe!.loaded.warnings).toEqual([
+      `${projectFile()}: {env:OPENAI_MODEL} is used only after you trust this folder`,
+      `${projectFile()}: {file:../out.txt} is outside this folder and is used only after you trust it`,
+    ]);
+
+    const trusted = await resolveSettings(opts(env), store, asker(["trust"]).ask);
+    expect(effectiveSettings(trusted!.loaded)).toMatchObject({ model: "p/m", theme: "paper", small_model: "outside-value" });
+    expect(trusted!.loaded.warnings).toEqual([]);
+  });
+
+  it("which values are secrets (they differ before and after trust) never makes a part look changed", async () => {
+    // The base_url literal happens to equal a header value read from outside the folder after trust.
+    await write(path.join(root, "hdr.txt"), "abcd1234");
+    await write(
+      projectFile(),
+      JSON.stringify({ providers: { p: { kind: "openai", base_url: "https://h.example/abcd1234", headers: { X: "{file:../hdr.txt}" }, models: ["m"] } } }),
+    );
+    const first = asker(["trust"]);
+    const r = await resolveSettings(opts(), store, first.ask);
+    expect(first.seen).toHaveLength(1);
+    expect(r?.outcome).toBe("trusted");
+    expect(r!.check.parts.find((p) => p.kind === "provider")?.label).toBe('provider "p": https://h.example/••••');
+    expect(first.seen[0].parts.find((p) => p.kind === "provider")?.label).toBe('provider "p": https://h.example/abcd1234');
   });
 
   it("when only command files are risky, Show the file opens the commands folder", async () => {

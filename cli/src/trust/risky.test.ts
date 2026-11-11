@@ -112,7 +112,21 @@ describe("riskyParts", () => {
       providers: { p: { kind: "openai", base_url: "https://x.example/ghp_live_value", models: [] } },
     };
     const parts = await riskyParts(project, folder, { raw, secrets: new Set(["ghp_live_value"]) });
-    expect(parts.map((p) => p.label)).toEqual(['MCP server "gh": gh-mcp --token {env:GH_TOKEN}', 'provider "p": https://x.example/••••']);
+    expect(parts.map((p) => p.label)).toEqual([
+      'MCP server "gh": gh-mcp --token {env:GH_TOKEN}',
+      'provider "p": https://x.example/••••',
+      "uses {env:GH_TOKEN} in mcp.servers.gh.command[2]",
+    ]);
+    // Masking is for display only: the id is the same whatever is masked.
+    const unmasked = await riskyParts(project, folder, { raw });
+    expect(unmasked[1].label).toBe('provider "p": https://x.example/ghp_live_value');
+    expect(unmasked.map((p) => p.id)).toEqual(parts.map((p) => p.id));
+  });
+
+  it("plugins are fingerprinted by their numeric index like other paths", async () => {
+    const a = await riskyParts({ plugins: ["a.js"] }, folder, { raw: { plugins: ["a.js"] }, fileDigests: { '["plugins",0]': "d1" } });
+    const b = await riskyParts({ plugins: ["a.js"] }, folder, { raw: { plugins: ["a.js"] }, fileDigests: { '["plugins",0]': "d2" } });
+    expect(a[0].key).not.toBe(b[0].key);
   });
 });
 

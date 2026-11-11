@@ -10,7 +10,7 @@ import { loadSettings, type LoadedSettings, type LoadOptions, type SettingsSourc
 import { mergeSettings } from "../settings/merge";
 import { DEFAULTS, type ZSettings } from "../settings/schema";
 import { PROJECT_COMMANDS_DIR, riskyParts, safeSettings, type RiskyPart } from "./risky";
-import type { TrustStatus, TrustStore } from "./store";
+import { partId, type TrustStatus, type TrustStore } from "./store";
 
 export { projectFolder };
 
@@ -38,6 +38,7 @@ export async function checkTrust(loaded: LoadedSettings, folder: string, store: 
     raw: project?.raw,
     fileDigests: project?.fileDigests,
     secrets: loaded.secretValues,
+    file: project?.path,
   });
   const status = store.status(root, parts);
   const onlyCommandFiles = parts.length > 0 && parts.every((p) => p.key.startsWith("command-file:"));
@@ -109,6 +110,6 @@ export async function resolveSettings(
 }
 
 function sameParts(a: RiskyPart[], b: RiskyPart[]): boolean {
-  const ids = (x: RiskyPart[]) => x.map((p) => `${p.key}\n${p.label}`).sort().join("\n\n");
+  const ids = (x: RiskyPart[]) => x.map(partId).sort().join("\n\n");
   return ids(a) === ids(b);
 }

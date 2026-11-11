@@ -10,17 +10,36 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { NOT_YET_SUBSTITUTED } from "../settings/load";
 import type { ZSettings } from "../settings/schema";
+import { fileRefInside } from "../settings/substitute";
 
-export type RiskyKind = "allow-rule" | "mcp-server" | "shell" | "command-agent" | "provider" | "plugin" | "lsp" | "formatter";
+export type RiskyKind =
+  | "allow-rule"
+  | "mcp-server"
+  | "shell"
+  | "command-agent"
+  | "provider"
+  | "plugin"
+  | "lsp"
+  | "formatter"
+  | "substitution";
 
 export interface RiskyPart {
   kind: RiskyKind;
-  /** One line for the trust screen. */
+  /** One line for the trust screen (known secrets masked). */
   label: string;
   /** Stable identity of the part (and a fingerprint of what the label leaves out). */
   key: string;
+  /**
+   * What trust compares: a hash of the key and the label before masking, so which values happen to
+   * be secrets in this load (they differ before and after trust) never makes a part look changed.
+   */
+  id?: string;
 }
+
+/** `{env:…}`/`{file:…}` placeholders (as in settings/substitute.ts). */
+const PLACEHOLDER = /\{(env|file):([^{}]*)\}/g;
 
 /** Where project command files live, relative to the project folder. */
 export const PROJECT_COMMANDS_DIR = path.join(".zeechat", "commands");
@@ -42,10 +61,36 @@ function canonical(v: unknown): string {
 
 const fingerprint = (v: unknown) => createHash("sha256").update(canonical(v)).digest("hex").slice(0, 12);
 
-function at(obj: unknown, ...keys: string[]): unknown {
+function at(obj: unknown, ...keys: (string | number)[]): unknown {
   let cur = obj;
-  for (const k of keys) cur = isPlainObject(cur) ? cur[k] : undefined;
+  for (const k of keys) cur = Array.isArray(cur) && typeof k === "number" ? cur[k] : isPlainObject(cur) ? cur[String(k)] : undefined;
   return cur;
+}
+
+const dotted = (p: (string | number)[]) =>
+  p.reduce<string>((acc, seg) => (typeof seg === "number" ? `${acc}[${seg}]` : acc ? `${acc}.${seg}` : seg), "");
+
+/**
+ * Controller ruling R5: every `{env:}` in the project file as written, and every `{file:}` that
+ * points outside the project folder, is a part to trust (untrusted, it stays empty with a warning).
+ * Keys that are not substituted yet (later phases) are skipped.
+ */
+function substitutionParts(raw: unknown, settingsFile: string | undefined, folder: string): Array<{ key: string; label: string }> {
+  const out: Array<{ key: string; label: string }> = [];
+  const baseDir = settingsFile ? path.dirname(settingsFile) : folder;
+  const walk = (v: unknown, p: (string | number)[]) => {
+    if (typeof v === "string") {
+      for (const m of v.matchAll(PLACEHOLDER)) {
+        if (m[1] === "file" && fileRefInside(m[2], baseDir, folder) !== undefined) continue;
+        out.push({ key: `substitution:${dotted(p)}:${m[0]}`, label: `uses ${m[0]} in ${dotted(p)}` });
+      }
+    } else if (Array.isArray(v)) v.forEach((x, i) => walk(x, [...p, i]));
+    else if (isPlainObject(v)) for (const [k, x] of Object.entries(v)) walk(x, [...p, k]);
+  };
+  if (isPlainObject(raw)) {
+    for (const [k, v] of Object.entries(raw)) if (!NOT_YET_SUBSTITUTED.has(k)) walk(v, [k]);
+  }
+  return out;
 }
 
 type Permissions = NonNullable<ZSettings["permissions"]>;
@@ -117,6 +162,8 @@ export interface RiskyOptions {
   fileDigests?: Record<string, string>;
   /** Values to mask in labels (`LoadedSettings.secretValues`). */
   secrets?: Set<string>;
+  /** The project settings file, for `{file:}` references relative to it (R5). */
+  file?: string;
 }
 
 /**
@@ -133,22 +180,24 @@ export async function riskyParts(project: ZSettings, folder: string, opts: Risky
   const parts: RiskyPart[] = [];
   const masks = [...(secrets ?? [])].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
   const mask = (s: string) => masks.reduce((acc, m) => acc.split(m).join("••••"), s);
-  const add = (kind: RiskyKind, key: string, label: string) => parts.push({ kind, key, label: mask(label) });
+  const add = (kind: RiskyKind, key: string, label: string) =>
+    parts.push({ kind, key, label: mask(label), id: createHash("sha256").update(`${key}\n${label}`).digest("hex") });
 
+  type Keys = (string | number)[];
   /** The value as written at `keys` (falls back to the parsed value when there is no raw). */
-  const written = (value: unknown, ...keys: string[]) => {
+  const written = (value: unknown, ...keys: Keys) => {
     const r = raw === undefined ? undefined : at(raw, ...keys);
     return r === undefined ? value : r;
   };
-  const str = (value: unknown, ...keys: string[]) => {
+  const str = (value: unknown, ...keys: Keys) => {
     const w = written(value, ...keys);
     return typeof w === "string" ? w : String(value);
   };
-  const cmd = (value: string[], ...keys: string[]) => {
+  const cmd = (value: string[], ...keys: Keys) => {
     const w = written(value, ...keys);
     return (Array.isArray(w) ? w : value).map(String).join(" ");
   };
-  const fp = (value: unknown, ...keys: string[]) => {
+  const fp = (value: unknown, ...keys: Keys) => {
     const prefix = JSON.stringify(keys).slice(0, -1);
     const files = Object.entries(fileDigests)
       .filter(([k]) => k === `${prefix}]` || k.startsWith(`${prefix},`))
@@ -156,9 +205,9 @@ export async function riskyParts(project: ZSettings, folder: string, opts: Risky
     return fingerprint({ written: written(value, ...keys), files });
   };
 
-  parts.push(...allowParts(project.permissions, "permissions", "permissions").map((p) => ({ ...p, label: mask(p.label) })));
+  for (const p of allowParts(project.permissions, "permissions", "permissions")) add(p.kind, p.key, p.label);
   for (const [name, a] of Object.entries(project.agents ?? {})) {
-    parts.push(...allowParts(a.permissions, `agents.${name}.permissions`, `agent ${q(name)} permissions`).map((p) => ({ ...p, label: mask(p.label) })));
+    for (const p of allowParts(a.permissions, `agents.${name}.permissions`, `agent ${q(name)} permissions`)) add(p.kind, p.key, p.label);
   }
 
   for (const [name, s] of Object.entries(project.mcp?.servers ?? {})) {
@@ -191,7 +240,7 @@ export async function riskyParts(project: ZSettings, folder: string, opts: Risky
 
   (project.plugins ?? []).forEach((p, i) => {
     const where = typeof p === "string" ? p : p.path;
-    add("plugin", `plugins:${where}#${fp(p, "plugins", String(i))}`, `plugin ${where}`);
+    add("plugin", `plugins:${where}#${fp(p, "plugins", i)}`, `plugin ${where}`);
   });
   for (const [name, l] of Object.entries(project.lsp ?? {})) {
     if (l.command) add("lsp", `lsp.${name}#${fp(l, "lsp", name)}`, `language server ${q(name)}: ${cmd(l.command, "lsp", name, "command")}`);
@@ -199,6 +248,7 @@ export async function riskyParts(project: ZSettings, folder: string, opts: Risky
   for (const [name, f] of Object.entries(project.formatter ?? {})) {
     if (f.command) add("formatter", `formatter.${name}#${fp(f, "formatter", name)}`, `formatter ${q(name)}: ${cmd(f.command, "formatter", name, "command")}`);
   }
+  for (const s of substitutionParts(raw, opts.file, folder)) add("substitution", s.key, s.label);
   return parts;
 }
 
