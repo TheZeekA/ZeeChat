@@ -19,7 +19,7 @@ import { forgetFiles, mentionText } from "./FilePicker";
 import { Footer } from "./Footer";
 import type { GitInfo } from "./gitStatus";
 import { Header, agentRole } from "./Header";
-import { highlightVersion, onHighlighted } from "./highlight";
+import { highlightVersion, onHighlightFailure, onHighlighted } from "./highlight";
 import { Input } from "./Input";
 import type { TrustAnswer, TrustCheck } from "../trust/apply";
 import { ConfigView, type ConfigAction } from "./ConfigView";
@@ -301,6 +301,12 @@ export function App(props: AppProps) {
     props.gitStatus?.().then(setGit, () => setGit(undefined));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // If code highlighting can't start, every code block and diff is plain: say so once.
+  useEffect(() => {
+    onHighlightFailure((reason) => addNotice(`Code highlighting isn't available: ${reason}`, "warn"));
+    return () => onHighlightFailure(undefined);
+  }, [addNotice]);
 
   useEffect(() => {
     let live = true;
