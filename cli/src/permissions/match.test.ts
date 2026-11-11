@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
+import { hasCodeFlag, isAllowed, isBlanketRule, splitCommand, suggestRule } from "./match";
 
 const rules = ["npm test", "git status"];
 
@@ -176,5 +176,18 @@ describe("suggestRule", () => {
     expect(suggestRule("  git   log --oneline")).toBe("git log");
     expect(suggestRule("ls")).toBe("ls");
     expect(suggestRule("cat file.txt")).toBe("cat");
+  });
+});
+
+describe("interpreter code options", () => {
+  it("a saved two-word rule never covers -e/-c/--require and friends", () => {
+    expect(isAllowed("node build.js --prod", ["node build.js"])).toBe(true);
+    for (const cmd of ["node build.js -e x", "node build.js --eval=x", "NODE.EXE build.js -pe x", "python gen.py -c x", "python gen.py -m x", "node build.js -r ./x"]) {
+      expect(isAllowed(cmd, ["node build.js", "python gen.py", "node.exe build.js"]), cmd).toBe(false);
+      expect(hasCodeFlag(cmd), cmd).toBe(true);
+    }
+    expect(hasCodeFlag("git commit -m msg")).toBe(false);
+    expect(hasCodeFlag("dotnet build -c Release")).toBe(false);
+    expect(hasCodeFlag("ls -c")).toBe(false);
   });
 });

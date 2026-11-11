@@ -62,6 +62,79 @@ describe("evaluate", () => {
     expect(evaluate("shell", "git -c alias.x=!calc x", layers, true)).toEqual({});
   });
 
+  it("wildcards before the fixed text never allow a runtime: node *.js, python *test.py, * --version", () => {
+    const layers = [layer({ shell: { "node *.js": "allow", "python *test.py": "allow", "* --version": "allow", "node*": "allow" } })];
+    for (const cmd of [
+      `node -e "require('child_process').exec('calc')" a.js`,
+      'python -c "import os" test.py',
+      'node -e "x" --version',
+      "node a.js",
+      "python mytest.py",
+    ]) {
+      expect(evaluate("shell", cmd, layers, true), cmd).toEqual({});
+    }
+    expect(validateRules(layers[0])).toEqual([
+      'C:/u/global.json: "node *.js" would allow any node command; name the full command instead.',
+      'C:/u/global.json: "python *test.py" would allow any python command; name the full command instead.',
+      'C:/u/global.json: "* --version" would allow any command; name the full command instead.',
+      'C:/u/global.json: "node*" would allow any node command; name the full command instead.',
+    ]);
+    // Path and extension don't hide the runtime.
+    expect(validateRules(layer({ shell: { "C:\\tools\\Node.EXE *": "allow", "npx.cmd *": "allow" } }))).toHaveLength(2);
+  });
+
+  it("interpreter code options always ask, even under a two-word allow", () => {
+    const layers = [layer({ shell: { "node scripts/build.js*": "allow", "python tools/gen.py*": "allow", "git status*": "allow" } })];
+    expect(evaluate("shell", "node scripts/build.js --prod", layers, true)).toMatchObject({ effect: "allow" });
+    for (const cmd of [
+      "node scripts/build.js -e x",
+      "node scripts/build.js --eval=x",
+      "node scripts/build.js --require ./evil",
+      "node scripts/build.js -pe x",
+      "python tools/gen.py -c x",
+      "python tools/gen.py -m http.server",
+      "node scripts/build.js --import ./x.mjs",
+    ]) {
+      expect(evaluate("shell", cmd, layers, true), cmd).toEqual({});
+    }
+    // git's options are fixed by the two literal words; -c after the subcommand isn't special.
+    expect(evaluate("shell", "git status -s", layers, true)).toMatchObject({ effect: "allow" });
+  });
+
+  it('"git status*" does not allow git statusfoo; deny keeps the broad wildcard', () => {
+    const layers = [layer({ shell: { "git status*": "allow" } })];
+    expect(evaluate("shell", "git status", layers, true)).toMatchObject({ effect: "allow" });
+    expect(evaluate("shell", "git status --short", layers, true)).toMatchObject({ effect: "allow" });
+    expect(evaluate("shell", "git statusfoo", layers, true)).toEqual({});
+    expect(evaluate("shell", "rmdir x", [layer({ shell: { "rm*": "deny" } })], true)).toMatchObject({ effect: "deny" });
+  });
+
+  it("path patterns without a slash match the file name at any depth", () => {
+    const layers = [layer({ edit: { "*.lock": "deny", ".env": "ask", "src/*.ts": "allow" } })];
+    expect(evaluate("edit", "yarn.lock", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("edit", "packages/a/yarn.lock", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("edit", "config/.env", layers, true)).toMatchObject({ effect: "ask" });
+    // With a slash the pattern is anchored at the folder.
+    expect(evaluate("edit", "src/a.ts", layers, true)).toMatchObject({ effect: "allow" });
+    expect(evaluate("edit", "lib/src/a.ts", layers, true)).toEqual({});
+    expect(evaluate("read", "a/b/secret.key", [layer({ read: { "*.key": "allow" } })], true)).toMatchObject({ effect: "allow" });
+  });
+
+  it("edit deny and ask rules always apply to write, even with write rules", () => {
+    const layers = [layer({ edit: { "*.lock": "deny", "docs/**": "ask", "src/**": "allow" }, write: { "**": "allow" } })];
+    expect(evaluate("write", "yarn.lock", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("write", "docs/a.md", layers, true)).toMatchObject({ effect: "ask" });
+    expect(evaluate("write", "lib/x.ts", layers, true)).toMatchObject({ effect: "allow", rule: "**" });
+  });
+
+  it("fetch_url rules match the normalised URL", () => {
+    const layers = [layer({ fetch_url: { "https://evil.example/*": "deny", "https://docs.example/*": "allow" } })];
+    expect(evaluate("fetch_url", "https://EVIL.example:443/x", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("fetch_url", "https://user:pw@evil.example/x", layers, true)).toMatchObject({ effect: "deny" });
+    expect(evaluate("fetch_url", "https://Docs.Example/a/b", layers, true)).toMatchObject({ effect: "allow" });
+    expect(evaluate("fetch_url", "https://evil.example.com/x", layers, true)).toEqual({});
+  });
+
   it("edit glob src/** allows src/a/b.ts not lib/x.ts", () => {
     const layers = [layer({ edit: { "src/**": "allow" } })];
     expect(evaluate("edit", "src/a/b.ts", layers, true)).toMatchObject({ effect: "allow", rule: "src/**" });
