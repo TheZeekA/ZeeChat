@@ -67,6 +67,9 @@ import type {
  * lookups) one more request is made with tools disabled, so the turn ends with an answer.
  */
 export const MAX_TOOL_ROUNDS = 8;
+
+/** Sent once after the tool results when a tool round came back empty (RunnerDeps.retryEmptyReply). */
+export const CONTINUE_NOTE = "Please continue: use the tool results above to carry on with the task, or answer if you have what you need.";
 /** Rounds with malformed tool calls (bad JSON, unknown tool, invalid arguments) the model may retry per turn. */
 export const MAX_TOOL_REPAIRS = 2;
 /** Rounds in a row that learn nothing (every call empty, failed or skipped) before the turn is finished. */
@@ -164,6 +167,12 @@ export interface RunnerDeps {
    * Default: off (requests are sent as fitToContext leaves them; provider errors end the turn).
    */
   pruneToolResults?: boolean;
+  /**
+   * A tool round that comes back with nothing at all (no text, thinking or calls) is asked once more with a
+   * "please continue" note after the tool results (Claude sometimes ends a turn empty right after tool
+   * results), and a reply still empty names its stop reason when that isn't a normal end. Default: off.
+   */
+  retryEmptyReply?: boolean;
   signal: AbortSignal;
   now?: () => number;
   newId?: () => string;
@@ -528,8 +537,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
    * One inference request: streams its text/reasoning into the assistant message and collects its tool
    * calls. `finalizing`: the turn's last request, made with tools disabled (any tool call is ignored).
    * `overflowRetried`: this is the pruned re-send of a request the provider rejected as too long.
+   * `nudged`: this is the re-ask of an empty tool round, with CONTINUE_NOTE after the tool results (retryEmptyReply).
    */
-  const streamRound = async (round: number, finalizing: boolean, overflowRetried = false): Promise<Streamed> => {
+  const streamRound = async (round: number, finalizing: boolean, overflowRetried = false, nudged = false): Promise<Streamed> => {
     const failed = (msg: string) => (finalizing ? `Couldn't write a final answer after the tool rounds: ${msg}` : msg);
     const prepared = await prepare(round === 1);
     if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
@@ -549,6 +559,8 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     if (round === 1 && prefill) req.prefill = prefill;
     if (wantLogprobs) req.logprobs = true;
     if (prepared.system) req.system = prepared.system;
+    // The re-ask of an empty tool round: a note after the tool results (only in this request, never kept).
+    if (nudged) req.messages = [...req.messages, { id: newId(), conversationId: deps.conv.id, role: "user", createdAt: now(), parts: [{ type: "text", text: CONTINUE_NOTE }] }];
     if (toolDefs) req.tools = toolDefs;
     if (round > 1 && toolTemperature !== undefined) req.temperature = toolTemperature;
     if (deps.idSlot !== undefined) req.idSlot = deps.idSlot;
@@ -617,7 +629,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
       const pruned = overflowRetried ? undefined : pruneOlderTurnToolResults(history);
       if (!pruned?.pruned) return { end: await contextFull(msg) };
       keepPruned(pruned.messages);
-      return streamRound(round, finalizing, true);
+      return streamRound(round, finalizing, true, nudged);
     };
     awaitingToken = true;
     if (live.progress || live.completionId) setLive({});
@@ -722,7 +734,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
-      if (effortRejected(msg)) return streamRound(round, finalizing, overflowRetried);
+      if (effortRejected(msg)) return streamRound(round, finalizing, overflowRetried, nudged);
       const overflow = await overflowed(msg);
       if (overflow) return overflow;
       return { end: await finish({ error: failed(msg), finishReason: "error" }) };
@@ -731,7 +743,7 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     if (deps.signal.aborted) return { end: await finish({ finishReason: "aborted" }) };
     if (errored && effortRejected(errorMessage)) {
       setMeta({ error: undefined });
-      return streamRound(round, finalizing, overflowRetried);
+      return streamRound(round, finalizing, overflowRetried, nudged);
     }
     if (errored) {
       const overflow = await overflowed(errorMessage);
@@ -758,7 +770,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
     }
     // Nothing at all (no text, reasoning or calls) would leave a blank reply. Finalization explains its own.
     if (!finalizing && !sawToolCall && !textPart && !reasoningPart) {
-      return { end: await finish({ error: EMPTY_REPLY_MESSAGE, finishReason: "error" }) };
+      if (deps.retryEmptyReply && round > 1 && !nudged) return streamRound(round, finalizing, overflowRetried, true);
+      const why = deps.retryEmptyReply && finishReason !== "end_turn" && finishReason !== "stop" ? ` (stop reason: ${finishReason})` : "";
+      return { end: await finish({ error: why ? `${EMPTY_REPLY_MESSAGE.replace(/.$/, "")}${why}.` : EMPTY_REPLY_MESSAGE, finishReason: "error" }) };
     }
     return { calls: sawToolCall ? acc.finish() : [], text: textPart?.text ?? "", textPart, finishReason, ignoredCalls };
   };
