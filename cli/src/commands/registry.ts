@@ -31,7 +31,19 @@ export interface CommandCtx {
   sendPrompt(text: string, shown: string): void;
   /** Every command, for /help. */
   commands: CommandDef[];
+  /** The keys in effect (settings `keybinds`), for /help's key lines. */
+  keys?: HelpKeys;
 }
+
+/** /help's key names (`keyLabel` of each spec). */
+export interface HelpKeys {
+  submit: string;
+  newline: string;
+  stop: string;
+  details: string;
+}
+
+const DEFAULT_HELP_KEYS: HelpKeys = { submit: "Enter", newline: "Ctrl+J", stop: "Esc", details: "Tab" };
 
 export interface CommandDef {
   /** Without the slash; `folder:name` for a file in a sub-folder. */
@@ -80,20 +92,20 @@ export function builtinCommands(): CommandDef[] {
       if (sub && sub !== "reload") return ctx.notice(`/config takes nothing or "reload", not "${a.trim()}".`, "warn");
       ctx.showConfig(sub === "reload");
     }),
-    b("help", "show this help", (_a, ctx) => ctx.notice(helpText(ctx.commands))),
+    b("help", "show this help", (_a, ctx) => ctx.notice(helpText(ctx.commands, ctx.keys))),
     b("exit", "quit", (_a, ctx) => ctx.exit()),
   ];
 }
 
-const KEYS_HELP = [
+const keysHelp = (k: HelpKeys) => [
   "Keys:",
-  "  Enter send · Ctrl+J or a trailing \\ adds a line · Esc stops the reply",
-  "  / lists the commands · PgUp/PgDn or the mouse wheel scroll · Tab shows thinking and diffs",
+  `  ${k.submit} send · ${k.newline} or a trailing \\ adds a line · ${k.stop} stops the reply`,
+  `  / lists the commands · PgUp/PgDn or the mouse wheel scroll · ${k.details} shows thinking and diffs`,
   "  Ctrl+C twice quits · hold Shift to select text with the mouse",
 ];
 
-/** /help: the built-ins, then the custom commands, each with its description, then the keys. */
-export function helpText(commands: CommandDef[]): string {
+/** /help: the built-ins, then the custom commands, each with its description, then the keys in effect. */
+export function helpText(commands: CommandDef[], keys: HelpKeys = DEFAULT_HELP_KEYS): string {
   const builtin = commands.filter((c) => c.source === "builtin");
   const custom = commands.filter((c) => c.source !== "builtin");
   const width = Math.min(24, Math.max(8, ...commands.map((c) => c.name.length + 1)));
@@ -102,7 +114,7 @@ export function helpText(commands: CommandDef[]): string {
     "Commands:",
     ...builtin.map(row),
     ...(custom.length ? ["Custom commands:", ...custom.map(row)] : []),
-    ...KEYS_HELP,
+    ...keysHelp(keys),
   ].join("\n");
 }
 

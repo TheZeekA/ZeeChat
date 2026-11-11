@@ -68,6 +68,10 @@ export function parseKey(spec: string): KeyMatcher | undefined {
   return named ? { spec: s, matches: named } : undefined;
 }
 
+/** Actions typed or pressed in the message box, which can't take a cursor or scroll key. */
+const TEXT_ACTIONS: ReadonlySet<Action> = new Set(["submit", "newline", "details"]);
+const MOVE_KEYS = new Set(["up", "down", "pageup", "pagedown"]);
+
 const isCtrlC = (spec: string) => normalise(spec) === "ctrl+c";
 const isEditing = (spec: string) => {
   const m = /^ctrl\+([a-z])$/.exec(normalise(spec));
@@ -86,6 +90,7 @@ export function resolveKeybinds(user: ZSettings["keybinds"], warn: (w: string) =
     if (want === undefined) continue;
     if (isCtrlC(want)) keep(a, "Ctrl+C can't be rebound (it always stops and quits)");
     else if (isEditing(want)) keep(a, `"${want}" is an editing key in the message box`);
+    else if (TEXT_ACTIONS.has(a) && MOVE_KEYS.has(normalise(want))) keep(a, `"${normalise(want)}" moves the cursor or scrolls`);
     else {
       const m = parseKey(want);
       if (!m) keep(a, `"${want}" is not a key ZeeChat knows`);
@@ -95,18 +100,34 @@ export function resolveKeybinds(user: ZSettings["keybinds"], warn: (w: string) =
       }
     }
   }
-  // A user's key that another action already has (its default or the user's) is refused.
-  for (const a of ACTIONS) {
-    if (!fromUser.has(a)) continue;
-    const other = ACTIONS.find((b) => b !== a && out[b].spec === out[a].spec);
-    if (!other) continue;
-    keep(a, `"${out[a].spec}" is already used by ${other}`);
-    out[a] = parseKey(DEFAULT_KEYBINDS[a])!;
-    fromUser.delete(a);
+  // A user's key that another action already has (its default or another user key) is refused.
+  // Restoring a default can clash with a key accepted earlier, so this runs until nothing clashes;
+  // it ends, since each round takes back at least one user key, and the defaults never clash.
+  // Later actions are checked first, so of two user keys that clash the earlier action's is kept.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const a of [...ACTIONS].reverse()) {
+      if (!fromUser.has(a)) continue;
+      const other = ACTIONS.find((b) => b !== a && out[b].spec === out[a].spec);
+      if (!other) continue;
+      keep(a, `"${out[a].spec}" is already used by ${other}`);
+      out[a] = parseKey(DEFAULT_KEYBINDS[a])!;
+      fromUser.delete(a);
+      changed = true;
+    }
   }
   for (const a of ACTIONS) if (refused.has(a)) warn(refused.get(a)!);
   return out;
 }
+
+const LABELS: Record<string, string> = { enter: "Enter", escape: "Esc", tab: "Tab", pageup: "PgUp", pagedown: "PgDn", up: "Up", down: "Down", shift: "Shift", alt: "Alt", ctrl: "Ctrl" };
+
+/** A key spec as /help shows it: `ctrl+j` → `Ctrl+J`, `escape` → `Esc`. */
+export const keyLabel = (spec: string): string =>
+  spec
+    .split("+")
+    .map((p) => LABELS[p] ?? p.toUpperCase())
+    .join("+");
 
 /** The defaults, for screens with no settings. */
 export const defaultKeybinds = (): Keybinds => resolveKeybinds(undefined);
