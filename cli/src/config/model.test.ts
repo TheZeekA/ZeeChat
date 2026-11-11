@@ -5,7 +5,7 @@ import path from "node:path";
 import { normalizeSettings } from "../../../src/engine/settingsDefaults";
 import type { ProviderConfig } from "../../../src/engine/types";
 import type { LoadedConfig } from "./load";
-import { agentConvParams, pickModel, smallContextWarning } from "./model";
+import { ANTHROPIC_AGENT_MAX_TOKENS, agentConvParams, pickModel, smallContextWarning } from "./model";
 import { CliState } from "./state";
 
 const prov = (id: string, name: string, models: string[], extra: Partial<ProviderConfig> = {}): ProviderConfig => ({
@@ -114,6 +114,13 @@ describe("agentConvParams", () => {
     const cloud = prov("c", "Cloud", [], { kind: "ollama", baseUrl: "https://ollama.com", models: [{ id: "gpt-oss:120b", contextLength: 131072 }] });
     expect(agentConvParams(cloud, "gpt-oss:120b", settings)).toEqual({ numCtx: 131072 });
     expect(agentConvParams({ ...cloud, models: [{ id: "gpt-oss:120b" }] }, "gpt-oss:120b", settings)).toBeUndefined();
+  });
+
+  it("Anthropic models get room for thinking unless max tokens is set in the desktop app", () => {
+    const claude = prov("a", "Claude", [], { kind: "anthropic", baseUrl: "https://api.anthropic.com", models: [{ id: "claude-sonnet-5-5" }] });
+    expect(agentConvParams(claude, "claude-sonnet-5-5", settings)).toEqual({ maxTokens: ANTHROPIC_AGENT_MAX_TOKENS });
+    const set = { ...claude, models: [{ id: "claude-sonnet-5-5", params: { maxTokens: 4000 } }] };
+    expect(agentConvParams(set, "claude-sonnet-5-5", settings)).toBeUndefined();
   });
 
   it("local Ollama keeps the desktop's window", () => {
