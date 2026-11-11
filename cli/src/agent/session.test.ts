@@ -482,4 +482,30 @@ describe("AgentSession", () => {
     expect(signal?.aborted).toBe(true);
     await s.dispose();
   });
+
+  it("runShell (a command template's !cmd) asks the gate with the command and returns the denial text", async () => {
+    const asked: string[] = [];
+    const gate: PermissionGate = {
+      ...fakeGate().gate,
+      askShell: async (c) => {
+        asked.push(c);
+        return { kind: "deny", reason: "not now" };
+      },
+    };
+    const s = session({ gate });
+    expect(await s.runShell("git diff")).toBe("The user declined this action. Reason: not now");
+    expect(asked).toEqual(["git diff"]);
+    await s.dispose();
+  });
+
+  it("send with a model uses it for that turn only", async () => {
+    const two: LoadedConfig = { ...config(), providers: [{ cfg: { ...cfg(), models: [{ id: "m", label: "M" }, { id: "m2", label: "M2" }] }, apiKey: "sk-test" }] };
+    const { run, seen } = fakeRunTurn();
+    const s = session({ runTurn: run, config: two });
+    await s.send("one", recordingUi().ui, { model: { providerId: "p", modelId: "m2" } });
+    await s.send("two", recordingUi().ui);
+    expect(seen.map((d) => d.conv.modelId)).toEqual(["m2", "m"]);
+    expect(s.currentModel).toEqual({ providerId: "p", modelId: "m" });
+    await s.dispose();
+  });
 });

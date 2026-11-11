@@ -14,6 +14,7 @@ import { contextLimitFor } from "../../src/engine/params";
 import { hasMcpServers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE } from "./args";
+import { loadCommands } from "./commands/registry";
 import { loadConfig, type LoadedConfig } from "./config/load";
 import { agentConvParams, pickModel } from "./config/model";
 import { settingsOrigins } from "./config/settingsProviders";
@@ -313,6 +314,15 @@ async function main(argv: string[]): Promise<number> {
   const readInstructions = () => loadInstructionsSync({ folder, dataDir, settings, sources: loadedSettings.sources });
   let firstInstructions: ReturnType<typeof readInstructions> | undefined = readInstructions();
   notices.push(...firstInstructions.warnings.map(masked));
+  // Slash commands: the project's command files sit with its settings (the trust check's folder);
+  // untrusted, they load without their `agent`.
+  const { commands, warnings: commandWarnings } = await loadCommands({
+    folder: resolved.check.folder,
+    dataDir,
+    settings,
+    trusted: resolved.outcome === "trusted",
+  });
+  notices.push(...commandWarnings.map(masked));
   const createSession = (model: ModelRef) => {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
@@ -351,6 +361,7 @@ async function main(argv: string[]): Promise<number> {
       notices={notices}
       laterNotices={laterNotices}
       permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
+      commands={commands}
     />,
     RENDER_OPTIONS,
   );
