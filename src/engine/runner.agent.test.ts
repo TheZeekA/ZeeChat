@@ -1,7 +1,7 @@
 // Opt-in RunnerDeps / ToolContext parameters for agent turns (terminal client). Defaults keep chat behaviour.
 
 import { estimateMessageTokens, estimateSystemTokens, estimateToolTokens, PRUNED_TOOL_RESULT } from "./context";
-import { runTurn, CONTEXT_FULL_MESSAGE, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
+import { runTurn, CONTEXT_FULL_MESSAGE, CONTINUE_NOTE, MAX_TOOL_REPAIRS, MAX_TOOL_ROUNDS, type RunnerDeps } from "./runner";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import type { ChatRequest, Conversation, Message, ProviderAdapter, ProviderConfig, StreamEvent } from "./types";
 import type { Tool, ToolContext } from "./tools/types";
@@ -394,4 +394,42 @@ test("without the option the overflow error surfaces as today", async () => {
   expect(final.meta?.error).toBe("This model's maximum context length is 8192 tokens. Please reduce the length of the messages.");
   expect(final.meta?.finishReason).toBe("error");
   expect(textOf(final)).toBe("");
+});
+
+describe("retryEmptyReply", () => {
+  const empty = (reason = "end_turn"): StreamEvent[] => [{ type: "done", finishReason: reason }];
+  const lastText = (req: ChatRequest) => {
+    const m = req.messages[req.messages.length - 1];
+    return m.role === "user" ? textOf(m) : "";
+  };
+
+  test("an empty tool round is asked once more with a note after the tool results, then answers", async () => {
+    const { tool } = recordingTool();
+    const adapter = fakeAdapter([callTool("r0", JSON.stringify({ path: "a.ts" })), empty(), answer("here it is")]);
+    const final = await runTurn(makeDeps(adapter, { tools: [tool], retryEmptyReply: true }));
+    expect(final.meta?.error).toBeUndefined();
+    expect(textOf(final)).toBe("here it is");
+    expect(adapter.requests).toHaveLength(3);
+    expect(lastText(adapter.requests[2])).toBe(CONTINUE_NOTE);
+    // The note is only in that request: it is never part of the kept conversation.
+    expect(final.parts.some((p) => p.type === "text" && p.text.includes("Please continue"))).toBe(false);
+  });
+
+  test("still empty after the note: the error names an unusual stop reason", async () => {
+    const { tool } = recordingTool();
+    const adapter = fakeAdapter([callTool("r0", JSON.stringify({ path: "a.ts" })), empty("refusal"), empty("refusal")]);
+    const final = await runTurn(makeDeps(adapter, { tools: [tool], retryEmptyReply: true }));
+    expect(adapter.requests).toHaveLength(3);
+    expect(final.meta?.error).toBe("The model returned an empty reply (stop reason: refusal).");
+  });
+
+  test("off by default, and never for the first round", async () => {
+    const { tool } = recordingTool();
+    const off = fakeAdapter([callTool("r0", JSON.stringify({ path: "a.ts" })), empty("refusal")]);
+    expect((await runTurn(makeDeps(off, { tools: [tool] }))).meta?.error).toBe("The model returned an empty reply.");
+    expect(off.requests).toHaveLength(2);
+    const first = fakeAdapter([empty()]);
+    expect((await runTurn(makeDeps(first, { tools: [tool], retryEmptyReply: true }))).meta?.error).toBe("The model returned an empty reply.");
+    expect(first.requests).toHaveLength(1);
+  });
 });

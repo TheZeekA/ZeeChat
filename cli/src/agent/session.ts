@@ -83,6 +83,7 @@ export const AGENT_RUN_OPTIONS = {
   maxStalledRounds: 0,
   serialToolCalls: true,
   pruneToolResults: true,
+  retryEmptyReply: true,
 } as const satisfies Partial<RunnerDeps>;
 
 /** What a tool gets when its permission prompt was closed because the user stopped the turn. */
