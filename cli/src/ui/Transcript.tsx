@@ -6,7 +6,7 @@ import type { Message } from "../../../src/engine/types";
 import { StyledLine, clean, seg, statusMark, wrapLine, type Line } from "./lines";
 import type { DiffStyle } from "./Diff";
 import { highlightVersion } from "./highlight";
-import { markdownLines } from "./Markdown";
+import { markdownLines, type CodeBlock } from "./Markdown";
 import { canExpand, toolLines } from "./ToolLine";
 import { GLYPHS, type Glyphs } from "./theme";
 
@@ -38,6 +38,8 @@ export interface TranscriptView {
   diffStyle?: DiffStyle;
   /** `tui.text_width`: columns prose wraps at (0: the whole width; default 100). */
   textWidth?: number;
+  /** Dim words at the right end of a code block's header (`click to copy`, or `/copy` without the mouse). */
+  copyHint?: string;
 }
 
 export const DEFAULT_VIEW: TranscriptView = { thinking: "collapsed", flipped: new Set() };
@@ -81,7 +83,7 @@ function userLines(text: string, attachments: string[], g: Glyphs, at?: number):
 /** Assistant text is indented two columns, level with the user's text after its `>`. */
 const GUTTER = 2;
 
-function assistantLines(id: string, m: Message, width: number, view: TranscriptView, g: Glyphs, focus: { row: number }, pending: { value: boolean }): Line[] {
+function assistantLines(id: string, m: Message, width: number, view: TranscriptView, g: Glyphs, focus: { row: number }, pending: { value: boolean }, codes: CodeBlock[]): Line[] {
   const out: Line[] = [];
   for (const n of m.meta?.notices ?? []) out.push([statusMark("warn", g), seg(n, { role: "warning" })]);
   let prev: "text" | "tool" | undefined;
@@ -103,7 +105,7 @@ function assistantLines(id: string, m: Message, width: number, view: TranscriptV
     } else if (p.type === "text") {
       if (!p.text.trim()) return;
       block("text");
-      const md = markdownLines(p.text, g, { width: width - GUTTER, pending, ...(view.textWidth !== undefined ? { textWidth: view.textWidth } : {}) });
+      const md = markdownLines(p.text, g, { width: width - GUTTER, pending, codes, blockPrefix: `${key}:`, ...(view.copyHint ? { copyHint: view.copyHint } : {}), ...(view.textWidth !== undefined ? { textWidth: view.textWidth } : {}) });
       out.push(...md.map((l) => (l.length ? [seg(" ".repeat(GUTTER)), ...l.map((s) => (s.role || s.dim ? s : { ...s, role: "assistant" as const }))] : l)));
     } else if (p.type === "tool_call") {
       block("tool");
@@ -129,7 +131,7 @@ const TONE = { info: { dim: true }, warn: { role: "warning" }, error: { role: "e
 /** What of `view` an entry's lines depend on (its cache key besides width and glyphs). */
 function viewSig(e: Entry, view: TranscriptView): string {
   if (e.kind !== "assistant") return "";
-  let s = `${view.thinking}|${view.diffStyle ?? ""}|${view.textWidth ?? ""}`;
+  let s = `${view.thinking}|${view.diffStyle ?? ""}|${view.textWidth ?? ""}|${view.copyHint ?? ""}`;
   e.msg.parts.forEach((p, i) => {
     const key = blockKey(e.id, i);
     if (view.flipped.has(key)) s += `|o${i}`;
@@ -146,6 +148,8 @@ interface Drawn {
   lines: Line[];
   /** The focused block's first row in `lines`, or -1. */
   focusRow: number;
+  /** The code blocks in `lines`, by the id their rows carry (`Seg.block`). */
+  codes: CodeBlock[];
 }
 
 /** `hl`: the highlight version the lines were drawn at, when a code block in them was still plain. */
@@ -157,12 +161,13 @@ function drawEntry(e: Entry, width: number, view: TranscriptView, g: Glyphs): Dr
   if (hit && hit.width === width && hit.sig === sig && hit.g === g && (hit.hl === undefined || hit.hl === highlightVersion())) return hit;
   const focus = { row: -1 };
   const pending = { value: false };
+  const codes: CodeBlock[] = [];
   const hl = highlightVersion();
   const raw =
     e.kind === "user"
       ? userLines(e.text, e.attachments ?? [], g, e.at)
       : e.kind === "assistant"
-        ? assistantLines(e.id, e.msg, width, view, g, focus, pending)
+        ? assistantLines(e.id, e.msg, width, view, g, focus, pending, codes)
         : e.kind === "stopped"
           ? [[seg(`${g.denied} Stopped`, { dim: true })]]
           : e.text.split("\n").map((l, i) => [...(i === 0 && e.tone && e.tone !== "info" ? [statusMark(e.tone, g)] : []), seg(clean(l), TONE[e.tone ?? "info"])]);
@@ -173,7 +178,7 @@ function drawEntry(e: Entry, width: number, view: TranscriptView, g: Glyphs): Dr
     lines.push(...wrapLine(l, width, e.kind === "user" ? 2 : 0));
   });
   if (raw.length) lines.push([]);
-  const drawn = { lines, focusRow };
+  const drawn = { lines, focusRow, codes };
   cache.set(e, { ...drawn, width, sig, g, ...(pending.value ? { hl } : {}) });
   return drawn;
 }
@@ -183,22 +188,43 @@ export function entryLines(e: Entry, width: number, view: TranscriptView = DEFAU
   return drawEntry(e, width, view, g).lines;
 }
 
-/** The transcript's lines, and the row of the focused block's first line (-1: none). */
+/** The transcript's lines, the row of the focused block's first line (-1: none), and its code blocks. */
 export function transcriptLines(entries: Entry[], width: number, view: TranscriptView = DEFAULT_VIEW, g: Glyphs = GLYPHS.fancy): Drawn {
   const lines: Line[] = [];
+  const codes: CodeBlock[] = [];
   let focusRow = -1;
   for (const e of entries) {
     const d = drawEntry(e, width, view, g);
     if (d.focusRow >= 0) focusRow = lines.length + d.focusRow;
     for (const l of d.lines) lines.push(l);
+    for (const c of d.codes) codes.push(c);
   }
-  return { lines, focusRow };
+  return { lines, focusRow, codes };
 }
 
 /** First row shown: `top` when scrolled up, else the bottom page. */
 export function firstRow(total: number, height: number, top: number | null): number {
   const bottom = Math.max(0, total - height);
   return top === null ? bottom : Math.max(0, Math.min(top, bottom));
+}
+
+/**
+ * The code block under a click: `x`/`y` are the 1-based screen column and row of the press;
+ * `rowOffset` is the screen row of the transcript's first row, `inset` its columns of padding on
+ * each side (the box is `width` wide inside them). A row of a block (its header, any wrapped row of
+ * its code, its bottom edge) gives the block's id; anything else, or outside the view, undefined.
+ */
+export function blockAt(
+  lines: Line[],
+  view: { height: number; top: number | null; width: number; rowOffset: number; inset: number },
+  x: number,
+  y: number,
+): string | undefined {
+  const r = y - view.rowOffset;
+  if (r < 0 || r >= view.height) return undefined;
+  if (x <= view.inset || x > view.inset + view.width) return undefined;
+  const line = lines[firstRow(lines.length, view.height, view.top) + r];
+  return line?.find((s) => s.block !== undefined)?.block;
 }
 
 export function Transcript({ lines, height, top, width }: { lines: Line[]; height: number; top: number | null; width: number }) {
