@@ -314,7 +314,8 @@ async function main(argv: string[]): Promise<number> {
   let firstInstructions: ReturnType<typeof readInstructions> | undefined = readInstructions();
   notices.push(...firstInstructions.warnings.map(masked));
   const createSession = (model: ModelRef) => {
-    const instructions = firstInstructions ?? readInstructions();
+    const fresh = firstInstructions ? undefined : readInstructions();
+    const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
     firstInstructions = undefined;
     const s = new AgentSession({ folder, config, host, gate, shell, settings, model, dataDir, secrets: loadedSettings.secretValues, instructions });
     sessions.add(s);
