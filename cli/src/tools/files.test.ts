@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -465,5 +465,75 @@ describe("searches respect read rules", () => {
     await put(".env", "x");
     expect(await tools(gate).run("list", {})).toBe(before);
     expect(before).toBe(`a.txt\n\n${LISTED}`);
+  });
+});
+
+describe("UNC and device paths are asked about before any file-system access", () => {
+  const UNC = "\\\\zc-no-such-host.invalid\\share\\x.txt";
+  const FS_CALLS = ["realpath", "lstat", "readlink", "stat", "readFile", "readdir", "open"] as const;
+
+  /** Records every fs call (and the prompt) in order; calls on UNC paths fail fast (never reach a network). */
+  function spyFs(events: string[]) {
+    const spies = FS_CALLS.map((name) => {
+      const real = (fs as unknown as Record<string, (...a: unknown[]) => unknown>)[name].bind(fs);
+      return vi.spyOn(fs as unknown as Record<string, (...a: unknown[]) => unknown>, name).mockImplementation((...a: unknown[]) => {
+        const p = String(a[0]);
+        events.push(`fs:${name}:${p}`);
+        if (/^[\\/]{2}/.test(p)) return Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+        return real(...a);
+      });
+    });
+    return () => spies.forEach((s) => s.mockRestore());
+  }
+
+  function orderedGate(events: string[], answer: Decision): PermissionGate {
+    return {
+      ...fakeGate(answer),
+      async askOutside(tool, p) {
+        events.push(`ask:${tool}:${p}`);
+        return answer;
+      },
+    };
+  }
+
+  for (const p of [UNC, "//zc-no-such-host.invalid/share/x.txt", "\\\\?\\UNC\\zc-no-such-host.invalid\\share\\x.txt", "\\\\.\\pipe\\x"]) {
+    it(`read ${p}: denied, no fs call at all`, async () => {
+      const events: string[] = [];
+      const restore = spyFs(events);
+      try {
+        expect(await tools(orderedGate(events, { kind: "deny" })).run("read", { path: p })).toBe("The user declined this action.");
+      } finally {
+        restore();
+      }
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatch(/^ask:read:/);
+    });
+  }
+
+  it("read of a UNC path: the prompt comes before any fs call on it", async () => {
+    const events: string[] = [];
+    const restore = spyFs(events);
+    try {
+      await tools(orderedGate(events, { kind: "allow" })).run("read", { path: UNC });
+    } finally {
+      restore();
+    }
+    expect(events[0]).toBe(`ask:read:${UNC}`);
+    expect(events.filter((e) => e.startsWith("ask:"))).toHaveLength(1);
+  });
+
+  it("..\..\ out of the folder is asked about before its real path is looked up", async () => {
+    const events: string[] = [];
+    const restore = spyFs(events);
+    try {
+      await tools(orderedGate(events, { kind: "deny" })).run("read", { path: "..\\..\\x.txt" });
+    } finally {
+      restore();
+    }
+    const ask = events.findIndex((e) => e.startsWith("ask:"));
+    expect(ask).toBeGreaterThanOrEqual(0);
+    // Only the project folder itself may be looked up before the prompt.
+    expect(events.slice(0, ask)).toEqual([`fs:realpath:${root}`]);
+    expect(events.slice(ask + 1)).toEqual([]);
   });
 });

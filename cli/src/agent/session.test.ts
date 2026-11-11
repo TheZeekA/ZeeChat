@@ -515,7 +515,7 @@ describe("AgentSession", () => {
       providers: [{ cfg: { ...cfg(), models: [{ id: "m", label: "M" }, { id: "eyes", label: "Eyes", vision: true }] }, apiKey: "sk-test" }],
     };
     await fs.writeFile(path.join(folder, "a.txt"), "alpha\n");
-    await fs.writeFile(path.join(folder, "p.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    await fs.writeFile(path.join(folder, "p.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
     const { run, seen } = fakeRunTurn();
     const s = session({ runTurn: run, config: two });
     const blind = await s.attach(["a.txt", "p.png"]);
@@ -526,6 +526,19 @@ describe("AgentSession", () => {
     await s.send("look @a.txt", recordingUi().ui, { attachments: blind.parts });
     const user = seen[0].messages[seen[0].messages.length - 1];
     expect(user.parts).toEqual([{ type: "text", text: "look @a.txt" }, ...blind.parts]);
+    await s.dispose();
+  });
+
+  it("stop() during attach closes the open mention prompt and asks about no further mention", async () => {
+    const asked: string[] = [];
+    const gate: PermissionGate = { ...fakeGate().gate, askOutside: (_t, p) => (asked.push(p), new Promise<Decision>(() => {})) };
+    const s = session({ gate });
+    const pending = s.attach(["../a.txt", "../b.txt"]);
+    await new Promise((r) => setTimeout(r, 20));
+    s.stop();
+    const r = await pending;
+    expect(asked).toHaveLength(1);
+    expect(r.parts).toEqual([]);
     await s.dispose();
   });
 });
