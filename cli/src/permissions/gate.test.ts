@@ -860,6 +860,35 @@ describe("Gate in a trusted folder: always allow on every prompt, auto-approve",
     expect(asked).toHaveLength(forms.length);
   });
 
+  it("auto-approve: an unknown git option taking a value can't hide the subcommand", async () => {
+    const forms = ["git --attr-source HEAD push", "git --some-future-opt val push", "git -C . --attr-source=HEAD push", "git -C a --x b -c y=z push origin"];
+    const layers: RuleLayer[] = [{ source: G, trusted: true, rules: { shell: { "git push*": "ask" } } }];
+    const { gate, asked } = await trustedGate({ layers }, ...forms.map(() => ({ option: "deny" as const })));
+    await gate.setAutoApprove(true);
+    for (const c of forms) expect((await gate.askShell(c)).kind).toBe("deny");
+    expect(asked.map(values)).toEqual(forms.map(() => ["once", "deny"]));
+    // Not masked: they still run under auto-approve. (Settings allow rules such as "git -C repo
+    // status*" are refused for git, so auto or an exact approval is how these run unasked.)
+    expect(await gate.askShell("git -C repo status")).toEqual({ kind: "allow" });
+    expect(await gate.askShell("git --no-pager log")).toEqual({ kind: "allow" });
+    expect(asked).toHaveLength(forms.length);
+  });
+
+  it("a rule's text in an unsplittable command: every separator counts as a word boundary", async () => {
+    const forms = ["& {git push; echo}", "& {git push|echo}", "& {git push,1}", "$x=git push"];
+    const { gate, asked } = await trustedGate({ layers: [{ source: G, trusted: true, rules: { shell: { "git push*": "ask" } } }] }, ...forms.map(() => ({ option: "deny" as const })));
+    await gate.setAutoApprove(true);
+    for (const c of forms) expect((await gate.askShell(c)).kind).toBe("deny");
+    expect(asked.map(values)).toEqual(forms.map(() => ["once", "deny"]));
+  });
+
+  it("other shells: a rule's command spelled another way gets once or deny only", async () => {
+    const forms = ["git.exe push", "'git' push", 'git "push"', "git -C . push", "C:\\git\\bin\\git.exe push origin"];
+    const { gate, asked } = await trustedGate({ shellFamily: "cmd", layers: [{ source: G, trusted: true, rules: { shell: { "git push*": "ask" } } }] }, ...forms.map(() => ({ option: "deny" as const })));
+    for (const c of forms) await gate.askShell(c);
+    expect(asked.map(values)).toEqual(forms.map(() => ["once", "deny"]));
+  });
+
   it("a rule's text is found only as whole words in an unsplittable command", async () => {
     const { gate, asked } = await trustedGate({ layers: [{ source: G, trusted: true, rules: { shell: { "rm *": "deny" } } }] }, { option: "always" }, { option: "deny" });
     // `rm` inside `-Confirm` or `Format-Table` isn't the rm rule's command: exact always is offered.
