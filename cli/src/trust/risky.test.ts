@@ -90,9 +90,29 @@ describe("riskyParts", () => {
     expect(a[0].key).not.toBe(b[0].key);
     // With the file as written, the fingerprint comes from the raw text ({env:} token), not the value.
     const raw = { shell: { env: { KEY: "{env:MY_KEY}" } } };
-    const c = await riskyParts({ shell: { env: { KEY: "sekrit-value-123" } } }, folder, raw);
-    const d = await riskyParts({ shell: { env: { KEY: "other-value-456" } } }, folder, raw);
+    const c = await riskyParts({ shell: { env: { KEY: "sekrit-value-123" } } }, folder, { raw });
+    const d = await riskyParts({ shell: { env: { KEY: "other-value-456" } } }, folder, { raw });
     expect(c[0].key).toBe(d[0].key);
+  });
+
+  it("env names are sorted, so reordering them does not re-prompt", async () => {
+    const a = await riskyParts({ shell: { env: { B: "1", A: "2" } } }, folder, { raw: { shell: { env: { B: "1", A: "2" } } } });
+    const b = await riskyParts({ shell: { env: { A: "2", B: "1" } } }, folder, { raw: { shell: { env: { A: "2", B: "1" } } } });
+    expect(a[0].label).toBe("shell env: A, B");
+    expect(a).toEqual(b);
+  });
+
+  it("labels come from the file as written and known secrets are masked", async () => {
+    const project: ZSettings = {
+      mcp: { servers: { gh: { command: ["gh-mcp", "--token", "ghp_live_value"] } } },
+      providers: { p: { kind: "openai", base_url: "https://x.example/ghp_live_value", models: [] } },
+    };
+    const raw = {
+      mcp: { servers: { gh: { command: ["gh-mcp", "--token", "{env:GH_TOKEN}"] } } },
+      providers: { p: { kind: "openai", base_url: "https://x.example/ghp_live_value", models: [] } },
+    };
+    const parts = await riskyParts(project, folder, { raw, secrets: new Set(["ghp_live_value"]) });
+    expect(parts.map((p) => p.label)).toEqual(['MCP server "gh": gh-mcp --token {env:GH_TOKEN}', 'provider "p": https://x.example/••••']);
   });
 });
 

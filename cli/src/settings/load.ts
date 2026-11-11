@@ -6,14 +6,21 @@
 // is kept. A file with a syntax error is skipped whole with a `file:line:col` warning. Nothing
 // here throws for a bad file: the app always starts.
 
+//
+// An untrusted project file (controller ruling R4) is substituted with `{env:}` left out and
+// `{file:}` limited to files inside the project folder, so nothing outside the repository is read
+// before the user trusts it. There is no merged result here: trust/apply.ts `effectiveSettings()`
+// merges, keeping an untrusted project to its safe settings.
+
+import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import type { z } from "zod";
-import { findProjectSettings, globalSettingsPath } from "./discover";
-import { mergeSettings } from "./merge";
-import { DEFAULTS, ENTRY_SCHEMAS, MAX_SHELL_TIMEOUT_MS, MCP_SERVER_SCHEMA, Settings, SettingsShape, type ZSettings } from "./schema";
-import { substitute, type SubstitutedPiece } from "./substitute";
+import { findProjectSettings, globalSettingsPath, projectFolder } from "./discover";
+import { ENTRY_SCHEMAS, MAX_SHELL_TIMEOUT_MS, MCP_SERVER_SCHEMA, Settings, SettingsShape, type ZSettings } from "./schema";
+import { isInside, substitute, type SubstitutedPiece } from "./substitute";
 
 export interface SettingsSource {
   scope: "global" | "project" | "flag";
@@ -22,6 +29,16 @@ export interface SettingsSource {
   raw: unknown;
   /** This source's validated settings on their own (substituted, durations in ms), including `permissions`. */
   settings: ZSettings;
+  /**
+   * Whether this source applies whole (its allow rules count): the global file and flags always;
+   * the project file only when loaded with `trustProject`.
+   */
+  trusted: boolean;
+  /**
+   * `{file:}` pieces read from inside the project folder: JSON key path → sha256 of the content
+   * (never the content itself), so trust notices when such a file changes.
+   */
+  fileDigests: Record<string, string>;
 }
 
 export interface LoadOptions {
@@ -32,11 +49,12 @@ export interface LoadOptions {
   env?: NodeJS.ProcessEnv;
   /** Command-line flags (`--model`, `--agent`, `--theme`): the highest layer. */
   flags?: Pick<ZSettings, "model" | "default_agent" | "theme">;
+  /** The project folder is trusted: substitute its file fully (R4). Default: not trusted. */
+  trustProject?: boolean;
 }
 
 export interface LoadedSettings {
-  /** Defaults + every source merged. `permissions` is absent: read it per source. */
-  settings: ZSettings;
+  /** Every source, lowest first. Merge with `effectiveSettings()` (trust/apply.ts), never by hand. */
   sources: SettingsSource[];
   warnings: string[];
   /** Every resolved string in an `api_key`, `headers.*` or `env.*` field, to be masked on screen. */
@@ -48,6 +66,14 @@ const NOT_YET_SUBSTITUTED = new Set(["agents", "lsp", "formatter", "plugins"]);
 
 type Issue = z.core.$ZodIssue;
 type AnySchema = z.core.$ZodType;
+
+const realOr = (p: string) => {
+  try {
+    return fsSync.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -295,7 +321,9 @@ async function readSource(
   required: boolean,
   warnings: string[],
   secrets: Set<string>,
+  project?: { folder: string; trusted: boolean },
 ): Promise<SettingsSource | undefined> {
+  const trusted = project?.trusted ?? true;
   let text: string;
   try {
     text = await fs.readFile(file, "utf8");
@@ -318,7 +346,7 @@ async function readSource(
     warnings.push(`${file}:${line}:${col}: ${PARSE_ERRORS[printParseErrorCode(e.error)] ?? "syntax error"}`);
     return undefined;
   }
-  if (raw === undefined && text.trim() === "") return { scope, path: file, raw: {}, settings: {} };
+  if (raw === undefined && text.trim() === "") return { scope, path: file, raw: {}, settings: {}, trusted, fileDigests: {} };
   if (!isPlainObject(raw)) {
     warnings.push(`${file}: the settings file must be a JSON object.`);
     return undefined;
@@ -326,18 +354,28 @@ async function readSource(
 
   const baseDir = path.dirname(file);
   const substituted: Record<string, unknown> = {};
+  const fileDigests: Record<string, string> = {};
+  const root = project ? realOr(project.folder) : undefined;
   for (const [k, v] of Object.entries(raw)) {
     if (NOT_YET_SUBSTITUTED.has(k)) {
       substituted[k] = v;
       continue;
     }
-    const r = substitute({ [k]: v }, baseDir, env);
+    const r = substitute({ [k]: v }, baseDir, env, project && !project.trusted ? { restrictTo: project.folder } : {});
     substituted[k] = (r.value as Record<string, unknown>)[k];
     for (const w of r.warnings) warnings.push(`${file}: ${w}`);
     collectSecretPieces(r.pieces, secrets);
+    // Files inside the project can change after trust: their content (hashed) is part of trust.
+    for (const piece of r.pieces) {
+      if (root === undefined || piece.kind !== "file" || !piece.file || !isInside(root, realOr(piece.file))) continue;
+      const key = JSON.stringify(piece.path);
+      fileDigests[key] = createHash("sha256")
+        .update(`${fileDigests[key] ?? ""}\0${piece.value}`)
+        .digest("hex");
+    }
   }
   collectSecrets(substituted, secrets);
-  return { scope, path: file, raw, settings: validate(file, substituted, warnings) };
+  return { scope, path: file, raw, settings: validate(file, substituted, warnings), trusted, fileDigests };
 }
 
 export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
@@ -351,14 +389,24 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
 
   const projectFile = opts.configPath ? path.resolve(opts.folder, opts.configPath) : await findProjectSettings(opts.folder);
   if (projectFile) {
-    const project = await readSource(projectFile, "project", env, !!opts.configPath, warnings, secretValues);
+    const project = await readSource(projectFile, "project", env, !!opts.configPath, warnings, secretValues, {
+      folder: projectFolder(projectFile),
+      trusted: opts.trustProject === true,
+    });
     if (project) sources.push(project);
   }
 
   if (opts.flags) {
     const flags = Object.fromEntries(Object.entries(opts.flags).filter(([, v]) => v !== undefined));
     if (Object.keys(flags).length > 0) {
-      sources.push({ scope: "flag", path: "command line", raw: flags, settings: validate("command line", flags, warnings) });
+      sources.push({
+        scope: "flag",
+        path: "command line",
+        raw: flags,
+        settings: validate("command line", flags, warnings),
+        trusted: true,
+        fileDigests: {},
+      });
     }
   }
 
@@ -370,7 +418,6 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
   });
 
   return {
-    settings: mergeSettings([DEFAULTS, ...sources.map((s) => s.settings)]),
     sources,
     warnings: masked,
     secretValues,

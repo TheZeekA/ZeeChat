@@ -90,6 +90,17 @@ describe("TrustScreen", () => {
     expect(onChoice).toHaveBeenLastCalledWith("trust");
   });
 
+  it("says so when the editor could not be opened", async () => {
+    const onChoice = vi.fn(async () => false);
+    const { stdin, lastFrame } = render(<TrustScreen parts={parts} file={FILE} width={100} onChoice={onChoice} guardMs={0} />);
+    await tick(10);
+    stdin.write("3");
+    await tick();
+    const frame = lastFrame() ?? "";
+    expect(frame).not.toContain("Opened");
+    expect(frame).toContain(`Couldn't open an editor; open ${FILE} yourself.`);
+  });
+
   it("a changed folder shows only what changed", () => {
     const frame =
       render(<TrustScreen parts={parts} changed={[parts[1]]} file={FILE} width={100} onChoice={() => {}} />).lastFrame() ?? "";

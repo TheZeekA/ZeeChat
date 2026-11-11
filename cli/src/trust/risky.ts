@@ -2,10 +2,10 @@
 // with exactly those parts taken out ("Use safe settings only").
 //
 // Labels are shown on the trust screen and stored in trust.json, so they never carry a value
-// that may be a secret: env and header values are named, never shown. A part's key carries a
-// short fingerprint of what the label leaves out (env values, headers, the api_key token), so
-// changing one of those brings the trust screen back. The fingerprint is taken from the file as
-// written (`raw`, where `{env:NAME}` is still a token) when the caller has it.
+// that may be a secret: they are built from the file as written (placeholders kept), env and
+// header values are only named, and known secrets are masked. A part's key carries a short
+// fingerprint of the entry as written plus the hashed content of `{file:}`s inside the project it
+// uses, so editing either brings the trust screen back; an `{env:}` value never counts.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -64,7 +64,7 @@ function allowParts(perms: Permissions | undefined, keyPrefix: string, labelPref
   return out;
 }
 
-const envNames = (env: Record<string, string> | undefined) => Object.keys(env ?? {});
+const envNames = (env: Record<string, string> | undefined) => Object.keys(env ?? {}).sort();
 
 /** The `description`/`agent`/`model` front matter of a command file (`---` lines `key: value`). */
 export function frontMatter(text: string): Record<string, string> {
@@ -110,58 +110,94 @@ async function commandFileParts(folder: string): Promise<RiskyPart[]> {
   return out;
 }
 
+export interface RiskyOptions {
+  /** The file as written: labels show it (placeholders kept) and fingerprints use it. */
+  raw?: unknown;
+  /** `SettingsSource.fileDigests`: hashes of `{file:}` contents inside the project, by JSON key path. */
+  fileDigests?: Record<string, string>;
+  /** Values to mask in labels (`LoadedSettings.secretValues`). */
+  secrets?: Set<string>;
+}
+
 /**
  * Every part of a project's settings (and its `.zeechat/commands` files) that can run a program,
- * auto-allow a tool, or send prompts somewhere new. `folder` is the project folder; `raw` is the
- * file as written, used only for fingerprints.
+ * auto-allow a tool, or send prompts somewhere new. `folder` is the project folder.
+ *
+ * Labels come from the file as written (`opts.raw`), so `--token {env:GH_TOKEN}` shows the
+ * placeholder, never the value, and secrets are masked on top. A key's fingerprint covers the entry
+ * as written plus the hashed content of any `{file:}` inside the project it uses, never an
+ * `{env:}` value: changing a file in the repo re-prompts, changing the environment does not.
  */
-export async function riskyParts(project: ZSettings, folder: string, raw?: unknown): Promise<RiskyPart[]> {
+export async function riskyParts(project: ZSettings, folder: string, opts: RiskyOptions = {}): Promise<RiskyPart[]> {
+  const { raw, fileDigests = {}, secrets } = opts;
   const parts: RiskyPart[] = [];
-  const fp = (value: unknown, ...keys: string[]) => fingerprint(raw === undefined ? value : at(raw, ...keys));
+  const masks = [...(secrets ?? [])].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
+  const mask = (s: string) => masks.reduce((acc, m) => acc.split(m).join("••••"), s);
+  const add = (kind: RiskyKind, key: string, label: string) => parts.push({ kind, key, label: mask(label) });
 
-  parts.push(...allowParts(project.permissions, "permissions", "permissions"));
+  /** The value as written at `keys` (falls back to the parsed value when there is no raw). */
+  const written = (value: unknown, ...keys: string[]) => {
+    const r = raw === undefined ? undefined : at(raw, ...keys);
+    return r === undefined ? value : r;
+  };
+  const str = (value: unknown, ...keys: string[]) => {
+    const w = written(value, ...keys);
+    return typeof w === "string" ? w : String(value);
+  };
+  const cmd = (value: string[], ...keys: string[]) => {
+    const w = written(value, ...keys);
+    return (Array.isArray(w) ? w : value).map(String).join(" ");
+  };
+  const fp = (value: unknown, ...keys: string[]) => {
+    const prefix = JSON.stringify(keys).slice(0, -1);
+    const files = Object.entries(fileDigests)
+      .filter(([k]) => k === `${prefix}]` || k.startsWith(`${prefix},`))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return fingerprint({ written: written(value, ...keys), files });
+  };
+
+  parts.push(...allowParts(project.permissions, "permissions", "permissions").map((p) => ({ ...p, label: mask(p.label) })));
   for (const [name, a] of Object.entries(project.agents ?? {})) {
-    parts.push(...allowParts(a.permissions, `agents.${name}.permissions`, `agent ${q(name)} permissions`));
+    parts.push(...allowParts(a.permissions, `agents.${name}.permissions`, `agent ${q(name)} permissions`).map((p) => ({ ...p, label: mask(p.label) })));
   }
 
   for (const [name, s] of Object.entries(project.mcp?.servers ?? {})) {
     const env = envNames(s.env);
-    parts.push({
-      kind: "mcp-server",
-      key: `mcp.servers.${name}#${fp(s, "mcp", "servers", name)}`,
-      label: `MCP server ${q(name)}: ${s.command.join(" ")}${env.length ? ` (env: ${env.join(", ")})` : ""}`,
-    });
+    add(
+      "mcp-server",
+      `mcp.servers.${name}#${fp(s, "mcp", "servers", name)}`,
+      `MCP server ${q(name)}: ${cmd(s.command, "mcp", "servers", name, "command")}${env.length ? ` (env: ${env.join(", ")})` : ""}`,
+    );
   }
 
   if (project.shell?.program !== undefined) {
-    parts.push({ kind: "shell", key: "shell.program", label: `shell program: ${project.shell.program}` });
+    add("shell", `shell.program#${fp(project.shell.program, "shell", "program")}`, `shell program: ${str(project.shell.program, "shell", "program")}`);
   }
   if (project.shell?.env !== undefined) {
-    parts.push({ kind: "shell", key: `shell.env#${fp(project.shell.env, "shell", "env")}`, label: `shell env: ${envNames(project.shell.env).join(", ")}` });
+    add("shell", `shell.env#${fp(project.shell.env, "shell", "env")}`, `shell env: ${envNames(project.shell.env).join(", ")}`);
   }
 
   for (const [name, c] of Object.entries(project.commands ?? {})) {
-    if (c.agent) parts.push({ kind: "command-agent", key: `commands.${name}`, label: `command "/${name}" runs as agent ${q(c.agent)}` });
+    if (c.agent !== undefined) {
+      add("command-agent", `commands.${name}#${fp(c.agent, "commands", name, "agent")}`, `command "/${name}" runs as agent ${q(str(c.agent, "commands", name, "agent"))}`);
+    }
   }
-  parts.push(...(await commandFileParts(folder)));
+  for (const p of await commandFileParts(folder)) add(p.kind, p.key, p.label);
 
   for (const [name, p] of Object.entries(project.providers ?? {})) {
-    parts.push({
-      kind: "provider",
-      key: `providers.${name}#${fp(p, "providers", name)}`,
-      label: `provider ${q(name)}: ${p.base_url ?? `the default ${p.kind} address`}`,
-    });
+    const url = p.base_url === undefined ? `the default ${p.kind} address` : str(p.base_url, "providers", name, "base_url");
+    add("provider", `providers.${name}#${fp(p, "providers", name)}`, `provider ${q(name)}: ${url}`);
   }
 
-  (project.plugins ?? []).forEach((p) => {
+  (project.plugins ?? []).forEach((p, i) => {
     const where = typeof p === "string" ? p : p.path;
-    parts.push({ kind: "plugin", key: `plugins:${where}#${fingerprint(p)}`, label: `plugin ${where}` });
+    add("plugin", `plugins:${where}#${fp(p, "plugins", String(i))}`, `plugin ${where}`);
   });
   for (const [name, l] of Object.entries(project.lsp ?? {})) {
-    if (l.command) parts.push({ kind: "lsp", key: `lsp.${name}`, label: `language server ${q(name)}: ${l.command.join(" ")}` });
+    if (l.command) add("lsp", `lsp.${name}#${fp(l, "lsp", name)}`, `language server ${q(name)}: ${cmd(l.command, "lsp", name, "command")}`);
   }
   for (const [name, f] of Object.entries(project.formatter ?? {})) {
-    if (f.command) parts.push({ kind: "formatter", key: `formatter.${name}`, label: `formatter ${q(name)}: ${f.command.join(" ")}` });
+    if (f.command) add("formatter", `formatter.${name}#${fp(f, "formatter", name)}`, `formatter ${q(name)}: ${cmd(f.command, "formatter", name, "command")}`);
   }
   return parts;
 }

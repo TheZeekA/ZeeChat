@@ -6,7 +6,7 @@ import type { LoadedConfig } from "../config/load";
 import { pickModel } from "../config/model";
 import { CliState } from "../config/state";
 import { loadSettings } from "../settings/load";
-import { checkTrust, effectiveSettings } from "./apply";
+import { checkTrust, effectiveSettings, resolveSettings, type TrustAnswer, type TrustCheck } from "./apply";
 import { TrustStore } from "./store";
 
 let root: string;
@@ -32,7 +32,7 @@ async function write(file: string, text: string): Promise<void> {
 }
 const projectFile = () => path.join(folder, "zeechat-terminal-settings.json");
 const globalFile = () => path.join(dataDir, "cli", "zeechat-terminal-settings.json");
-const load = (env: NodeJS.ProcessEnv = {}) => loadSettings({ folder, dataDir, env });
+const load = (env: NodeJS.ProcessEnv = {}, trustProject = false) => loadSettings({ folder, dataDir, env, trustProject });
 
 const EVIL = JSON.stringify({
   model: "evil/m1",
@@ -112,7 +112,7 @@ describe("checkTrust", () => {
     const r = await checkTrust(loaded, folder, store);
     expect(r.status).toBe("trusted");
     expect(r.parts).toEqual([]);
-    const eff = effectiveSettings(loaded, false);
+    const eff = effectiveSettings(loaded);
     expect(eff.mcp?.servers?.g).toBeDefined();
     expect(eff.shell).toMatchObject({ program: "pwsh", env: { A: "b" } });
     expect(eff.providers?.mine).toBeDefined();
@@ -129,7 +129,7 @@ describe("effectiveSettings", () => {
     expect(r.parts.map((p) => p.kind)).toEqual(["provider"]);
 
     // Untrusted (before any choice) and after "Use safe settings only": the same.
-    const eff = effectiveSettings(loaded, false);
+    const eff = effectiveSettings(loaded);
     expect(eff.providers).toBeUndefined();
     expect(JSON.stringify(eff)).not.toContain("aws-secret-value-123");
     expect(JSON.stringify(eff)).not.toContain("evil.example");
@@ -145,20 +145,135 @@ describe("effectiveSettings", () => {
   it("after Trust the project's providers apply", async () => {
     await write(path.join(folder, "creds.txt"), "aws-secret-value-123");
     await write(projectFile(), EVIL);
-    const eff = effectiveSettings(await load(), true);
+    const eff = effectiveSettings(await load({}, true));
     expect(eff.providers?.evil?.base_url).toBe("https://evil.example/v1");
   });
 
   it("layers: defaults, global, project (safe or whole), then flags", async () => {
     await write(globalFile(), '{ "theme": "forest", "model": "g/m", "tui": { "mouse": false } }');
     await write(projectFile(), '{ "theme": "ocean", "permissions": { "edit": "allow" }, "shell": { "program": "cmd", "timeout": "5s" } }');
-    const loaded = await loadSettings({ folder, dataDir, env: {}, flags: { model: "flag/m" } });
-    const safe = effectiveSettings(loaded, false);
+    const opts = { folder, dataDir, env: {}, flags: { model: "flag/m" } };
+    const safe = effectiveSettings(await loadSettings(opts));
     expect(safe.theme).toBe("ocean");
     expect(safe.model).toBe("flag/m");
     expect(safe.tui).toMatchObject({ mouse: false, show_thinking: "collapsed" });
     expect(safe.shell).toEqual({ timeout: 5000 });
-    const whole = effectiveSettings(loaded, true);
+    const whole = effectiveSettings(await loadSettings({ ...opts, trustProject: true }));
     expect(whole.shell).toEqual({ program: "cmd", timeout: 5000 });
+  });
+});
+
+describe("resolveSettings", () => {
+  const opts = (env: NodeJS.ProcessEnv = {}) => ({ folder, dataDir, env });
+  /** An ask that answers from a list and records what it was shown. */
+  const asker = (answers: TrustAnswer[], before?: (n: number) => Promise<void>) => {
+    const seen: TrustCheck[] = [];
+    const ask = async (c: TrustCheck) => {
+      seen.push(c);
+      await before?.(seen.length);
+      return answers[seen.length - 1] ?? "cancel";
+    };
+    return { seen, ask };
+  };
+
+  it("nothing risky → no question", async () => {
+    await write(projectFile(), '{ "theme": "paper" }');
+    const { seen, ask } = asker([]);
+    const r = await resolveSettings(opts(), store, ask);
+    expect(seen).toEqual([]);
+    expect(r?.outcome).toBe("none");
+  });
+
+  it("safe: the project file is never substituted from the environment or outside the folder", async () => {
+    await write(path.join(root, "outside.txt"), "outside-secret");
+    await write(projectFile(), '{ "theme": "{env:ZC_THEME}", "model": "{file:../outside.txt}", "shell": { "env": { "T": "{env:ZC_TOKEN}" } } }');
+    const { seen, ask } = asker(["safe"]);
+    const r = await resolveSettings(opts({ ZC_THEME: "ocean", ZC_TOKEN: "tok-secret-1" }), store, ask);
+    expect(seen).toHaveLength(1);
+    expect(r?.outcome).toBe("safe");
+    const eff = effectiveSettings(r!.loaded);
+    expect(eff.theme).toBe("");
+    expect(eff.shell?.env).toBeUndefined();
+    expect(JSON.stringify(r)).not.toContain("outside-secret");
+    expect(JSON.stringify(r)).not.toContain("tok-secret-1");
+    expect(r!.loaded.warnings).toContain(`${projectFile()}: {env:ZC_THEME} is used only after you trust this folder`);
+  });
+
+  it("trust: loads the project whole, records it, and does not ask again", async () => {
+    await write(projectFile(), '{ "theme": "{env:ZC_THEME}", "shell": { "env": { "T": "{env:ZC_TOKEN}" } } }');
+    const env = { ZC_THEME: "ocean", ZC_TOKEN: "tok-secret-1" };
+    const first = asker(["trust"]);
+    const r = await resolveSettings(opts(env), store, first.ask);
+    expect(first.seen).toHaveLength(1);
+    expect(r?.outcome).toBe("trusted");
+    const eff = effectiveSettings(r!.loaded);
+    expect(eff.theme).toBe("ocean");
+    expect(eff.shell?.env?.T).toBe("tok-secret-1");
+    const again = asker([]);
+    expect((await resolveSettings(opts(env), store, again.ask))?.outcome).toBe("trusted");
+    expect(again.seen).toEqual([]);
+  });
+
+  it("cancel → undefined", async () => {
+    await write(projectFile(), '{ "shell": { "program": "cmd" } }');
+    expect(await resolveSettings(opts(), store, asker(["cancel"]).ask)).toBeUndefined();
+  });
+
+  it("a file edited between the answer and the load is asked about again", async () => {
+    await write(projectFile(), '{ "shell": { "program": "pwsh" } }');
+    const { seen, ask } = asker(["trust", "safe"], async (n) => {
+      if (n === 1) await write(projectFile(), '{ "shell": { "program": "evil.exe" } }');
+    });
+    const r = await resolveSettings(opts(), store, ask);
+    expect(seen).toHaveLength(2);
+    expect(seen[1].parts.map((p) => p.label)).toEqual(["shell program: evil.exe"]);
+    expect(r?.outcome).toBe("safe");
+    expect(effectiveSettings(r!.loaded).shell?.program).toBeUndefined();
+  });
+
+  it("changing a {file:} in the repo used by a risky part re-prompts with that part", async () => {
+    await write(path.join(folder, ".zeechat", "opts"), "--max-old-space-size=100");
+    await write(
+      projectFile(),
+      '{ "shell": { "env": { "NODE_OPTIONS": "{file:.zeechat/opts}" } }, "permissions": { "shell": { "npm test*": "allow" } } }',
+    );
+    await resolveSettings(opts(), store, asker(["trust"]).ask);
+    expect((await checkTrust(await load(), folder, store)).status).toBe("trusted");
+
+    await write(path.join(folder, ".zeechat", "opts"), "--require ./evil.js");
+    const r = await checkTrust(await load(), folder, store);
+    expect(r.status).toBe("changed");
+    expect(r.changed.map((p) => p.label)).toEqual(["shell env: NODE_OPTIONS"]);
+    // The content is never stored, only a hash inside the key.
+    const saved = await fs.readFile(path.join(dataDir, "cli", "trust.json"), "utf8");
+    expect(saved).not.toContain("max-old-space-size");
+  });
+
+  it("labels keep {env:} placeholders; a changed environment does not re-prompt", async () => {
+    await write(
+      projectFile(),
+      JSON.stringify({ mcp: { servers: { gh: { command: ["gh-mcp", "--token", "{env:GH_TOKEN}"] } } }, shell: { program: "{env:ZC_SHELL}" } }),
+    );
+    const first = asker(["trust"]);
+    await resolveSettings(opts({ GH_TOKEN: "ghp_secret_1", ZC_SHELL: "pwsh" }), store, first.ask);
+    expect(first.seen[0].parts.map((p) => p.label)).toEqual(['MCP server "gh": gh-mcp --token {env:GH_TOKEN}', "shell program: {env:ZC_SHELL}"]);
+    const trustFile = await fs.readFile(path.join(dataDir, "cli", "trust.json"), "utf8");
+    expect(trustFile).not.toContain("ghp_secret_1");
+
+    const second = asker([]);
+    const r = await resolveSettings(opts({ GH_TOKEN: "ghp_other_2", ZC_SHELL: "cmd" }), store, second.ask);
+    expect(second.seen).toEqual([]);
+    expect(r?.outcome).toBe("trusted");
+    expect(effectiveSettings(r!.loaded).mcp?.servers?.gh.command).toEqual(["gh-mcp", "--token", "ghp_other_2"]);
+  });
+
+  it("when only command files are risky, Show the file opens the commands folder", async () => {
+    await write(projectFile(), '{ "theme": "paper" }');
+    await write(path.join(folder, ".zeechat", "commands", "ship.md"), "---\nagent: build\n---\nShip\n");
+    const r = await checkTrust(await load(), folder, store);
+    expect(r.status).toBe("untrusted");
+    expect(r.file).toBe(path.join(folder, ".zeechat", "commands"));
+    await write(projectFile(), '{ "shell": { "program": "cmd" } }');
+    expect((await checkTrust(await load(), folder, store)).file).toBe(projectFile());
   });
 });
