@@ -116,9 +116,18 @@ const STOPPED: Decision = { kind: "deny", reason: "The user stopped the turn." }
 /**
  * The tools plan keeps (spec "Agents": read-only tools, fetch/search, and a shell limited to the
  * read-only list). An allow list, so a tool added later (or any MCP tool) is left out until it is
- * known to change nothing. Language-server tools (`lsp_*`) are read-only too.
+ * known to change nothing.
  */
 const PLAN_TOOLS = new Set(["read", "list", "glob", "grep", "shell", "fetch_url", "web_search", "get_current_datetime", "calculator"]);
+
+/** The read-only language-server tools plan keeps, by name (none exist yet; never by prefix). */
+const PLAN_LSP_TOOLS: ReadonlySet<string> = new Set<string>();
+
+/**
+ * The session whose agent rules a gate holds. The gate outlives sessions (/new builds a new one on
+ * it), so a turn of an older session that ends late must not put its agent's rules back.
+ */
+const gateOwner = new WeakMap<PermissionGate, AgentSession>();
 
 const GLOB_KEY = /[*?[\]{}()!+@]/;
 
@@ -270,7 +279,8 @@ export class AgentSession {
     this.instructionWarnings = [...(opts.instructions?.warnings ?? [])];
     // A fresh session (at start and on /new) starts without the last one's session approvals.
     opts.gate.resetSession?.();
-    opts.gate.setAgentLayer?.(agentLayer(this.agent));
+    gateOwner.set(opts.gate, this);
+    this.setGateAgent(this.agent);
     this.gate = this.stoppable(opts.gate);
     this.caps = outputCaps(opts.settings?.tool_output);
     const shellSettings = opts.settings?.shell;
@@ -329,8 +339,14 @@ export class AgentSession {
     if (a.mode === "subagent") return `"${a.name}" is a sub-agent; it can only be used through the task tool.`;
     this.agentName = a.name;
     // During a turn its own agent's rules stay until it ends (turn() then applies these).
-    if (!this.inTurn) this.opts.gate.setAgentLayer?.(agentLayer(a));
+    if (!this.inTurn) this.setGateAgent(a);
     return undefined;
+  }
+
+  /** Puts `agent`'s rules on the gate, unless a newer session has taken the gate over. */
+  private setGateAgent(agent: AgentDef): void {
+    if (gateOwner.get(this.opts.gate) !== this) return;
+    this.opts.gate.setAgentLayer?.(agentLayer(agent));
   }
 
   private findAgent(name: string): AgentDef | undefined {
@@ -803,12 +819,12 @@ export class AgentSession {
     }
     // The turn's agent rules hold for the whole turn; the active agent's come back after it.
     this.inTurn = true;
-    this.opts.gate.setAgentLayer?.(agentLayer(agent));
+    this.setGateAgent(agent);
     try {
       await this.runOne(text, ui, abort, opts.model ?? this.agentModel(agent, ui) ?? this.model, opts.attachments ?? [], agent);
     } finally {
       this.inTurn = false;
-      this.opts.gate.setAgentLayer?.(agentLayer(this.agent));
+      this.setGateAgent(this.agent);
       if (this.abort === abort) this.abort = undefined;
     }
   }
@@ -967,7 +983,7 @@ export class AgentSession {
     let all = [...this.baseTools, ...extra];
     if (agent.readOnly) {
       all = all
-        .filter((t) => !t.mcpServerId && (PLAN_TOOLS.has(t.definition.name) || t.definition.name.startsWith("lsp_")))
+        .filter((t) => !t.mcpServerId && (PLAN_TOOLS.has(t.definition.name) || PLAN_LSP_TOOLS.has(t.definition.name)))
         .map((t) => (t.definition.name === "shell" ? this.readOnlyShell(t) : t));
     }
     const map = agent.tools;

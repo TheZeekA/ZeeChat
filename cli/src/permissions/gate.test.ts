@@ -590,6 +590,20 @@ describe("Gate.wouldAllowShell", () => {
     expect(asked).toHaveLength(0);
   });
 
+  it("a git command writing a file always asks, despite an allow rule or a saved approval", async () => {
+    const store = new PermissionStore(file);
+    await store.load();
+    await store.addRules(folder, ["git log"]);
+    const s = scripted({ option: "deny" }, { option: "deny" });
+    const gate = new Gate(folder, store, s.prompt, { layers: [{ source: G, trusted: true, rules: { shell: { "git diff*": "allow" } } }] });
+    expect(gate.wouldAllowShell('git diff "--output=src/main.ts"')).toBe(false);
+    expect(gate.wouldAllowShell("git log '--output=x' -1")).toBe(false);
+    expect((await gate.askShell('git diff "--output=src/main.ts"')).kind).toBe("deny");
+    expect((await gate.askShell("git log '--output=x' -1")).kind).toBe("deny");
+    expect(s.asked).toHaveLength(2);
+    expect(await gate.askShell("git diff HEAD; git log -1")).toEqual({ kind: "allow" });
+  });
+
   it("false for an unsplittable command, an ask or deny rule, and a shell other than PowerShell", async () => {
     const layers: RuleLayer[] = [{ source: G, trusted: true, rules: { shell: { "git status*": "allow", "git diff*": "ask", "git log*": "allow" } } }];
     const { gate } = await ruleGate([...layers, { source: "x", trusted: true, rules: { shell: { "git log --all*": "deny" } } }]);
