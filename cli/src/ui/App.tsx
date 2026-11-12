@@ -36,6 +36,7 @@ import { entriesFromMessages } from "./history";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
 import { SessionPicker } from "./SessionPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
+import { McpView, type McpManager } from "./McpView";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
 import { useGlyphs } from "./theme";
@@ -106,6 +107,8 @@ export interface AppProps {
   mask?: (text: string) => string;
   /** `/permissions`: the gate's active rules, and removing a saved one. */
   permissions?: { list(): ListedRule[]; remove(rule: ListedRule): Promise<void> };
+  /** `/mcp`: the session's MCP servers. */
+  mcp?: McpManager;
   /** `/auto`: the project's auto-approve mode (the gate's), offered only in a trusted folder. */
   autoApprove?: { on(): boolean; trusted(): boolean; set(on: boolean): Promise<void> };
   /** The slash commands: built-ins and custom ones (default: the built-ins). */
@@ -282,6 +285,7 @@ export function App(props: AppProps) {
   /** `/permissions` open: the rules it lists. */
   const [permsView, setPermsView] = useState<ListedRule[] | undefined>(undefined);
   /** `/git` open: its rows (undefined while read) and, after `i`, the .gitignore offer. */
+  const [mcpOpen, setMcpOpen] = useState(false);
   const [gitView, setGitView] = useState<{ info?: GitPanelInfo; offer?: "gitignore" } | undefined>(undefined);
   /** `/sessions` open: the folder's sessions. */
   const [sessionList, setSessionList] = useState<SessionMeta[] | undefined>(undefined);
@@ -820,6 +824,10 @@ export function App(props: AppProps) {
 
   const commandCtx: CommandCtx = {
     openGit: () => openGit(),
+    openMcp: () => {
+      if (props.mcp) setMcpOpen(true);
+      else addNotice("MCP servers aren't available here.", "warn");
+    },
     copy: (arg) => {
       // The latest turn: every assistant message after the last thing the user said.
       let from = entries.length - 1;
@@ -987,7 +995,7 @@ export function App(props: AppProps) {
   };
 
   // ---- layout and scrolling ----
-  const overlay = picker || sessionList !== undefined || permsView !== undefined || gitView !== undefined || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
+  const overlay = picker || sessionList !== undefined || permsView !== undefined || gitView !== undefined || mcpOpen || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
   // The working line has its own row under the transcript (own ticker); not while a prompt or overlay is open.
   const showStatus = busy && !prompt && !overlay;
@@ -1173,6 +1181,15 @@ export function App(props: AppProps) {
               );
             }}
             onClose={() => setPermsView(undefined)}
+            onRows={setOverlayRows}
+          />
+        )}
+        {mcpOpen && props.mcp && !prompt && !picker && !sessionList && !permsView && !gitView && (
+          <McpView
+            control={props.mcp}
+            width={width}
+            maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 4))}
+            onClose={() => setMcpOpen(false)}
             onRows={setOverlayRows}
           />
         )}
