@@ -284,8 +284,8 @@ export function App(props: AppProps) {
   const [picker, setPicker] = useState(false);
   /** `/permissions` open: the rules it lists. */
   const [permsView, setPermsView] = useState<ListedRule[] | undefined>(undefined);
-  /** `/git` open: its rows (undefined while read) and, after `i`, the .gitignore offer. */
   const [mcpOpen, setMcpOpen] = useState(false);
+  /** `/git` open: its rows (undefined while read) and, after `i`, the .gitignore offer. */
   const [gitView, setGitView] = useState<{ info?: GitPanelInfo; offer?: "gitignore" } | undefined>(undefined);
   /** `/sessions` open: the folder's sessions. */
   const [sessionList, setSessionList] = useState<SessionMeta[] | undefined>(undefined);
@@ -1189,11 +1189,12 @@ export function App(props: AppProps) {
             control={props.mcp}
             width={width}
             maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 4))}
+            onNotice={(t) => addNotice(t)}
             onClose={() => setMcpOpen(false)}
             onRows={setOverlayRows}
           />
         )}
-        {gitView && !prompt && !picker && !sessionList && !permsView && (
+        {gitView && !mcpOpen && !prompt && !picker && !sessionList && !permsView && (
           <GitView
             info={gitView.info}
             {...(gitView.offer ? { offer: gitView.offer } : {})}

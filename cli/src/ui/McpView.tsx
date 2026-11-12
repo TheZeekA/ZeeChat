@@ -5,7 +5,7 @@
 // at once, but its tools reach the agent only from the next /new.
 
 import { Box } from "ink";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { McpState, McpStatus } from "../mcp/control";
 import { useKeys } from "./keys";
 import { StyledLine, clean, seg, statusMark, truncate, type Line } from "./lines";
@@ -26,6 +26,8 @@ export interface McpViewProps {
   /** Opens the registry browser; its key is offered only when this is given. */
   browse?(): void;
   onClose?(): void;
+  /** Called once per successful change with the notice for the transcript. */
+  onNotice?(text: string): void;
   width?: number;
   maxRows?: number;
   onRows?(rows: number): void;
@@ -35,7 +37,7 @@ export const MCP_CHANGE_NOTICE = "MCP changes reach the agent from the next /new
 const DESKTOP_NOTICE = "Manage in the desktop app";
 const STATE_ROLE: Record<McpState, Role | undefined> = { running: "success", failed: "error", starting: "warning", off: undefined };
 
-export function McpView({ control, browse, onClose, width = 80, maxRows = 10, onRows }: McpViewProps) {
+export function McpView({ control, browse, onClose, onNotice, width = 80, maxRows = 10, onRows }: McpViewProps) {
   const g = useGlyphs();
   const [, bump] = useState(0);
   const [filter, setFilter] = useState("");
@@ -45,6 +47,9 @@ export function McpView({ control, browse, onClose, width = 80, maxRows = 10, on
   const [confirm, setConfirm] = useState<string | undefined>(undefined);
   const [message, setMessage] = useState<{ text: string; tone: "warn" | "error" | "info" } | undefined>(undefined);
 
+  const pending = useRef(new Set<string>());
+  const seq = useRef(0);
+
   useEffect(() => control.subscribe(() => bump((n) => n + 1)), [control]);
 
   const all = control.list();
@@ -53,14 +58,30 @@ export function McpView({ control, browse, onClose, width = 80, maxRows = 10, on
   const found = shown.findIndex((s) => s.name === selName);
   const at = found >= 0 ? found : 0;
   const cur = shown[at];
-  const move = (i: number) => setSelName(shown[Math.max(0, Math.min(shown.length - 1, i))]?.name);
+  const move = (i: number) => {
+    setMessage(undefined);
+    setSelName(shown[Math.max(0, Math.min(shown.length - 1, i))]?.name);
+  };
 
   const act = (what: string, run: () => Promise<unknown>, done: string, name: string) => {
     const n = clean(name);
+    if (pending.current.has(name)) return setMessage({ text: `${n} is still busy.`, tone: "warn" });
+    pending.current.add(name);
+    const mine = ++seq.current;
     setMessage({ text: `${what} ${n}...`, tone: "info" });
+    const show = (m: { text: string; tone: "warn" | "error" | "info" }) => {
+      if (mine === seq.current) setMessage(m);
+    };
     run().then(
-      () => setMessage({ text: `${done} ${MCP_CHANGE_NOTICE}`, tone: "info" }),
-      (e: unknown) => setMessage({ text: `Couldn't ${what.toLowerCase()} ${n}: ${clean(e instanceof Error ? e.message : String(e))}`, tone: "error" }),
+      () => {
+        pending.current.delete(name);
+        show({ text: `${done} ${MCP_CHANGE_NOTICE}`, tone: "info" });
+        onNotice?.(MCP_CHANGE_NOTICE);
+      },
+      (e: unknown) => {
+        pending.current.delete(name);
+        show({ text: `Couldn't ${what.toLowerCase()} ${n}: ${clean(e instanceof Error ? e.message : String(e))}`, tone: "error" });
+      },
     );
   };
 
@@ -86,12 +107,17 @@ export function McpView({ control, browse, onClose, width = 80, maxRows = 10, on
     else if (k.kind === "pageup") move(at - maxRows);
     else if (k.kind === "pagedown") move(at + maxRows);
     else if (k.kind === "enter") {
+      setFiltering(false);
       if (cur) setDetail(true);
     } else if (k.kind === "backspace") {
-      if (filtering) setFilter(Array.from(filter).slice(0, -1).join(""));
+      if (filtering) {
+        setMessage(undefined);
+        setFilter(Array.from(filter).slice(0, -1).join(""));
+      }
     } else if (k.kind === "text" && !k.paste) {
       if (filtering) {
-        setFilter(filter + k.text.replace(/\n/g, ""));
+        setMessage(undefined);
+        setFilter(filter +k.text.replace(/\n/g, ""));
         return;
       }
       const c = k.text.toLowerCase();
