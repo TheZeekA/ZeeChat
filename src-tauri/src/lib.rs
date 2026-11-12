@@ -9,6 +9,7 @@ pub mod http;
 pub mod kb;
 pub mod logs;
 pub mod mcp;
+pub mod projects;
 pub mod search;
 pub mod secrets;
 pub mod workspace;
@@ -193,6 +194,12 @@ pub fn run() {
             workspace::workspace_reveal,
             workspace::workspace_rename,
             workspace::workspace_trash,
+            projects::project_list,
+            projects::project_create,
+            projects::project_rename,
+            projects::project_delete,
+            projects::project_recreate_folder,
+            projects::project_touch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
