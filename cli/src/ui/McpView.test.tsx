@@ -153,3 +153,74 @@ describe("McpView", () => {
     expect(lastFrame()).not.toContain("command  ");
   });
 });
+
+describe("McpView follow-ups", () => {
+  it("calls onNotice once per successful change", async () => {
+    const onNotice = vi.fn();
+    const { stdin } = render(<McpView control={manager()} onNotice={onNotice} width={140} />);
+    await tick(10);
+    stdin.write("r");
+    await tick();
+    expect(onNotice).toHaveBeenCalledTimes(1);
+    expect(onNotice).toHaveBeenCalledWith(MCP_CHANGE_NOTICE);
+  });
+
+  it("Enter while filtering ends filtering so r acts on the server", async () => {
+    const c = manager();
+    const { stdin, lastFrame } = render(<McpView control={c} width={100} />);
+    await tick(10);
+    stdin.write("/");
+    await tick(10);
+    stdin.write("fil");
+    await tick(10);
+    stdin.write("\r");
+    await tick(10);
+    stdin.write("\x1b");
+    await tick(60);
+    stdin.write("r");
+    await tick();
+    expect(c.restart).toHaveBeenCalledWith("files");
+    expect(lastFrame()).not.toContain("filr");
+  });
+
+  it("ignores a second action while one is pending", async () => {
+    const c = manager();
+    c.restart.mockImplementation(() => new Promise(() => {}));
+    const { stdin } = render(<McpView control={c} width={100} />);
+    await tick(10);
+    stdin.write("r");
+    await tick(10);
+    stdin.write("r");
+    await tick();
+    expect(c.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("s on a desktop row is refused; d and s show success messages", async () => {
+    const c = manager();
+    const { stdin, lastFrame } = render(<McpView control={c} width={140} />);
+    await tick(10);
+    stdin.write("s");
+    await tick();
+    expect(lastFrame()).toContain("Stopped files.");
+    stdin.write("d");
+    await tick(10);
+    stdin.write("y");
+    await tick();
+    expect(lastFrame()).toContain("Removed files.");
+    stdin.write(DOWN);
+    await tick(10);
+    stdin.write(DOWN);
+    await tick(10);
+    stdin.write("s");
+    await tick();
+    expect(c.stop).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("Manage in the desktop app");
+  });
+
+  it("strips ESC and [2J-style controls from server text", () => {
+    const c = manager([{ name: "a\x1b[2Jb", origin: "settings", state: "failed", reason: "x\x1by", tools: 0, command: "c" }]);
+    const f = render(<McpView control={c} width={100} />).lastFrame() ?? "";
+    expect(f).not.toContain("\x1b[2J");
+    expect(f).not.toContain("\x1b");
+  });
+});
