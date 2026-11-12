@@ -9,10 +9,12 @@ import { AppShell } from "./ui/layout/AppShell";
 import { SearchPalette } from "./ui/search/SearchPalette";
 import { SettingsModal } from "./ui/settings/SettingsModal";
 import { useShortcuts } from "./ui/useShortcuts";
+import { WorkspaceView } from "./ui/workspace/WorkspaceView";
 import { useUi } from "./stores/ui";
 
 export default function App() {
   useShortcuts();
+  const view = useUi((s) => s.view);
   const [prefill, setPrefill] = useState<{ text: string; nonce: number }>();
   const composer = <Composer prefill={prefill} />;
   const onExport = (conv: Conversation, format: "md" | "json") => {
@@ -23,7 +25,11 @@ export default function App() {
   };
   return (
     <AppShell onExport={onExport}>
-      <ChatView composer={composer} onSuggestion={(text) => setPrefill({ text, nonce: Date.now() })} />
+      {/* Kept mounted (hidden) so the composer draft and scroll position survive a visit to the Workspace. */}
+      <div className={view === "workspace" ? "hidden" : "h-full"}>
+        <ChatView composer={composer} onSuggestion={(text) => setPrefill({ text, nonce: Date.now() })} />
+      </div>
+      {view === "workspace" && <WorkspaceView />}
       <SettingsModal />
       <ModelSettingsHost />
       <ChatSettingsDialog />
