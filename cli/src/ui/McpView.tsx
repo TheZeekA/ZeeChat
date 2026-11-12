@@ -1,7 +1,7 @@
 // `/mcp`: the MCP servers of this session, one row each (name, where it comes from, state, tool
 // count). Up/Down choose, Enter shows the details, `r` restarts, `s` starts or stops, `d` removes a
 // server from your settings file (after a y/n), `/` filters by name, `b` browses the registry (when
-// offered), Esc closes. Desktop servers are managed in the desktop app. A server starts and stops
+// offered), `u` in a pinned server's details updates it to the registry's newer version, Esc closes. Desktop servers are managed in the desktop app. A server starts and stops
 // at once, but its tools reach the agent only from the next /new.
 
 import { Box } from "ink";
@@ -21,10 +21,19 @@ export interface McpManager {
   remove(name: string): Promise<void>;
 }
 
+/** "Update to <version>" for pinned settings servers (McpUpdates). */
+export interface McpUpdater {
+  /** The registry's newer version, or undefined. */
+  check(name: string): Promise<string | undefined>;
+  apply(name: string, version: string): Promise<unknown>;
+}
+
 export interface McpViewProps {
   control: McpManager;
   /** Opens the registry browser; its key is offered only when this is given. */
   browse?(): void;
+  /** Offers `u` (update to the registry's newer version) in a settings server's details. */
+  updates?: McpUpdater;
   onClose?(): void;
   /** Called once per successful change with the notice for the transcript. */
   onNotice?(text: string): void;
@@ -37,7 +46,7 @@ export const MCP_CHANGE_NOTICE = "MCP changes reach the agent from the next /new
 const DESKTOP_NOTICE = "Manage in the desktop app";
 const STATE_ROLE: Record<McpState, Role | undefined> = { running: "success", failed: "error", starting: "warning", off: undefined };
 
-export function McpView({ control, browse, onClose, onNotice, width = 80, maxRows = 10, onRows }: McpViewProps) {
+export function McpView({ control, browse, updates, onClose, onNotice, width = 80, maxRows = 10, onRows }: McpViewProps) {
   const g = useGlyphs();
   const [, bump] = useState(0);
   const [filter, setFilter] = useState("");
@@ -58,6 +67,25 @@ export function McpView({ control, browse, onClose, onNotice, width = 80, maxRow
   const found = shown.findIndex((s) => s.name === selName);
   const at = found >= 0 ? found : 0;
   const cur = shown[at];
+  /** The newer registry version for the server whose details are open. */
+  const [update, setUpdate] = useState<{ name: string; version: string } | undefined>(undefined);
+  const detailName = detail && cur?.origin === "settings" ? cur.name : undefined;
+  useEffect(() => {
+    setUpdate(undefined);
+    if (!detailName || !updates) return;
+    let live = true;
+    updates.check(detailName).then(
+      (v) => {
+        if (live && v) setUpdate({ name: detailName, version: v });
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [detailName, updates]);
+  const offer = update && update.name === detailName ? update : undefined;
+
   const move = (i: number) => {
     setMessage(undefined);
     setSelName(shown[Math.max(0, Math.min(shown.length - 1, i))]?.name);
@@ -72,7 +100,14 @@ export function McpView({ control, browse, onClose, onNotice, width = 80, maxRow
     const show = (m: { text: string; tone: "warn" | "error" | "info" }) => {
       if (mine === seq.current) setMessage(m);
     };
-    run().then(
+    // A synchronous throw is a failure like any other (so `pending` is always cleared).
+    let running: Promise<unknown>;
+    try {
+      running = run();
+    } catch (e) {
+      running = Promise.reject(e);
+    }
+    running.then(
       () => {
         pending.current.delete(name);
         show({ text: `${done} ${MCP_CHANGE_NOTICE}`, tone: "info" });
@@ -117,12 +152,17 @@ export function McpView({ control, browse, onClose, onNotice, width = 80, maxRow
     } else if (k.kind === "text" && !k.paste) {
       if (filtering) {
         setMessage(undefined);
-        setFilter(filter +k.text.replace(/\n/g, ""));
+        setFilter(filter + k.text.replace(/\n/g, ""));
         return;
       }
       const c = k.text.toLowerCase();
       if (k.text === "/") setFiltering(true);
       else if (c === "b" && browse) browse();
+      else if (c === "u" && offer && updates) {
+        const o = offer;
+        act("Updating", () => updates.apply(o.name, o.version), `Updated ${clean(o.name)} to ${clean(o.version)}.`, o.name);
+        setUpdate(undefined);
+      }
       else if (cur && (c === "r" || c === "s" || c === "d")) {
         if (cur.origin === "desktop") return setMessage({ text: `${DESKTOP_NOTICE}.`, tone: "warn" });
         const n = cur.name;
@@ -147,6 +187,7 @@ export function McpView({ control, browse, onClose, onNotice, width = 80, maxRow
     lines.push([seg("  state    "), seg(cur.state, { ...(role ? { role } : { dim: true }), bold: true, marker: true })]);
     lines.push([seg(`  tools    ${cur.tools}`)]);
     lines.push([seg(truncate(`  command  ${clean(cur.command).replace(/\n/g, " ")}`, room, g.ellipsis))]);
+    if (offer) lines.push([seg(truncate(`  u        Update to ${clean(offer.version)}`, room, g.ellipsis), { role: "accent" })]);
     if (cur.reason) {
       for (const r of clean(cur.reason).split("\n").slice(0, 6)) lines.push([seg(truncate(`  ${r}`, room, g.ellipsis), { role: cur.state === "failed" ? "error" : "warning" })]);
     }

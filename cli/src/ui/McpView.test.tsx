@@ -224,3 +224,49 @@ describe("McpView follow-ups", () => {
     expect(f).not.toContain("\x1b");
   });
 });
+
+describe("McpView: update and robustness", () => {
+  it("a settings server's details offer u: Update to <ver>, which applies it", async () => {
+    const updates = { check: vi.fn(async (n: string) => (n === "files" ? "2.0.0" : undefined)), apply: vi.fn(async () => {}) };
+    const onNotice = vi.fn();
+    const { stdin, lastFrame } = render(<McpView control={manager()} updates={updates} onNotice={onNotice} width={120} />);
+    await tick(10);
+    expect(lastFrame()).not.toContain("Update to");
+    stdin.write("\r");
+    await tick();
+    expect(updates.check).toHaveBeenCalledWith("files");
+    expect(lastFrame()).toContain("Update to 2.0.0");
+    stdin.write("u");
+    await tick();
+    expect(updates.apply).toHaveBeenCalledWith("files", "2.0.0");
+    expect(onNotice).toHaveBeenCalledWith(MCP_CHANGE_NOTICE);
+  });
+
+  it("no offer for desktop servers or when nothing is newer", async () => {
+    const updates = { check: vi.fn(async () => undefined), apply: vi.fn() };
+    const { stdin, lastFrame } = render(<McpView control={manager()} updates={updates} width={120} />);
+    await tick(10);
+    stdin.write("\r");
+    await tick();
+    stdin.write("u");
+    await tick();
+    expect(lastFrame()).not.toContain("Update to");
+    expect(updates.apply).not.toHaveBeenCalled();
+  });
+
+  it("an action that throws at once is not left pending", async () => {
+    const c = manager();
+    c.restart.mockImplementationOnce(() => {
+      throw new Error("sync boom");
+    });
+    const { stdin, lastFrame } = render(<McpView control={c} width={120} />);
+    await tick(10);
+    stdin.write("r");
+    await tick();
+    expect(lastFrame()).toContain("sync boom");
+    stdin.write("r");
+    await tick();
+    expect(c.restart).toHaveBeenCalledTimes(2);
+    expect(lastFrame()).not.toContain("still busy");
+  });
+});
