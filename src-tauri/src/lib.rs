@@ -188,6 +188,11 @@ pub fn run() {
             workspace::workspace_read,
             workspace::workspace_read_bytes,
             workspace::workspace_list,
+            workspace::workspace_rescan,
+            workspace::workspace_open,
+            workspace::workspace_reveal,
+            workspace::workspace_rename,
+            workspace::workspace_trash,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
