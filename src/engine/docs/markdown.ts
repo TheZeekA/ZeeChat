@@ -35,6 +35,9 @@ export function splitIndent(item: Inline[]): { depth: number; inlines: Inline[] 
   return { depth: 0, inlines: item };
 }
 
+/** The only link schemes a generated document may carry. */
+const SAFE_LINK = /^(https?|mailto):/i;
+
 function inlinesOf(nodes: PhrasingContent[], style: Style = {}): Inline[] {
   const out: Inline[] = [];
   for (const n of nodes) {
@@ -55,7 +58,8 @@ function inlinesOf(nodes: PhrasingContent[], style: Style = {}): Inline[] {
         out.push({ text: n.value, ...style, code: true });
         break;
       case "link":
-        out.push(...inlinesOf(n.children, { ...style, link: n.url }));
+        // A document's links must not launch anything: other schemes keep their text, unlinked.
+        out.push(...inlinesOf(n.children, SAFE_LINK.test(n.url) ? { ...style, link: n.url } : style));
         break;
       case "break":
         out.push({ text: "\n", ...style });

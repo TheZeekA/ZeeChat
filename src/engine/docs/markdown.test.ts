@@ -70,4 +70,20 @@ describe("parseMarkdown", () => {
       { kind: "rule" },
     ]);
   });
+
+  it("keeps only http, https and mailto links; others become plain text", () => {
+    const md =
+      "[a](http://a.test) [b](HTTPS://b.test) [c](mailto:x@y.test) [d](javascript:alert(1)) [e](file:///C:/x) [f](ms-word:ofe|u|x) [g](rel/path.md)";
+    const [para] = parseMarkdown(md);
+    const links = para.kind === "para" ? para.inlines.filter((i) => i.text.trim()).map((i) => [i.text, i.link]) : [];
+    expect(links).toEqual([
+      ["a", "http://a.test"],
+      ["b", "HTTPS://b.test"],
+      ["c", "mailto:x@y.test"],
+      ["d", undefined],
+      ["e", undefined],
+      ["f", undefined],
+      ["g", undefined],
+    ]);
+  });
 });
