@@ -434,18 +434,32 @@ fn insert_created(db: &Db, scope: &Scope, rel: &str, full: &Path, row: NewRow) -
 
 /// Copies files from anywhere on disk into a project's folder (the user's "Add files"). Each copy
 /// gets a unique name (never overwrites) and an index row with origin `user`. The originals are
-/// left where they are. Stops at the first file that cannot be copied; the ones before it stay.
+/// left where they are. Every path is checked first (it exists, is a file, has a usable name): if any
+/// fails, nothing is copied and the error lists them all. A copy that still fails midway (say, a disk
+/// error) stops there; the ones before it stay.
 pub fn import_files(root: &Path, db: &Db, project_id: &str, paths: &[String]) -> AppResult<Vec<WsFile>> {
     let scope = Scope::Project { id: project_id.to_string() };
-    let mut out = Vec::with_capacity(paths.len());
+    let mut checked = Vec::with_capacity(paths.len());
+    let mut bad = Vec::new();
     for path in paths {
         let src = Path::new(path);
         let shown = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
-        let meta = std::fs::metadata(src).map_err(|_| AppError::io(format!("{shown} could not be found")))?;
-        if meta.is_dir() {
-            return Err(AppError::io(format!("{shown} is a folder; only files can be added")));
+        match std::fs::metadata(src) {
+            Err(_) => bad.push(format!("{shown} (not found)")),
+            Ok(m) if m.is_dir() => bad.push(format!("{shown} (a folder)")),
+            Ok(m) if !m.is_file() => bad.push(format!("{shown} (not a file)")),
+            Ok(_) => match sanitize_name(&shown) {
+                Ok(name) => checked.push((src, name)),
+                Err(_) => bad.push(format!("{shown} (unusable name)")),
+            },
         }
-        let (full, rel) = resolve(root, db, &scope, &sanitize_name(&shown)?, Access::Write)?;
+    }
+    if !bad.is_empty() {
+        return Err(AppError::io(format!("only files can be added; nothing was added: {}", bad.join(", "))));
+    }
+    let mut out = Vec::with_capacity(checked.len());
+    for (src, name) in checked {
+        let (full, rel) = resolve(root, db, &scope, &name, Access::Write)?;
         let (rel, full) = create_unique(root, &full, &rel, |f| {
             let mut from = std::fs::File::open(src)?;
             std::io::copy(&mut from, f).map(|_| ())
@@ -533,13 +547,12 @@ fn existing_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<(
 }
 
 /// A file's index row plus its text (documents, sheets and slides as plain text; images as "(image)").
+/// When the file has a current stored source (generated and not edited since), that source is what
+/// callers use, so the file is not extracted: `text` is the source too. This also keeps a generated
+/// file readable when its rendered bytes cannot be extracted.
 pub fn read_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<WsRead> {
     let (full, rel) = existing_file(root, db, scope, path)?;
     let file = sync_row(db, ensure_row(db, scope, &rel, &full)?, &full)?;
-    let text = match files::extract(&full.to_string_lossy())? {
-        files::Extracted::Image { .. } => "(image)".to_string(),
-        files::Extracted::File { text, .. } => text,
-    };
     // A hand-edited file's stored source is stale: the disk is the truth.
     let source = if file.ext_modified {
         None
@@ -547,6 +560,13 @@ pub fn read_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<W
         db.with(|c| {
             Ok(c.query_row("SELECT source FROM workspace_files WHERE id = ?1", [&file.id], |r| r.get::<_, Option<String>>(0))?)
         })?
+    };
+    let text = match &source {
+        Some(s) => s.clone(),
+        None => match files::extract(&full.to_string_lossy())? {
+            files::Extracted::Image { .. } => "(image)".to_string(),
+            files::Extracted::File { text, .. } => text,
+        },
     };
     Ok(WsRead { file, text, source })
 }
@@ -672,15 +692,11 @@ fn is_ignored_entry(name: &str, meta: &std::fs::Metadata) -> bool {
     false
 }
 
-/// Symlinks and junctions are never followed: they could point outside the Workspace.
+/// Symlinks and junctions are never followed: they could point outside the Workspace. On Windows,
+/// std reports `is_symlink` only for name-surrogate reparse points (symlinks, junctions), so other
+/// reparse points such as OneDrive Files-On-Demand placeholders are walked like ordinary files;
+/// `resolve` still canonicalizes every path it hands out.
 fn is_link(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return true; // FILE_ATTRIBUTE_REPARSE_POINT
-        }
-    }
     meta.file_type().is_symlink()
 }
 
@@ -772,12 +788,14 @@ pub fn rescan(root: &Path, db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFi
         Some(Scope::General) => ("WHERE project_id IS NULL", None),
         Some(Scope::Project { id }) => ("WHERE project_id = ?1", Some(id.clone())),
     };
-    type Indexed = (String, String, i64, i64, Option<String>, i64); // id, rel, size, mtime, hash, ext_modified
+    // id, rel, size, mtime, hash, ext_modified, project_id
+    type Indexed = (String, String, i64, i64, Option<String>, i64, Option<String>);
     let indexed: Vec<Indexed> = db.with(|c| {
         let mut st = c.prepare(&format!(
-            "SELECT id, rel_path, size, mtime, rendered_hash, ext_modified FROM workspace_files {filter}"
+            "SELECT id, rel_path, size, mtime, rendered_hash, ext_modified, project_id FROM workspace_files {filter}"
         ))?;
-        let map = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?));
+        let map =
+            |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?));
         Ok(match &arg {
             Some(id) => st.query_map([id], map)?.collect::<Result<Vec<_>, _>>()?,
             None => st.query_map([], map)?.collect::<Result<Vec<_>, _>>()?,
@@ -797,20 +815,37 @@ pub fn rescan(root: &Path, db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFi
                 let name = file_name(&rel);
                 let now = now_ms();
                 db.with(|c| {
-                    c.execute(
+                    let added = c.execute(
                         "INSERT OR IGNORE INTO workspace_files (id, project_id, rel_path, name, format, size, mtime, \
                          rendered_hash, ext_modified, conversation_id, origin, source, created_at, updated_at) \
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, NULL, 'user', NULL, ?8, ?8)",
                         rusqlite::params![uuid::Uuid::new_v4().to_string(), project_id, rel, name, format_of(name), size as i64, mtime, now],
                     )?;
+                    // Already indexed outside this scan's filter: the folder it sits in decides its project.
+                    if added == 0 {
+                        c.execute(
+                            "UPDATE workspace_files SET project_id = ?2, updated_at = ?3 WHERE rel_path = ?1 AND project_id IS NOT ?2",
+                            rusqlite::params![rel, project_id, now],
+                        )?;
+                    }
                     Ok(())
                 })?;
             }
-            Some((id, _, old_size, old_mtime, hash, ext)) if old_size != size as i64 || old_mtime != mtime => {
-                // An unreadable file is left as it is until the next check.
-                refresh_changed(db, &id, &full, size, mtime, hash.as_deref(), ext)?;
+            Some((id, _, old_size, old_mtime, hash, ext, old_project)) => {
+                if old_project != project_id {
+                    db.with(|c| {
+                        c.execute(
+                            "UPDATE workspace_files SET project_id = ?2, updated_at = ?3 WHERE id = ?1",
+                            rusqlite::params![id, project_id, now_ms()],
+                        )?;
+                        Ok(())
+                    })?;
+                }
+                if old_size != size as i64 || old_mtime != mtime {
+                    // An unreadable file is left as it is until the next check.
+                    refresh_changed(db, &id, &full, size, mtime, hash.as_deref(), ext)?;
+                }
             }
-            Some(_) => {}
         }
     }
 
@@ -896,11 +931,31 @@ pub async fn workspace_rescan(app: tauri::AppHandle, scope: Option<Scope>) -> Ap
     blocking(app, move |root, db| rescan(root, db, scope.as_ref())).await
 }
 
+/// Extensions Windows would run rather than show. Clicking one opens it in Notepad instead, whoever
+/// made it: a script the model wrote must never execute from a click.
+const RUNNABLE_EXTS: [&str; 22] = [
+    "bat", "cmd", "com", "exe", "js", "jse", "vbs", "vbe", "wsf", "wsh", "ps1", "psm1", "py", "pyw", "sh", "pl", "rb",
+    "hta", "msi", "lnk", "scr", "reg",
+];
+
+fn opens_as_text(name: &str) -> bool {
+    let ext = format_of(name);
+    RUNNABLE_EXTS.contains(&ext.as_str())
+}
+
 #[tauri::command]
 pub async fn workspace_open(app: tauri::AppHandle, id: String) -> AppResult<()> {
     use tauri_plugin_opener::OpenerExt;
-    let (_, full) = blocking(app.clone(), move |root, db| existing_by_id(root, db, &id)).await?;
-    app.opener().open_path(full.to_string_lossy(), None::<&str>).map_err(|e| AppError::io(e.to_string()))
+    let (file, full) = blocking(app.clone(), move |root, db| existing_by_id(root, db, &id)).await?;
+    let opener = app.opener();
+    if opens_as_text(&file.name) {
+        // No shell: Notepad gets the path as its one argument. If it cannot start, show the file instead.
+        if std::process::Command::new("notepad.exe").arg(&full).spawn().is_ok() {
+            return Ok(());
+        }
+        return opener.reveal_item_in_dir(&full).map_err(|e| AppError::io(e.to_string()));
+    }
+    opener.open_path(full.to_string_lossy(), None::<&str>).map_err(|e| AppError::io(e.to_string()))
 }
 
 /// What to reveal: a file (selected in its folder), a project folder (which must exist), or the
@@ -1190,7 +1245,7 @@ mod tests {
         add_project(&db, &root, "p1", "Proj");
         write_file(&root, &db, &Scope::General, "Māori notes.md", "kia ora".as_bytes(), WriteMode::Create, Some("src".into()), None).unwrap();
         let r = read_file(&root, &db, &Scope::General, "Māori notes.md").unwrap();
-        assert_eq!(r.text, "kia ora");
+        assert_eq!(r.text, "src"); // a current source is not re-extracted: it is the text too
         assert_eq!(r.source.as_deref(), Some("src"));
         assert_eq!(r.file.name, "Māori notes.md");
 
@@ -1466,5 +1521,119 @@ mod tests {
         let e = import_files(&root, &db, "p1", &paths[..1]).unwrap_err();
         assert_eq!(e.to_string(), "project folder is missing");
         assert!(import_files(&root, &db, "nope", &paths[..1]).is_err());
+    }
+
+    #[test]
+    fn import_checks_every_path_before_copying_anything() {
+        let (d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        let good = outside.join("good.txt");
+        std::fs::write(&good, b"g").unwrap();
+        let paths = [
+            good.to_string_lossy().to_string(),
+            outside.join("sub").to_string_lossy().to_string(),
+            outside.join("missing.txt").to_string_lossy().to_string(),
+        ];
+        let e = import_files(&root, &db, "p1", &paths).unwrap_err().to_string();
+        assert!(e.contains("sub (a folder)") && e.contains("missing.txt (not found)"), "{e}");
+        assert!(!e.contains("good.txt"), "{e}");
+        // nothing was copied or indexed
+        assert_eq!(std::fs::read_dir(root.join("Proj")).unwrap().count(), 0);
+        assert!(list_files(&db, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rescan_moves_rows_into_a_folder_that_became_a_project() {
+        let (_d, root, db) = setup();
+        std::fs::create_dir_all(root.join("Folder")).unwrap();
+        std::fs::write(root.join("Folder").join("x.md"), b"x").unwrap();
+        // read before Folder is a project: the row is General
+        let r = read_file(&root, &db, &Scope::General, "Folder/x.md").unwrap();
+        assert_eq!(r.file.project_id, None);
+        add_project(&db, &root, "p1", "Folder");
+        rescan(&root, &db, None).unwrap();
+        let f = list_files(&db, Some(&Scope::Project { id: "p1".into() })).unwrap();
+        assert_eq!((f.len(), f[0].id.as_str()), (1, r.file.id.as_str()));
+        // a project-scoped rescan fixes a stale row too
+        db.with(|c| {
+            c.execute("UPDATE workspace_files SET project_id = NULL", [])?;
+            Ok(())
+        })
+        .unwrap();
+        rescan(&root, &db, Some(&Scope::Project { id: "p1".into() })).unwrap();
+        assert_eq!(list_files(&db, Some(&Scope::Project { id: "p1".into() })).unwrap().len(), 1);
+        // a root-level file wrongly tied to a project goes back to General
+        std::fs::write(root.join("top.md"), b"t").unwrap();
+        rescan(&root, &db, None).unwrap();
+        db.with(|c| {
+            c.execute("UPDATE workspace_files SET project_id = 'p1' WHERE rel_path = 'top.md'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        rescan(&root, &db, None).unwrap();
+        assert_eq!(rels(&db, Some(&Scope::General)), vec!["top.md"]);
+        db.with(|c| {
+            c.execute("UPDATE workspace_files SET project_id = 'p1' WHERE rel_path = 'top.md'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        rescan(&root, &db, Some(&Scope::General)).unwrap();
+        assert_eq!(rels(&db, Some(&Scope::General)), vec!["top.md"]);
+    }
+
+    #[test]
+    fn read_uses_the_stored_source_without_extracting() {
+        let (_d, root, db) = setup();
+        // a broken PDF: extraction fails, but the current source makes it readable
+        write_file(&root, &db, &Scope::General, "r.pdf", b"%PDF-1.4 broken", WriteMode::Create, Some("# Report".into()), None)
+            .unwrap();
+        let r = read_file(&root, &db, &Scope::General, "r.pdf").unwrap();
+        assert_eq!((r.source.as_deref(), r.text.as_str()), (Some("# Report"), "# Report"));
+        // without a current source the disk is read (and a broken file is an error)
+        std::fs::write(root.join("r.pdf"), b"%PDF-1.4 still broken").unwrap();
+        assert!(read_file(&root, &db, &Scope::General, "r.pdf").is_err());
+    }
+
+    #[test]
+    fn script_extensions_open_in_notepad() {
+        for name in ["run.bat", "x.CMD", "a.js", "b.PS1", "c.py", "d.sh", "e.vbs", "f.hta", "g.lnk", "h.reg", "i.msi", "j.exe"] {
+            assert!(opens_as_text(name), "{name}");
+        }
+        for name in ["report.docx", "notes.md", "data.json", "page.html", "pic.png", "bat", "README"] {
+            assert!(!opens_as_text(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn rescan_walks_plain_files_and_skips_links() {
+        let (d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        std::fs::write(root.join("Proj").join("plain.md"), b"x").unwrap();
+        std::fs::write(root.join("top.txt"), b"x").unwrap();
+        let meta = root.join("top.txt").symlink_metadata().unwrap();
+        assert!(!is_link(&meta));
+        #[cfg(windows)]
+        {
+            let outside = d.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("secret.txt"), b"s").unwrap();
+            let link = root.join("Proj").join("link");
+            let top_link = root.join("toplink");
+            for l in [&link, &top_link] {
+                let ok = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(l).arg(&outside).output().unwrap();
+                assert!(ok.status.success(), "mklink /J failed");
+            }
+            assert!(is_link(&link.symlink_metadata().unwrap()));
+            rescan(&root, &db, None).unwrap();
+            assert_eq!(rels(&db, None), vec!["Proj/plain.md", "top.txt"]);
+            let n: i64 = db.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?)).unwrap();
+            assert_eq!(n, 1, "a junction never becomes a project");
+            std::fs::remove_dir(&link).unwrap();
+            std::fs::remove_dir(&top_link).unwrap();
+        }
+        #[cfg(not(windows))]
+        let _ = d;
     }
 }
