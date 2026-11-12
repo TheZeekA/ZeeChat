@@ -5,7 +5,7 @@
 
 import { formatOf, render, type DeckSpec, type FileFormat, type RenderPayload, type SheetSpec, type SlideSpec } from "../docs";
 import type { Scope, WsFile } from "../types";
-import { workspace } from "../workspace";
+import { localDateTime, workspace } from "../workspace";
 import type { Tool, ToolContext } from "./types";
 
 /** Where this chat's file tools work: its project's folder, else the Workspace root. */
@@ -147,6 +147,7 @@ export function validateDeck(raw: unknown): DeckSpec {
         if (!Array.isArray(s.table) || !s.table.length) fail(`${label} needs table`);
         out.table = (s.table as unknown[]).map((row, r) => {
           if (!Array.isArray(row)) return fail(`${label}: table row ${r + 1} must be an array of cells`);
+          if (!row.length) fail(`${label}: table row ${r + 1} is empty; give every row at least one cell`);
           return row.map((c) => (c === null || c === undefined ? "" : typeof c === "object" ? JSON.stringify(c) : String(c)));
         });
         break;
@@ -346,7 +347,8 @@ export const editFileTool: Tool = {
     description:
       "Change a file in the Workspace. Either send the whole new version (content, sheets or deck, the same shapes as create_file), " +
       "or send find and replace to change every occurrence of an exact piece of text in a text file or in a generated document's Markdown/JSON/SVG source (call read_file first to see it). " +
-      "Files made by ZeeChat are updated in place; if the user edited the file in another app, the changes are saved as a new file \"<name> (edited)\" and the original is kept.",
+      "Files made by ZeeChat and text files are updated in place; if the user edited a generated file in another app, or it is a document ZeeChat did not make, the changes are saved as a new file \"<name> (edited)\" and the original is kept. " +
+      "A general chat can edit only files at the top level of the Workspace (not inside a project); a project chat can edit only its project's files.",
     parameters: {
       type: "object",
       properties: {
@@ -392,7 +394,8 @@ export const editFileTool: Tool = {
         payload = payloadFor(format, ext, args);
       }
 
-      const copy = file.extModified || (file.origin === "user" && !file.hasSource);
+      // A user's own text file is edited in place; their documents (no source to rebuild from) get a copy.
+      const copy = file.extModified || (file.origin === "user" && !file.hasSource && format !== "text");
       const stem = stemOf(file.name);
       const { dataB64, source: newSource } = await renderFile(format, stem, payload, scope);
       const saveCopy = async () => {
@@ -443,11 +446,8 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatTime(ms: number): string {
-  const d = new Date(ms);
-  const p = (x: number) => String(x).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
+/** Most files a general chat's list_files shows; the rest are counted in one line. */
+export const MAX_LIST_FILES = 200;
 
 export const listFilesTool: Tool = {
   definition: {
@@ -462,7 +462,10 @@ export const listFilesTool: Tool = {
       // A general chat may read anywhere in the Workspace, so it sees every file (projects included).
       const files = await workspace.list(scope.kind === "project" ? scope : null);
       if (!files.length) return scope.kind === "project" ? "This project has no files yet." : "The Workspace has no files yet.";
-      return files.map((f) => `${chatPath(f, scope)} · ${f.format || "file"} · ${formatSize(f.size)} · ${formatTime(f.mtime)}`).join("\n");
+      const shown = scope.kind === "project" ? files : files.slice(0, MAX_LIST_FILES);
+      const lines = shown.map((f) => `${chatPath(f, scope)} · ${f.format || "file"} · ${formatSize(f.size)} · ${localDateTime(f.mtime)}`);
+      if (files.length > shown.length) lines.push(`…and ${files.length - shown.length} more files`);
+      return lines.join("\n");
     }),
 };
 

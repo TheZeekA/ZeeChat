@@ -12,7 +12,7 @@ import type { Retrieval } from "./rag";
 import type { WsFile } from "./types";
 
 const f = (name: string, size: number, extra: Partial<WsFile> = {}): WsFile => ({
-  id: name, projectId: "p1", relPath: `Acme/${name}`, name, format: name.split(".").pop()!, size, mtime: Date.UTC(2026, 10, 13),
+  id: name, projectId: "p1", relPath: `Acme/${name}`, name, format: name.split(".").pop()!, size, mtime: new Date(2026, 10, 13, 0, 30).getTime(), // local: just after midnight
   extModified: false, hasSource: false, origin: "agent", createdAt: 1, updatedAt: 1, ...extra,
 });
 beforeEach(() => vi.mocked(invoke).mockClear());

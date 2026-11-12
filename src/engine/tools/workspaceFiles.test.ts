@@ -113,6 +113,12 @@ describe("create_file", () => {
     expect(await run({ name: "a.pptx", deck: { title: "T", slides: [{ layout: "image", title: "I" }] } })).toBe(
       "Error: slide 1 (image) needs image",
     );
+    expect(await run({ name: "a.pptx", deck: { title: "T", slides: [{ layout: "table", title: "Q", table: [] }] } })).toBe(
+      "Error: slide 1 (table) needs table",
+    );
+    expect(await run({ name: "a.pptx", deck: { title: "T", slides: [{ layout: "table", title: "Q", table: [["a"], []] }] } })).toBe(
+      "Error: slide 1 (table): table row 2 is empty; give every row at least one cell",
+    );
     expect(render).not.toHaveBeenCalled();
     expect(calls("workspace_write")).toEqual([]);
   });
@@ -189,14 +195,24 @@ describe("edit_file", () => {
     expect(calls("workspace_write")).toHaveLength(1);
   });
 
-  test("a user file with no source is saved as a copy, in the same folder", async () => {
+  test("a user's own text file is edited in place", async () => {
     route({
       workspace_read: () => ({ file: wsFile({ name: "a.md", relPath: "P/notes/a.md", origin: "user", hasSource: false }), text: "hello", source: null }),
-      workspace_write: (a) => wsFile({ name: "a (edited).md", relPath: `P/${a.path as string}` }),
+      workspace_write: (a) => wsFile({ name: "a.md", relPath: `P/${a.path as string}` }),
     });
     const out = await editFileTool.run({ path: "notes/a.md", find: "hello", replace: "bye" }, inProject);
-    expect(calls("workspace_write")[0]).toMatchObject({ path: "notes/a (edited).md", mode: "create" });
+    expect(calls("workspace_write")[0]).toMatchObject({ path: "notes/a.md", mode: "overwrite" });
     expect(render).toHaveBeenCalledWith("text", expect.objectContaining({ content: "bye" }));
+    expect(parseFileToolResult(out)?.action).toBe("updated");
+  });
+
+  test("a user's own document with no source is saved as a copy, in the same folder", async () => {
+    route({
+      workspace_read: () => ({ file: wsFile({ name: "a.docx", format: "docx", relPath: "P/notes/a.docx", origin: "user", hasSource: false }), text: "hello", source: null }),
+      workspace_write: (a) => wsFile({ name: "a (edited).docx", relPath: `P/${a.path as string}` }),
+    });
+    const out = await editFileTool.run({ path: "notes/a.docx", content: "# New" }, inProject);
+    expect(calls("workspace_write")[0]).toMatchObject({ path: "notes/a (edited).docx", mode: "create" });
     expect(parseFileToolResult(out)?.action).toBe("saved_copy");
   });
 
@@ -214,6 +230,12 @@ describe("edit_file", () => {
   test("find/replace needs a text format or a stored source", async () => {
     route({ workspace_read: () => ({ file: wsFile({ name: "u.pdf", origin: "user", hasSource: false }), text: "Hi", source: null }) });
     expect(await editFileTool.run({ path: "u.pdf", find: "Hi", replace: "Yo" }, general)).toMatch(/^Error: find\/replace/);
+  });
+
+  test("the description says which files each kind of chat may edit", () => {
+    const d = editFileTool.definition.description;
+    expect(d).toMatch(/general chat.*only.*top level/i);
+    expect(d).toMatch(/project chat.*only.*project's files/i);
   });
 
   test("new content must match the file's format", async () => {
@@ -259,6 +281,15 @@ describe("list_files", () => {
     const out = await listFilesTool.run({}, inProject);
     expect(calls("workspace_list")[0]).toEqual({ scope: { kind: "project", id: "p1" } });
     expect(out).toBe("sub/a.md · md · 3.0 MB · 2026-11-13 14:05");
+  });
+
+  test("a general chat's listing stops at 200 files and says how many more there are", async () => {
+    const many = Array.from({ length: 205 }, (_, i) => wsFile({ id: `f${i}`, relPath: `f${i}.md`, name: `f${i}.md`, format: "md" }));
+    route({ workspace_list: () => many });
+    const lines = (await listFilesTool.run({}, general)).split("\n");
+    expect(lines).toHaveLength(201);
+    expect(lines[199]).toMatch(/^f199\.md · /);
+    expect(lines[200]).toBe("…and 5 more files");
   });
 
   test("an empty Workspace says so", async () => {
