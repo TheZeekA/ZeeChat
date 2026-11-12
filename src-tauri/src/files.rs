@@ -72,9 +72,9 @@ pub fn extract_from_bytes_limited(name: &str, bytes: &[u8], mime_hint: Option<&s
     if kind == "application/zip" || kind.starts_with("application/vnd.openxmlformats-officedocument.") {
         let found = match docx_text(bytes)? {
             Some(text) => Some((DOCX_MIME, text)),
-            None => match xlsx_text(bytes)? {
+            None => match xlsx_text(bytes, limit)? {
                 Some(text) => Some((XLSX_MIME, text)),
-                None => pptx_text(bytes)?.map(|text| (PPTX_MIME, text)),
+                None => pptx_text(bytes, limit)?.map(|text| (PPTX_MIME, text)),
             },
         };
         if let Some((mime, text)) = found {
@@ -253,18 +253,58 @@ fn attr<'x>(start_tag: &'x str, name: &str) -> Option<&'x str> {
     Some(&start_tag[i..i + len])
 }
 
-/// Zero-based column of a cell reference such as `C12`.
+/// The last column Excel allows (`XFD`), zero-based.
+const MAX_XLSX_COLUMN: usize = 16_383;
+
+/// Zero-based column of a cell reference such as `C12`; `None` past `XFD` (crafted references
+/// like `ZZZZZZZZ1` must not overflow or pad a row to billions of cells).
 fn column_index(cell_ref: &str) -> Option<usize> {
-    let letters: Vec<u8> = cell_ref.bytes().take_while(u8::is_ascii_alphabetic).collect();
-    if letters.is_empty() {
-        return None;
+    let letters = cell_ref.bytes().take_while(u8::is_ascii_alphabetic);
+    let mut n = 0usize;
+    let mut any = false;
+    for b in letters {
+        any = true;
+        n = n * 26 + (b.to_ascii_uppercase() - b'A') as usize + 1;
+        if n > MAX_XLSX_COLUMN + 1 {
+            return None;
+        }
     }
-    let n = letters.iter().fold(0usize, |n, b| n * 26 + (b.to_ascii_uppercase() - b'A') as usize + 1);
-    Some(n - 1)
+    any.then(|| n - 1)
 }
 
-/// Sheets as `## <name>` followed by tab-separated rows.
-fn xlsx_text(bytes: &[u8]) -> AppResult<Option<String>> {
+/// Output that stops growing just past `limit` characters, so a small file cannot expand into a
+/// huge string (shared strings repeated across cells, far-away columns). The caller's truncation
+/// then adds the `[truncated]` marker.
+struct CappedText {
+    out: String,
+    chars: usize,
+    limit: usize,
+}
+
+impl CappedText {
+    fn new(limit: usize) -> Self {
+        CappedText { out: String::new(), chars: 0, limit }
+    }
+
+    fn full(&self) -> bool {
+        self.chars > self.limit
+    }
+
+    /// Appends as much of `s` as fits (plus one char, to mark the overflow). Returns false once full.
+    fn push(&mut self, s: &str) -> bool {
+        if self.full() {
+            return false;
+        }
+        let room = self.limit + 1 - self.chars;
+        let end = s.char_indices().nth(room).map(|(i, _)| i).unwrap_or(s.len());
+        self.chars += s[..end].chars().count();
+        self.out.push_str(&s[..end]);
+        !self.full()
+    }
+}
+
+/// Sheets as `## <name>` followed by tab-separated rows, capped at about `limit` characters.
+fn xlsx_text(bytes: &[u8], limit: usize) -> AppResult<Option<String>> {
     let Some(mut parts) = OfficeParts::open(bytes) else { return Ok(None) };
     if !parts.has("xl/workbook.xml") {
         return Ok(None);
@@ -278,57 +318,80 @@ fn xlsx_text(bytes: &[u8]) -> AppResult<Option<String>> {
         .read("xl/sharedStrings.xml")?
         .map(|xml| elements(&xml, "si").into_iter().map(|(_, inner)| unescape_xml(&strip_tags(inner))).collect())
         .unwrap_or_default();
-    let mut sheets = Vec::new();
+    let mut out = CappedText::new(limit);
     for (i, part) in parts.numbered("xl/worksheets/sheet", ".xml").into_iter().enumerate() {
         let xml = parts.read(&part)?.unwrap_or_default();
         let title = names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("Sheet {}", i + 1));
-        let mut lines = vec![format!("## {title}")];
+        if !out.push(&format!("{}## {title}", if i == 0 { "" } else { "\n\n" })) {
+            break;
+        }
         for (_, row) in elements(&xml, "row") {
-            let mut cells: Vec<String> = Vec::new();
+            // Column of the last cell written on this row; cells are written as they come, with tabs
+            // for skipped columns, so nothing is buffered per row.
+            let mut last: Option<usize> = None;
             for (start, inner) in elements(row, "c") {
                 let value = || elements(inner, "v").first().map(|(_, v)| unescape_xml(v)).unwrap_or_default();
-                let text = match attr(start, "t") {
-                    Some("s") => value().trim().parse::<usize>().ok().and_then(|i| shared.get(i).cloned()).unwrap_or_default(),
-                    Some("inlineStr") => unescape_xml(&strip_tags(inner)),
-                    _ => value(),
+                let text: std::borrow::Cow<str> = match attr(start, "t") {
+                    Some("s") => value()
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| shared.get(i))
+                        .map(|s| s.as_str().into())
+                        .unwrap_or_default(),
+                    Some("inlineStr") => unescape_xml(&strip_tags(inner)).into(),
+                    _ => value().into(),
                 };
-                let col = attr(start, "r").and_then(column_index).unwrap_or(cells.len());
-                if col >= cells.len() {
-                    cells.resize(col, String::new());
-                    cells.push(text);
-                } else {
-                    cells[col] = text;
+                if text.is_empty() {
+                    continue;
                 }
-            }
-            while cells.last().is_some_and(|c| c.is_empty()) {
-                cells.pop();
-            }
-            if !cells.is_empty() {
-                lines.push(cells.join("\t"));
+                let next = last.map_or(0, |l| l + 1);
+                let col = match attr(start, "r") {
+                    Some(r) if r.starts_with(|c: char| c.is_ascii_alphabetic()) => match column_index(r) {
+                        Some(c) => c.max(next),
+                        None => continue, // past XFD: not a real cell
+                    },
+                    _ => next,
+                };
+                let tabs = match last {
+                    None => col,
+                    Some(l) => col - l,
+                };
+                let lead = if last.is_none() { "\n" } else { "" };
+                if !out.push(lead) || !out.push(&"\t".repeat(tabs)) || !out.push(&text) {
+                    return Ok(Some(out.out));
+                }
+                last = Some(col);
             }
         }
-        sheets.push(lines.join("\n"));
     }
-    Ok(Some(sheets.join("\n\n")))
+    Ok(Some(out.out))
 }
 
-/// Slides as `## Slide N` followed by their text, one paragraph per line.
-fn pptx_text(bytes: &[u8]) -> AppResult<Option<String>> {
+/// Slides as `## Slide N` followed by their text, one paragraph per line, capped at about `limit`
+/// characters.
+fn pptx_text(bytes: &[u8], limit: usize) -> AppResult<Option<String>> {
     let Some(mut parts) = OfficeParts::open(bytes) else { return Ok(None) };
     if !parts.has("ppt/presentation.xml") {
         return Ok(None);
     }
-    let mut slides = Vec::new();
+    let mut out = CappedText::new(limit);
     for (i, part) in parts.numbered("ppt/slides/slide", ".xml").into_iter().enumerate() {
         let xml = parts.read(&part)?.unwrap_or_default();
-        let paragraphs: Vec<String> = elements(&xml, "a:p")
-            .into_iter()
-            .map(|(_, inner)| unescape_xml(&strip_tags(&inner.replace("<a:br/>", "\n"))))
-            .filter(|p| !p.trim().is_empty())
-            .collect();
-        slides.push(format!("## Slide {}\n{}", i + 1, paragraphs.join("\n")));
+        if !out.push(&format!("{}## Slide {}", if i == 0 { "" } else { "\n\n" }, i + 1)) {
+            break;
+        }
+        for (_, inner) in elements(&xml, "a:p") {
+            let para = unescape_xml(&strip_tags(&inner.replace("<a:br/>", "\n")));
+            if para.trim().is_empty() {
+                continue;
+            }
+            if !out.push("\n") || !out.push(&para) {
+                return Ok(Some(out.out));
+            }
+        }
     }
-    Ok(Some(slides.join("\n\n")))
+    Ok(Some(out.out))
 }
 
 fn strip_tags(s: &str) -> String {
@@ -507,6 +570,64 @@ mod tests {
             Extracted::File { text, mime, .. } => {
                 assert_eq!(text, "## Sales & Q1\nRegion\t\ta < b\nMāori\t42.5\n\n## Two\n2");
                 assert_eq!(mime, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            }
+            _ => panic!("expected file"),
+        }
+    }
+
+    fn xlsx_with(shared: &str, sheet_data: &str) -> Vec<u8> {
+        let sst = format!("<sst><si><t>{shared}</t></si></sst>");
+        let sheet = format!("<worksheet><sheetData>{sheet_data}</sheetData></worksheet>");
+        zip_of(&[
+            ("xl/workbook.xml", r#"<workbook><sheets><sheet name="S"/></sheets></workbook>"#),
+            ("xl/sharedStrings.xml", &sst),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ])
+    }
+
+    #[test]
+    fn xlsx_out_of_range_columns_are_skipped_not_a_crash() {
+        let bytes = xlsx_with(
+            "s",
+            r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="ZZZZZZZZZZZZZZZZZZZZ1"><v>huge</v></c><c r="XFE1"><v>past</v></c><c r="XFD1"><v>last</v></c></row>"#,
+        );
+        match extract_from_bytes("big.xlsx", &bytes, None).unwrap() {
+            Extracted::File { text, .. } => {
+                let row = text.lines().nth(1).unwrap();
+                assert!(row.starts_with("s\t") && row.ends_with("\tlast"), "{row:.40}");
+                assert_eq!(row.matches('\t').count(), 16383);
+                assert!(!text.contains("huge") && !text.contains("past"));
+            }
+            _ => panic!("expected file"),
+        }
+    }
+
+    #[test]
+    fn xlsx_repeated_shared_string_output_is_capped() {
+        let cells = r#"<c t="s"><v>0</v></c>"#.repeat(2_000);
+        let bytes = xlsx_with(&"x".repeat(50_000), &format!("<row>{cells}</row><row>{cells}</row>"));
+        // the extractor itself stops building output just past the limit (no amplification)
+        let raw = xlsx_text(&bytes, MAX_TEXT_CHARS).unwrap().unwrap();
+        assert!(raw.chars().count() <= MAX_TEXT_CHARS + 1, "{}", raw.len());
+        match extract_from_bytes("amp.xlsx", &bytes, None).unwrap() {
+            Extracted::File { text, .. } => {
+                assert!(text.ends_with("[truncated]"));
+                assert!(text.chars().count() <= MAX_TEXT_CHARS + "\n[truncated]".len(), "{}", text.len());
+            }
+            _ => panic!("expected file"),
+        }
+    }
+
+    #[test]
+    fn pptx_output_is_capped() {
+        let paras = "<a:p><a:r><a:t>0123456789</a:t></a:r></a:p>".repeat(1_000);
+        let slide = format!("<p:sld>{paras}</p:sld>");
+        let bytes = zip_of(&[("ppt/presentation.xml", "<p:presentation/>"), ("ppt/slides/slide1.xml", &slide)]);
+        assert!(pptx_text(&bytes, 100).unwrap().unwrap().chars().count() <= 101);
+        match extract_from_bytes_limited("deck.pptx", &bytes, None, 100).unwrap() {
+            Extracted::File { text, .. } => {
+                assert!(text.ends_with("[truncated]"));
+                assert!(text.chars().count() <= 100 + "\n[truncated]".len());
             }
             _ => panic!("expected file"),
         }
