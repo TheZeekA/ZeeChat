@@ -365,6 +365,8 @@ export class SkillIndex {
   private data: IndexFile | undefined;
   /** Entries from a source that failed with no earlier entries: shown, never written. */
   private readonly partial = new Map<string, IndexEntry[]>();
+  /** Entries found so far by a source being read right now (shown while it runs, never written). */
+  private readonly building = new Map<string, IndexEntry[]>();
   private pending: Promise<EnsureResult> | undefined;
 
   constructor(opts: SkillIndexOptions) {
@@ -392,11 +394,15 @@ export class SkillIndex {
     });
   }
 
-  /** Every entry known now (cached or just fetched), official first, then by name. */
+  /**
+   * Every entry known now (cached or just fetched), official first, then by name. While `ensure`
+   * reads a source with nothing cached, the entries found so far are included (partial results
+   * for `/skills`; they are never written to the cache until the source completes).
+   */
   entries(): IndexEntry[] {
     const d = this.load();
     const out: IndexEntry[] = [];
-    for (const s of this.sources) out.push(...(d.sources[keyOf(s)]?.entries ?? this.partial.get(keyOf(s)) ?? []));
+    for (const s of this.sources) out.push(...(d.sources[keyOf(s)]?.entries ?? this.partial.get(keyOf(s)) ?? this.building.get(keyOf(s)) ?? []));
     return out.sort(byBadgeThenName);
   }
 
@@ -468,6 +474,7 @@ export class SkillIndex {
       const key = keyOf(src);
       const prev = d.sources[key];
       const state: RefreshState = { found: [], total: 0, notes: [] };
+      this.building.set(key, state.found);
       try {
         d.sources[key] = await this.refresh(src, prev, state, progress);
         this.partial.delete(key);
@@ -497,6 +504,8 @@ export class SkillIndex {
           break;
         }
         warnings.push(`Skills from ${src.spec}: ${cleanText(message, 300)}`);
+      } finally {
+        this.building.delete(key);
       }
     }
     if (changed) {

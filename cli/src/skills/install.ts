@@ -134,6 +134,15 @@ export interface UpdatePlan {
   upToDate: boolean;
 }
 
+export interface SkillPreview {
+  target: InstallTarget;
+  /** SKILL.md as sent (untrusted: clean it before drawing). */
+  skillMd: string;
+  /** The checked files, SKILL.md first. */
+  files: TreeFile[];
+  totalBytes: number;
+}
+
 export interface InstallResult {
   name: string;
   record: InstalledRecord;
@@ -415,6 +424,28 @@ export class SkillInstaller {
   /** Resolves a GitHub link to a pinned install target (one to three API calls). */
   resolveLink(link: string): Promise<InstallTarget> {
     return this.resolveLinkNow(link);
+  }
+
+  /**
+   * What `/skills` shows before an install: the folder's checked file list (the same checks as an
+   * install, so a skill that would be refused says why here), its total size, and SKILL.md's text
+   * read at the pinned commit (at most 256 KB, matched against the tree's hash). Nothing is written.
+   */
+  preview(from: IndexEntry | InstallTarget): Promise<SkillPreview> {
+    return this.previewNow(from);
+  }
+
+  private async previewNow(from: IndexEntry | InstallTarget): Promise<SkillPreview> {
+    const target = "source" in from ? this.targetFromEntry(from) : checkTarget(from);
+    const files = await this.list(target, () => {});
+    const skillMd = files[0];
+    const url = `https://raw.githubusercontent.com/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/${target.commit}/${encodePath(target.path ? `${target.path}/SKILL.md` : "SKILL.md")}`;
+    const r = await this.gh.get(url, { maxBytes: Math.min(SKILL_FILE_MAX, skillMd.size) + 1, accept: "text/plain" });
+    if (r.status !== 200) throw new SkillInstallError(`GitHub answered ${r.status} for SKILL.md.`);
+    if (r.truncated || r.body.length !== skillMd.size || gitBlobSha(r.body, skillMd.sha.length === 64 ? "sha256" : "sha1") !== skillMd.sha) {
+      throw new SkillInstallError("SKILL.md didn't match GitHub's file list.");
+    }
+    return { target, skillMd: new TextDecoder().decode(r.body), files, totalBytes: files.reduce((n, f) => n + f.size, 0) };
   }
 
   /** Installs a skill from an index entry, a resolved target or a GitHub link. */

@@ -715,6 +715,35 @@ describe("GitHub links", () => {
   });
 });
 
+describe("preview", () => {
+  it("returns SKILL.md at the pinned commit, the checked file list and the total size; writes nothing", async () => {
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    const p = await installer(gh).preview(entry());
+    expect(p.skillMd).toBe(skillMd("pdf"));
+    expect(p.files.map((f) => f.path)).toEqual(["SKILL.md", "old.md", "reference.md", "scripts/fill.py"]);
+    const sizes = Object.entries(v1().files).filter(([k]) => k.startsWith("skills/pdf/")).reduce((n, [, b]) => n + enc.encode(b).length, 0);
+    expect(p.totalBytes).toBe(sizes);
+    expect(p.target).toMatchObject({ owner: "acme", repo: "tools", path: "skills/pdf", commit: C1, folder: "pdf" });
+    // Only SKILL.md was read, at the pinned commit, capped at its size + 1.
+    expect(gh.raws().map((c) => c.url)).toEqual([`https://raw.githubusercontent.com/acme/tools/${C1}/skills/pdf/SKILL.md`]);
+    expect(gh.raws()[0].maxBytes).toBe(enc.encode(skillMd("pdf")).length + 1);
+    expectNothingInstalled();
+  });
+
+  it("refuses like an install (unsafe tree) and when SKILL.md doesn't match the tree", async () => {
+    const evil: FakeCommit = { files: { "skills/pdf/SKILL.md": skillMd("pdf") }, extra: [{ path: "skills/pdf/link", mode: "120000", type: "blob", sha: sha1("l"), size: 3 }] };
+    const err = await installer(fakeGitHub([acme({ [C1]: evil })])).preview(entry()).catch((e) => e);
+    expect(err).toBeInstanceOf(SkillInstallError);
+    expect(err.message).toMatch(/symbolic link/);
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    gh.setOverride((url) => (url.endsWith("/SKILL.md") && url.startsWith("https://raw.") ? { status: 200, headers: {}, body: enc.encode(skillMd("pdX")), truncated: false } : undefined));
+    const err2 = await installer(gh).preview(entry()).catch((e) => e);
+    expect(err2).toBeInstanceOf(SkillInstallError);
+    expect(err2.message).toMatch(/didn't match/);
+    expectNothingInstalled();
+  });
+});
+
 describe("the token", () => {
   it("goes to api.github.com only, never to raw or codeload", async () => {
     const seen: { url: string; headers: Record<string, string> }[] = [];
