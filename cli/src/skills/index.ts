@@ -130,8 +130,8 @@ export const skillsIndexPath = (dataDir: string) => path.join(dataDir, "cli", "s
 
 // ---- sources ----
 
-const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-const REPO = /^[A-Za-z0-9._-]{1,100}$/;
+export const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+export const REPO = /^[A-Za-z0-9._-]{1,100}$/;
 const SEGMENT = /^[A-Za-z0-9._-]{1,100}$/;
 
 /** A `skills.sources` entry, strictly checked; a reason when it isn't valid. */

@@ -96,7 +96,9 @@ describe("loadSkillsSync", () => {
     mk(userDir, "ok", fmd("ok", "fine"));
     const r = load();
     expect(r.skills.map((s) => s.name)).toEqual(["ok"]);
-    expect(r.warnings).toHaveLength(7);
+    // ".hidden" is skipped silently: dot-folders are the installer's working folders.
+    expect(r.warnings).toHaveLength(6);
+    expect(r.warnings.join()).not.toContain("hidden");
   });
 
   it("cleans control characters and caps huge front matter text (Review Focus 5)", () => {
