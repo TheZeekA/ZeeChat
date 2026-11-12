@@ -633,6 +633,12 @@ async function main(argv: string[]): Promise<number> {
         setSecret: setCliSecret,
         deleteSecret: deleteCliSecret,
         runShell,
+        // After a winget install: servers started from now on, and this session's own lookups
+        // (shell tool, program search), see the new PATH; the settings file never gets it.
+        onPath: (p) => {
+          control.setPath(p);
+          process.env.PATH = p;
+        },
         remember: (server, name) => installRecord.remember(server, name),
         mask: masked,
       }),

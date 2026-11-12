@@ -1211,6 +1211,7 @@ export function App(props: AppProps) {
               registry={props.mcpRegistry.registry}
               installer={mcpInstaller}
               active={!prompt}
+              replyRunning={busy}
               width={width}
               maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 8))}
               onNotice={(t) => addNotice(t)}
