@@ -4,12 +4,13 @@ import type { Conversation, Message } from "./types";
 vi.mock("./ipc", async (orig) => ({
   ...(await orig<typeof import("./ipc")>()),
   db: { listMessages: vi.fn(), getConversation: vi.fn().mockRejectedValue(new Error("not found")) },
+  projects: { list: vi.fn().mockResolvedValue([]) },
   fs: { writeTextFile: vi.fn().mockResolvedValue(undefined), appDataDir: vi.fn() },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 
 import { exportMarkdown, exportConversation, buildJsonBundle } from "./export";
-import { db, fs } from "./ipc";
+import { db, fs, projects } from "./ipc";
 import { save } from "@tauri-apps/plugin-dialog";
 
 const conv: Conversation = {
@@ -69,7 +70,17 @@ test("cancelled save dialog returns null without writing", async () => {
 test("buildJsonBundle collects every conversation with its messages", async () => {
   vi.mocked(db.listMessages).mockResolvedValue(messages);
   const bundle = await buildJsonBundle([conv]);
-  expect(bundle).toMatchObject({ app: "ZeeChat", version: 1, conversations: [{ conversation: conv, messages }] });
+  expect(bundle).toMatchObject({ app: "ZeeChat", version: 2, conversations: [{ conversation: conv, messages }] });
+  expect(bundle.conversations[0]).not.toHaveProperty("project");
+});
+
+test("buildJsonBundle writes version 2 with the project name of a project chat", async () => {
+  vi.mocked(db.listMessages).mockResolvedValue(messages);
+  vi.mocked(projects.list).mockResolvedValue([{ id: "p1", name: "Acme", folder: "Acme", createdAt: 1, updatedAt: 1, folderMissing: false }]);
+  const bundle = await buildJsonBundle([{ ...conv, projectId: "p1" }, conv]);
+  expect(bundle.version).toBe(2);
+  expect(bundle.conversations[0].project).toBe("Acme");
+  expect(bundle.conversations[1].project).toBeUndefined();
 });
 
 test("Markdown exports only the visible branch; JSON exports every branch with the active leaf", async () => {
