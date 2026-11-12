@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { svgToPng, setRasterizer, validateSvg } from "./image";
+import { rasterSize, svgToPng, setRasterizer, validateSvg } from "./image";
 
 const NS = 'xmlns="http://www.w3.org/2000/svg"';
 const wrap = (inner: string) => `<svg ${NS} viewBox="0 0 10 10">${inner}</svg>`;
@@ -69,6 +69,20 @@ describe("validateSvg", () => {
     expect(out).not.toMatch(/evil|@import/);
     expect(out).toContain("url(#g)");
   });
+  it("keeps quoted #fragment urls and still neutralises quoted external ones", () => {
+    const out = validateSvg(
+      wrap(
+        `<style>.a{fill:url("#g1")} .b{fill:url('#g2')} .c{fill:url( "#g3" )} .d{fill:url("https://evil.test/p")}</style>` +
+          `<rect fill='url("#g4")' style="fill:url('#g5')"/><rect style="fill:url('http://evil.test/y')"/>`,
+      ),
+    );
+    expect(out).not.toMatch(/evil/);
+    for (const id of ["g1", "g2", "g3", "g4", "g5"]) expect(out).toContain(`#${id}`);
+  });
+  it("keeps quoted data:image urls", () => {
+    const out = validateSvg(wrap(`<rect style="fill:url('data:image/png;base64,AAAA')"/>`));
+    expect(out).toContain("data:image/png;base64,AAAA");
+  });
   it("throws on non-svg, malformed input and DOCTYPE/entities", () => {
     expect(() => validateSvg("<html></html>")).toThrow(/svg/i);
     expect(() => validateSvg("")).toThrow();
@@ -92,5 +106,18 @@ describe("svgToPng", () => {
     expect(Array.from(out)).toEqual([1, 2]);
     expect(seen![1]).toBe(3);
     expect(seen![0]).not.toContain("script");
+  });
+});
+
+describe("rasterSize", () => {
+  it("scales both sides by one factor and keeps the aspect ratio", () => {
+    expect(rasterSize(800, 600, 2)).toEqual({ width: 1600, height: 1200 });
+  });
+  it("caps the long side at 4096, shrinking the other side with it", () => {
+    expect(rasterSize(5000, 1000, 2)).toEqual({ width: 4096, height: 819 });
+    expect(rasterSize(1000, 3000, 2)).toEqual({ width: 1365, height: 4096 });
+  });
+  it("never returns a zero size", () => {
+    expect(rasterSize(100_000, 1, 1)).toEqual({ width: 4096, height: 1 });
   });
 });

@@ -29,7 +29,9 @@ const safeRef = (v: string) => /^\s*#/.test(v) || /^\s*data:image\//i.test(v);
 function cleanCss(css: string): string {
   return css
     .replace(/@import\b[^;{}]*(;|$)/gi, "")
-    .replace(/url\(\s*(['"]?)\s*(?!#|data:image\/)[^)]*\)/gi, "none")
+    // The lookahead covers the spaces and optional quote itself (nothing before it can backtrack),
+    // so url("#g") is kept and url("http:…") is not.
+    .replace(/url\((?!\s*['"]?\s*(?:#|data:image\/))[^)]*\)/gi, "none")
     .replace(/(javascript|vbscript)\s*:/gi, "")
     .replace(/expression\s*\(/gi, "(");
 }
@@ -88,7 +90,20 @@ export function setRasterizer(fn: Rasterizer | null): void {
   rasterizer = fn;
 }
 
-const MAX_PIXELS = 8192;
+/** Longest side of a rasterised image, in pixels. */
+export const MAX_RASTER_SIDE = 4096;
+
+/** Pixel size for an SVG of `w`×`h` at `scale`: both sides by one factor, the long side capped. */
+export function rasterSize(w: number, h: number, scale: number): { width: number; height: number } {
+  let width = w * scale;
+  let height = h * scale;
+  const long = Math.max(width, height);
+  if (long > MAX_RASTER_SIDE) {
+    width *= MAX_RASTER_SIDE / long;
+    height *= MAX_RASTER_SIDE / long;
+  }
+  return { width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
+}
 
 /** Size from width/height attributes, else viewBox, else 800x600. */
 function svgSize(svg: string): { w: number; h: number } {
@@ -112,8 +127,7 @@ function svgSize(svg: string): { w: number; h: number } {
 
 async function canvasRasterize(svg: string, scale: number): Promise<Uint8Array> {
   const { w, h } = svgSize(svg);
-  const width = Math.max(1, Math.min(MAX_PIXELS, Math.round(w * scale)));
-  const height = Math.max(1, Math.min(MAX_PIXELS, Math.round(h * scale)));
+  const { width, height } = rasterSize(w, h, scale);
   // Chromium refuses to rasterise an SVG without an xmlns.
   const withNs = /<svg\b[^>]*\sxmlns\s*=/i.test(svg) ? svg : svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
   const url = URL.createObjectURL(new Blob([withNs], { type: "image/svg+xml;charset=utf-8" }));
