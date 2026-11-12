@@ -4,7 +4,8 @@
 // providers use, so proxies and TLS behave the same); tests inject the transport.
 //
 // Requests carry `Accept`, a generic `User-Agent: ZeeChat` (nothing about the user) and, only when a
-// token is configured, `Authorization: Bearer <token>`. The token never appears in an error: every
+// token is configured and the URL is api.github.com, `Authorization: Bearer <token>` (never to
+// raw.githubusercontent.com or codeload.github.com). The token never appears in an error: every
 // message that leaves here has it masked.
 
 import { streamRequest } from "../../../src/engine/http";
@@ -153,9 +154,13 @@ export class GitHubClient {
    */
   async get(url: string, opts: { maxBytes: number; accept?: string; headers?: Record<string, string>; timeoutMs?: number }): Promise<GitHubResponse> {
     if (!isGitHubUrl(url)) throw new Error("Only api.github.com, raw.githubusercontent.com and codeload.github.com can be read here.");
-    const headers: Record<string, string> = { ...(opts.headers ?? {}), Accept: opts.accept ?? API_ACCEPT, "User-Agent": USER_AGENT };
-    if (url.startsWith("https://api.github.com/")) headers["X-GitHub-Api-Version"] = "2022-11-28";
-    if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    const extra = Object.entries(opts.headers ?? {}).filter(([k]) => k.toLowerCase() !== "authorization");
+    const headers: Record<string, string> = { ...Object.fromEntries(extra), Accept: opts.accept ?? API_ACCEPT, "User-Agent": USER_AGENT };
+    const api = url.startsWith("https://api.github.com/");
+    if (api) headers["X-GitHub-Api-Version"] = "2022-11-28";
+    // The token goes to the API only: raw/codeload files are public and content-addressed, and a
+    // redirect from them must never carry it elsewhere.
+    if (this.token && api) headers.Authorization = `Bearer ${this.token}`;
     let res: GitHubResponse;
     try {
       res = await this.transport(url, { headers, maxBytes: opts.maxBytes, ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) });
@@ -165,7 +170,7 @@ export class GitHubClient {
     const now = this.now();
     const reset = rateLimitResetAt(res, now);
     if (reset !== undefined) throw new GitHubRateLimitError(rateLimitMessage(reset, now, this.hasToken), reset);
-    if (res.status === 401 && this.hasToken) throw new GitHubAuthError();
+    if (res.status === 401 && this.hasToken && api) throw new GitHubAuthError();
     return res;
   }
 

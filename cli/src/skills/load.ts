@@ -20,7 +20,7 @@ export const PROMPT_MAX_BYTES = 4096;
 /** The most files `skill` lists from a skill folder. */
 export const FILE_LIST_MAX = 200;
 
-const SAFE_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
+export const SAFE_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 
 export type SkillScope = "user" | "project";
 
@@ -216,6 +216,8 @@ export function loadSkillsSync(opts: SkillSourceOptions, only?: string): LoadedS
   const skills: Skill[] = [];
   const taken = new Set<string>();
   for (const e of listFolders(opts.userDir)) {
+    // Dot-folders are the installer's working folders (.staging-*, .old-*, .removing-*): never skills.
+    if (e.name.startsWith(".")) continue;
     if (want !== undefined && e.name.toLowerCase() !== want) continue;
     const s = readSkill(e, "user", disabled, warnings);
     if (s) {

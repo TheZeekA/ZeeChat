@@ -250,7 +250,8 @@ describe("SkillIndex.ensure", () => {
     fs.rmSync(file);
     const gh2 = fakeGitHub([anthropicsRepo(), acmeRepo()]);
     await make(gh2, { token: "ghp_SECRETTOKEN123" }).ensure();
-    for (const c of gh2.calls) expect(c.headers.Authorization).toBe("Bearer ghp_SECRETTOKEN123");
+    for (const c of gh2.calls) expect(c.headers.Authorization).toBe(c.url.startsWith("https://api.github.com/") ? "Bearer ghp_SECRETTOKEN123" : undefined);
+    expect(gh2.calls.some((c) => c.url.startsWith("https://raw.githubusercontent.com/"))).toBe(true);
     expect(fs.readFileSync(file, "utf8")).not.toContain("SECRETTOKEN");
   });
 
