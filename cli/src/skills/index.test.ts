@@ -305,7 +305,7 @@ describe("SkillIndex.ensure", () => {
     clock += 30_000;
     const again = await make(gh2, { defaults: [official, community, third] }).ensure();
     expect(gh2.calls).toEqual([]);
-    expect(again.warnings).toEqual(["GitHub's limit for anonymous use was reached; try again in 1 minutes, or set skills.github_token"]);
+    expect(again.warnings).toEqual(["GitHub's limit for anonymous use was reached; try again in 1 minute, or set skills.github_token"]);
 
     // After the reset: the missing sources are built; the fresh one isn't touched.
     clock += 120_000;
@@ -322,8 +322,8 @@ describe("SkillIndex.ensure", () => {
     gh.setOverride(() => ({ status: 429, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(clock / 1000) + 600) }, body: enc.encode(""), truncated: false }));
     const r = await make(gh, { token: "ghp_SECRETTOKEN123", defaults: [official] }).ensure();
     expect(r.warnings).toEqual(["GitHub's rate limit for your token was reached; try again in 10 minutes"]);
-    expect(rateLimitMessage(clock + 1, clock, false)).toBe("GitHub's limit for anonymous use was reached; try again in 1 minutes, or set skills.github_token");
-    expect(rateLimitMessage(clock - 5000, clock, false)).toContain("in 1 minutes");
+    expect(rateLimitMessage(clock + 1, clock, false)).toBe("GitHub's limit for anonymous use was reached; try again in 1 minute, or set skills.github_token");
+    expect(rateLimitMessage(clock - 5000, clock, false)).toContain("in 1 minute,");
   });
 
   it("a 403 that is not a rate limit fails that source only", async () => {
@@ -461,10 +461,20 @@ describe("SkillIndex.ensure", () => {
       "back\\slash/SKILL.md": skill("bs", "backslash"),
       "node_modules/pkg/SKILL.md": skill("nm", "vendored"),
       "notskill/SKILL.md.bak": skill("bak", "not a skill file"),
+      // Folder names Windows can't hold.
+      "CON/SKILL.md": skill("con", "reserved"),
+      "skills/aux.txt/SKILL.md": skill("aux", "reserved with extension"),
+      "Lpt9/SKILL.md": skill("lpt", "reserved, any case"),
+      "trail./SKILL.md": skill("trail-dot", "trailing dot"),
+      "trail /SKILL.md": skill("trail-space", "trailing space"),
+      "q?/SKILL.md": skill("q", "question mark"),
+      "pipe|x/SKILL.md": skill("pipe", "pipe"),
+      'quote"x/SKILL.md': skill("quote", "quote"),
+      "zw​x/SKILL.md": skill("zw", "zero-width"),
     };
     const gh = fakeGitHub([{ owner: "acme", repo: "tools", branch: "trunk", commit: commitOf(2), licence: "MIT", files }]);
     const idx = make(gh, { defaults: [community] });
-    expect((await idx.ensure()).warnings).toEqual([]);
+    expect((await idx.ensure()).warnings).toEqual(["Skills from acme/tools: skipped 13 skills whose folder names Windows can't use"]);
     const all = idx.search("");
     expect(all.map((e) => e.folder).sort()).toEqual(["huge", "tools", "unclosed"]);
     const huge = all.find((e) => e.folder === "huge")!;
@@ -474,7 +484,9 @@ describe("SkillIndex.ensure", () => {
     expect(Array.from(huge.description).length).toBeLessThanOrEqual(300);
     expect(all.find((e) => e.folder === "unclosed")!.description.length).toBeLessThanOrEqual(300);
     expect(all.find((e) => e.folder === "tools")).toMatchObject({ name: "root-skill", path: "", url: `https://github.com/acme/tools/tree/${commitOf(2)}` });
-    expect(gh.calls.some((c) => /evil|abs|drive|back|node_modules/.test(c.url))).toBe(false);
+    expect(gh.calls.filter((c) => c.url.startsWith("https://raw.")).map((c) => c.url.split("/").slice(6).join("/")).sort()).toEqual(
+      ["SKILL.md", "huge/SKILL.md", "nofm/SKILL.md", "noname/SKILL.md", "unclosed/SKILL.md"],
+    );
 
     // A tree past the size cap fails the source cleanly.
     const gh2 = fakeGitHub([acmeRepo()]);
@@ -483,6 +495,83 @@ describe("SkillIndex.ensure", () => {
     const r = await make(gh2, { defaults: [community] }).ensure();
     expect(r.warnings).toEqual(["Skills from acme/tools: the repository's file list is too large"]);
     expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("rate limit on a source with cached entries keeps them, records the error, and keeps the real progress total", async () => {
+    await make(fakeGitHub([anthropicsRepo(), acmeRepo()])).ensure();
+    const before = readCache();
+    clock += 25 * 60 * 60 * 1000;
+    const moved = acmeRepo(commitOf(9));
+    for (const k of Object.keys(moved.files)) moved.files[k] += "\n<!-- changed -->\n";
+    const gh = fakeGitHub([anthropicsRepo(commitOf(8)), moved]);
+    let n = 0;
+    gh.setOverride((url) =>
+      url.startsWith("https://raw.githubusercontent.com/acme/") && ++n === 4
+        ? { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(clock / 1000) + 300) }, body: enc.encode(""), truncated: false }
+        : undefined,
+    );
+    const events: string[] = [];
+    const idx = make(gh);
+    const r = await idx.ensure((p) => events.push(`${p.source}:${p.phase}:${p.total}`));
+    expect(r).toEqual({ warnings: ["GitHub's limit for anonymous use was reached; try again in 5 minutes, or set skills.github_token"], rateLimited: true });
+    expect(events).toContain("acme/tools:failed:10");
+    const after = readCache();
+    expect(after.sources["acme/tools"]).toMatchObject({ commit: commitOf(2), fetchedAt: before.sources["acme/tools"].fetchedAt, error: r.warnings[0] });
+    expect(after.sources["acme/tools"].entries).toEqual(before.sources["acme/tools"].entries);
+    expect(after.sources["anthropics/skills/skills"].commit).toBe(commitOf(8));
+    expect(idx.search("acme")).toHaveLength(10);
+  });
+
+  it("a 403 with retry-after (secondary limit) stops the build like a rate limit", async () => {
+    const gh = fakeGitHub([anthropicsRepo(), acmeRepo()]);
+    gh.setOverride((url) => (url.includes("/anthropics/skills/commits/") ? { status: 403, headers: { "retry-after": "120" }, body: enc.encode("{}"), truncated: false } : undefined));
+    const r = await make(gh).ensure();
+    expect(r).toEqual({ warnings: ["GitHub's limit for anonymous use was reached; try again in 2 minutes, or set skills.github_token"], rateLimited: true });
+    expect(gh.calls.some((c) => c.url.includes("acme"))).toBe(false);
+    expect(readCache().rateLimitedUntil).toBe(clock + 120_000);
+  });
+
+  it("a reset time far away is believed for an hour at most, saved or read", async () => {
+    const gh = fakeGitHub([anthropicsRepo()]);
+    gh.setOverride(() => ({ status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(clock / 1000) + 5 * 3600) }, body: enc.encode(""), truncated: false }));
+    const r = await make(gh, { defaults: [official] }).ensure();
+    expect(r.warnings[0]).toContain("try again in 60 minutes");
+    expect(readCache().rateLimitedUntil).toBe(clock + 60 * 60 * 1000);
+
+    const tampered = readCache();
+    tampered.rateLimitedUntil = clock + 30 * 24 * 3600 * 1000;
+    fs.writeFileSync(file, JSON.stringify(tampered));
+    clock += 61 * 60 * 1000;
+    const gh2 = fakeGitHub([anthropicsRepo()]);
+    expect(await make(gh2, { defaults: [official] }).ensure()).toEqual({ warnings: [], rateLimited: false });
+    expect(gh2.calls.length).toBeGreaterThan(0);
+  });
+
+  it("a 401 with a token set: one clear message, the build stops; without a token it's a source failure", async () => {
+    const gh = fakeGitHub([anthropicsRepo(), acmeRepo()]);
+    gh.setOverride(() => json({ message: "Bad credentials" }, 401));
+    const r = await make(gh, { token: "ghp_SECRETTOKEN123" }).ensure();
+    expect(r).toEqual({ warnings: ["GitHub refused skills.github_token (401); check the token"], rateLimited: false });
+    expect(gh.calls).toHaveLength(1);
+
+    const gh2 = fakeGitHub([anthropicsRepo(), acmeRepo()]);
+    gh2.setOverride((url) => (url.includes("anthropics") ? json({}, 401) : undefined));
+    const r2 = await make(gh2).ensure();
+    expect(r2.warnings).toEqual(["Skills from anthropics/skills/skills: GitHub answered 401 for the repository"]);
+  });
+
+  it("warns when GitHub truncates the file list, and keeps what it listed", async () => {
+    const repo = acmeRepo();
+    const gh = fakeGitHub([repo]);
+    gh.setOverride((url) =>
+      url.includes("/git/trees/")
+        ? json({ truncated: true, tree: Object.entries(repo.files).slice(0, 4).map(([p, c]) => ({ path: p, type: "blob", sha: sha1(c) })) })
+        : undefined,
+    );
+    const idx = make(gh, { defaults: [community] });
+    expect((await idx.ensure()).warnings).toEqual(["Skills from acme/tools: the repository is too large; some skills may be missing"]);
+    expect(idx.search("")).toHaveLength(3);
+    expect(readCache().sources["acme/tools"].entries).toHaveLength(3);
   });
 
   it("concurrent ensure calls share one build", async () => {
@@ -572,6 +661,19 @@ describe("skills.github_token in settings", () => {
     expect(r.warnings[0]).toContain("skills.github_token is ignored: write {env:GITHUB_TOKEN}");
     expect(r.warnings[0]).not.toContain("literal-token-abc123");
     expect(r.secretValues.has("literal-token-abc123")).toBe(true);
+  });
+
+  it("is never read from a project file, even a trusted one", async () => {
+    writeSettings('{ "skills": { "github_token": "{env:GITHUB_TOKEN}" } }');
+    fs.writeFileSync(path.join(root, "repo", "zeechat-terminal-settings.json"), '{ "skills": { "github_token": "{env:OTHER_SECRET}", "disabled": ["x"] } }');
+    for (const trustProject of [true, false]) {
+      const r = await loadSettings({ folder: path.join(root, "repo"), dataDir: path.join(root, "data"), env: { GITHUB_TOKEN: "ghp_realtoken0001", OTHER_SECRET: "other-secret-value" }, trustProject });
+      const project = r.sources.find((s) => s.scope === "project")!;
+      expect(project.settings.skills).toEqual({ disabled: ["x"] });
+      expect(r.sources.find((s) => s.scope === "global")!.settings.skills?.github_token).toBe("ghp_realtoken0001");
+      expect(r.warnings.some((w) => w.includes("skills.github_token is ignored: it is read only from your own settings file"))).toBe(true);
+      expect(r.warnings.join("\n")).not.toContain("other-secret-value");
+    }
   });
 
   it("ignores {file:} and mixed values too", async () => {

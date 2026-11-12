@@ -461,14 +461,21 @@ const ENV_ONLY = /^\{env:[A-Za-z_][A-Za-z0-9_]*\}$/;
 /**
  * `skills` without a `github_token` that isn't exactly `{env:NAME}`: a token written into the file
  * (or read from a `{file:}`) is ignored with a warning, and still masked in case it is echoed.
+ * `ownFile` false (a project file, trusted or not): the token is never read from it at all, so a
+ * project can't pick which of the user's variables is sent to GitHub.
  */
-function onlyEnvToken(file: string, skills: Record<string, unknown>, warnings: string[], secrets: Set<string>): Record<string, unknown> {
+function onlyEnvToken(file: string, skills: Record<string, unknown>, warnings: string[], secrets: Set<string>, ownFile: boolean): Record<string, unknown> {
   const t = skills.github_token;
-  if (typeof t !== "string" || ENV_ONLY.test(t.trim())) return skills;
+  if (t === undefined) return skills;
+  if (ownFile && typeof t === "string" && ENV_ONLY.test(t.trim())) return skills;
   const { github_token: _dropped, ...rest } = skills;
-  if (t.trim() !== "") {
-    if (t.length >= 4) secrets.add(t);
-    warnings.push(`${file}: skills.github_token is ignored: write {env:GITHUB_TOKEN} there and keep the token in that environment variable, not in the file.`);
+  if (typeof t === "string" && t.trim() !== "") {
+    if (t.length >= 4 && !ENV_ONLY.test(t.trim())) secrets.add(t);
+    warnings.push(
+      ownFile
+        ? `${file}: skills.github_token is ignored: write {env:GITHUB_TOKEN} there and keep the token in that environment variable, not in the file.`
+        : `${file}: skills.github_token is ignored: it is read only from your own settings file.`,
+    );
   }
   return rest;
 }
@@ -523,7 +530,7 @@ async function readSource(
       substituted[k] = raw0;
       continue;
     }
-    const v = k === "skills" && isPlainObject(raw0) ? onlyEnvToken(file, raw0, warnings, secrets) : raw0;
+    const v = k === "skills" && isPlainObject(raw0) ? onlyEnvToken(file, raw0, warnings, secrets, !project || project.own === true) : raw0;
     // `{secret:}` only in the user's own file (a project, trusted or not, can't reach its secrets;
     // `own`: started inside the data folder, the "project" file is the user's own file).
     const r = substitute({ [k]: v }, baseDir, env, !project || project.own ? { secretPlaceholders: true } : project.trusted ? {} : { restrictTo: project.folder });
