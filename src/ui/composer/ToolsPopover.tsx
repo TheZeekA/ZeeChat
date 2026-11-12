@@ -9,6 +9,8 @@ import { useMcp } from "../../stores/mcp";
 import { useProviders } from "../../stores/providers";
 import { useSettings } from "../../stores/settings";
 import { useUi } from "../../stores/ui";
+import { useState } from "react";
+import { McpToolList, ToolCountToggle, toolCountLabel } from "../common/McpToolList";
 import { Popover } from "../common/Popover";
 import { Switch } from "../common/Switch";
 import { useCurrentModel } from "../layout/ModelPicker";
@@ -42,6 +44,7 @@ export function ToolsPopover({ open, onClose, anchor }: ToolsPopoverProps) {
   const draft = useChat((s) => s.draft);
   const conv = useConversations((s) => (activeId ? s.items.find((c) => c.id === activeId) : undefined));
   const mcpStatus = useMcp((s) => s.status);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const current = useCurrentModel();
   const provider = useProviders((s) => (current ? s.providers.find((p) => p.id === current.providerId) : undefined));
   const unsupported = current?.model.tools === false;
@@ -101,7 +104,7 @@ export function ToolsPopover({ open, onClose, anchor }: ToolsPopoverProps) {
     { key: "calculator", label: "Calculator", icon: <Calculator /> },
   ];
 
-  const row = (key: string, label: string, hint: string | undefined, icon: React.ReactNode, checked: boolean, onChange: (v: boolean) => void) => (
+  const row = (key: string, label: string, hint: React.ReactNode | undefined, icon: React.ReactNode, checked: boolean, onChange: (v: boolean) => void) => (
     <div key={key} className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-hover">
       <span className="flex h-4 w-4 items-center justify-center text-secondary [&>svg]:h-4 [&>svg]:w-4">{icon}</span>
       <span className="min-w-0 flex-1">
@@ -133,8 +136,26 @@ export function ToolsPopover({ open, onClose, anchor }: ToolsPopoverProps) {
       {servers.length > 0 && <div className="px-2 pb-1 pt-2 text-xs font-semibold text-tertiary">MCP servers</div>}
       {servers.map((s) => {
         const st = mcpStatus[s.id];
-        const hint = st?.state === "running" ? `${st.tools} tool${st.tools === 1 ? "" : "s"}` : st?.state === "error" ? "Not running" : "Starting…";
-        return row(`mcp:${s.id}`, s.name, hint, <Plug />, isToolOn(settings, selection, { mcp: s.id }), (v) => setServer(s.id, v));
+        if (st?.state !== "running") {
+          const hint = st?.state === "error" ? "Not running" : "Starting…";
+          return row(`mcp:${s.id}`, s.name, hint, <Plug />, isToolOn(settings, selection, { mcp: s.id }), (v) => setServer(s.id, v));
+        }
+        const listId = `tools-popover-mcp-${s.id}`;
+        const open = !!expanded[s.id];
+        const hint = (
+          <ToolCountToggle
+            label={toolCountLabel(st.tools.length)}
+            open={open}
+            controls={listId}
+            onToggle={() => setExpanded((e) => ({ ...e, [s.id]: !e[s.id] }))}
+          />
+        );
+        return (
+          <div key={`mcp:${s.id}`}>
+            {row(`mcp-row:${s.id}`, s.name, hint, <Plug />, isToolOn(settings, selection, { mcp: s.id }), (v) => setServer(s.id, v))}
+            {open && <McpToolList id={listId} tools={st.tools} className="mb-1 ml-9 mr-2 max-h-48" />}
+          </div>
+        );
       })}
       {overridden && (
         <div className="mt-1 flex gap-1 border-t border-line px-1 pt-1.5">

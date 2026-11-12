@@ -71,9 +71,39 @@ test("disabling a server stops it and persists the flag", async () => {
     settings: { ...structuredClone(DEFAULT_SETTINGS), mcpServers: [{ id: "x1", name: "FS", command: "npx", args: [], env: {}, enabled: true }] },
     loaded: true,
   });
-  useMcp.setState({ status: { x1: { state: "running", tools: 3 } } });
+  useMcp.setState({ status: { x1: { state: "running", tools: [{ name: "a", description: "" }, { name: "b", description: "" }, { name: "c", description: "" }] } } });
   render(<McpTab />);
   fireEvent.click(screen.getByRole("switch", { name: /enable fs/i }));
   await waitFor(() => expect(useSettings.getState().settings.mcpServers[0].enabled).toBe(false));
   await waitFor(() => expect(mcp.stop).toHaveBeenCalledWith("x1"));
+});
+
+test("a running server lists its tools when the tool count is clicked", () => {
+  useSettings.setState({
+    settings: { ...structuredClone(DEFAULT_SETTINGS), mcpServers: [{ id: "x1", name: "FS", command: "npx", args: [], env: {}, enabled: true }] },
+    loaded: true,
+  });
+  useMcp.setState({
+    status: {
+      x1: {
+        state: "running",
+        tools: [
+          { name: "read_file", description: "Read the complete contents of a file" },
+          { name: "list_directory", description: "" },
+        ],
+      },
+    },
+  });
+  render(<McpTab />);
+  const toggle = screen.getByRole("button", { name: /2 tools/i });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText("read_file")).toBeNull();
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const list = screen.getByRole("list", { name: "Tools" });
+  expect(within(list).getByText("read_file")).toBeInTheDocument();
+  expect(within(list).getByText("Read the complete contents of a file")).toBeInTheDocument();
+  expect(within(list).getByText("list_directory")).toBeInTheDocument();
+  fireEvent.click(toggle);
+  expect(screen.queryByText("read_file")).toBeNull();
 });

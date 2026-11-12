@@ -51,6 +51,10 @@ test("startMcpServer registers one Tool per server tool and runs calls through I
   expect(await registered.run({ path: "a.txt" }, { settings: DEFAULT_SETTINGS })).toBe("file body");
   expect(mcp.callTool).toHaveBeenCalledWith("fs1", "read_file", { path: "a.txt" });
   expect(mcpToolsFor("fs1")).toHaveLength(2);
+  expect(tools.map((t) => t.mcpTool)).toEqual([
+    { name: "read_file", description: "Read a file" },
+    { name: "list", description: "" },
+  ]);
 });
 
 test("error results come back prefixed with Error: so the runner flags them", async () => {

@@ -8,10 +8,17 @@ export interface ToolContext {
   callId?: string;
 }
 
+export interface McpToolInfo {
+  name: string;
+  description: string;
+}
+
 export interface Tool {
   definition: ToolDefinition;
   /** Set for tools provided by an MCP server (per-chat selection switches a server's tools together). */
   mcpServerId?: string;
+  /** For MCP tools: the server's own name and description, for listing in the UI. */
+  mcpTool?: McpToolInfo;
   /** Returns the text sent back to the model. Throw, or return a string starting with "Error:", to signal failure. */
   run(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
 }
