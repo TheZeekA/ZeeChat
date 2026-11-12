@@ -21,7 +21,7 @@ import type { z } from "zod";
 import { findProjectSettings, globalSettingsPath, projectFolder } from "./discover";
 import { maskSecrets } from "./mask";
 import { ENTRY_SCHEMAS, MAX_SHELL_TIMEOUT_MS, MCP_SERVER_SCHEMA, PERMISSION_TOOLS, Settings, SettingsShape, type ZSettings } from "./schema";
-import { hasSecretPlaceholder, isInside, substitute, type SubstitutedPiece } from "./substitute";
+import { isInside, substitute, WHOLE_SECRET, type SubstitutedPiece } from "./substitute";
 
 export interface SettingsSource {
   scope: "global" | "project" | "flag";
@@ -423,7 +423,7 @@ function collectSecrets(obj: Record<string, unknown>, into: Set<string>): void {
   // A `{secret:}` placeholder is a name, not a value: its stored value is added when the server starts.
   if (isPlainObject(obj.mcp))
     for (const s of entries(obj.mcp.servers))
-      if (isPlainObject(s) && isPlainObject(s.env)) addAll(Object.fromEntries(Object.entries(s.env).filter(([, v]) => typeof v !== "string" || !hasSecretPlaceholder(v))));
+      if (isPlainObject(s) && isPlainObject(s.env)) addAll(Object.fromEntries(Object.entries(s.env).filter(([, v]) => typeof v !== "string" || !WHOLE_SECRET.test(v))));
 }
 
 /** `providers.*.api_key`, `providers.*.headers.*`, `shell.env.*`, `mcp.servers.*.env.*`. */
@@ -462,7 +462,7 @@ async function readSource(
   required: boolean,
   warnings: string[],
   secrets: Set<string>,
-  project?: { folder: string; trusted: boolean },
+  project?: { folder: string; trusted: boolean; own?: boolean },
 ): Promise<SettingsSource | undefined> {
   const trusted = project?.trusted ?? true;
   let text: string;
@@ -503,8 +503,9 @@ async function readSource(
       substituted[k] = v;
       continue;
     }
-    // `{secret:}` only in the user's own file (a project, trusted or not, can't reach its secrets).
-    const r = substitute({ [k]: v }, baseDir, env, project ? (project.trusted ? {} : { restrictTo: project.folder }) : { secretPlaceholders: true });
+    // `{secret:}` only in the user's own file (a project, trusted or not, can't reach its secrets;
+    // `own`: started inside the data folder, the "project" file is the user's own file).
+    const r = substitute({ [k]: v }, baseDir, env, !project || project.own ? { secretPlaceholders: true } : project.trusted ? {} : { restrictTo: project.folder });
     substituted[k] = (r.value as Record<string, unknown>)[k];
     for (const w of r.warnings) warnings.push(`${file}: ${w}`);
     collectSecretPieces(r.pieces, secrets);
@@ -538,6 +539,7 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
     const project = await readSource(projectFile, "project", env, !!opts.configPath, warnings, secretValues, {
       folder: projectFolder(projectFile),
       trusted: opts.trustProject === true,
+      own: path.resolve(projectFile).toLowerCase() === path.resolve(globalSettingsPath(opts.dataDir)).toLowerCase(),
     });
     if (project) sources.push(project);
   }

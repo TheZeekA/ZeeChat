@@ -6,15 +6,19 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { secrets, toAppError } from "../../../src/engine/ipc";
-import { SECRET_VAR } from "../settings/substitute";
+import { SECRET_VAR, WHOLE_SECRET } from "../settings/substitute";
 
 export const CLI_SECRET_PREFIX = "zeechat-cli-mcp:";
-/** Largest value the host stores, in bytes (UTF-8). */
-export const MAX_SECRET_BYTES = 4096;
-/** Every `{secret:...}` placeholder, valid name or not. */
-const SECRET_PLACEHOLDER = /\{secret:([^{}]*)\}/g;
+/**
+ * Largest value Windows Credential Manager holds for us, in UTF-16 code units (the keyring crate
+ * stores UTF-16, and a credential blob is at most 2560 bytes).
+ */
+export const MAX_SECRET_CHARS = 1280;
+export const TOO_LONG = `Too long to store in Windows Credential Manager (max ${MAX_SECRET_CHARS} characters).`;
+const SECRET_TEXT = /\{secret:/i;
 
-export const cliSecretKey = (server: string, name: string) => `${CLI_SECRET_PREFIX}${server}:${name}`;
+/** Credential Manager names are case-insensitive, so the server's name is lower-cased. */
+export const cliSecretKey = (server: string, name: string) => `${CLI_SECRET_PREFIX}${server.toLowerCase()}:${name}`;
 
 export class MissingSecretError extends Error {
   constructor(readonly variable: string) {
@@ -23,16 +27,22 @@ export class MissingSecretError extends Error {
   }
 }
 
-/** The `{secret:}` variables a server's env names, in order, once each. */
+/**
+ * The `{secret:}` variables a server's env names, in order, once each. Only a value that is
+ * exactly one placeholder counts (the settings loader empties every other form).
+ */
 export function secretVars(env: Record<string, string> | undefined): string[] {
   const out: string[] = [];
   for (const v of Object.values(env ?? {})) {
-    for (const m of v.matchAll(SECRET_PLACEHOLDER)) {
-      const name = m[1].trim();
-      if (!out.includes(name)) out.push(name);
-    }
+    const m = WHOLE_SECRET.exec(v);
+    if (m && !out.includes(m[1])) out.push(m[1]);
   }
   return out;
+}
+
+/** The env with every `{secret:}` value emptied (a server whose secrets must not be used). */
+export function stripSecretEnv(env: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).map(([k, v]) => [k, SECRET_TEXT.test(v) ? "" : v]));
 }
 
 export type SecretReader = (key: string) => Promise<string | null>;
@@ -40,24 +50,34 @@ export type SecretReader = (key: string) => Promise<string | null>;
 const readStored: SecretReader = (key) => secrets.get(key);
 
 /**
- * The server's env with every `{secret:VAR}` replaced by its stored value, and the values used
- * (for the mask set). A missing or empty value is a `MissingSecretError`: the server is not started.
+ * The server's env with every `{secret:VAR}` value replaced by its stored value, and the values
+ * used (for the mask set). A missing or empty value is a `MissingSecretError` and an invalid name
+ * an error saying so: the server is not started. Any other `{secret:` text is refused too.
  */
 export async function resolveSecretEnv(
   server: string,
   env: Record<string, string>,
   get: SecretReader = readStored,
 ): Promise<{ env: Record<string, string>; values: string[] }> {
+  for (const [k, v] of Object.entries(env)) {
+    if (!SECRET_TEXT.test(v)) continue;
+    const m = WHOLE_SECRET.exec(v);
+    if (!m) throw new Error(`${k}: a {secret:} placeholder must be the whole value`);
+    if (!SECRET_VAR.test(m[1])) throw new Error(`Invalid secret name "${m[1]}" (letters, digits and _)`);
+  }
   const names = secretVars(env);
   if (names.length === 0) return { env: { ...env }, values: [] };
   const found = new Map<string, string>();
   for (const name of names) {
-    const v = SECRET_VAR.test(name) ? await get(cliSecretKey(server, name)) : null;
+    const v = await get(cliSecretKey(server, name));
     if (!v) throw new MissingSecretError(name);
     found.set(name, v);
   }
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) out[k] = v.replace(SECRET_PLACEHOLDER, (_, name: string) => found.get(name.trim()) ?? "");
+  for (const [k, v] of Object.entries(env)) {
+    const m = WHOLE_SECRET.exec(v);
+    out[k] = m ? found.get(m[1])! : v;
+  }
   return { env: out, values: [...found.values()] };
 }
 
@@ -68,7 +88,7 @@ function checkName(name: string): void {
 /** Stores a value as `zeechat-cli-mcp:<server>:<name>` through the host. */
 export async function setCliSecret(server: string, name: string, value: string): Promise<void> {
   checkName(name);
-  if (Buffer.byteLength(value, "utf8") > MAX_SECRET_BYTES) throw new Error("A secret can be at most 4 KB.");
+  if (value.length > MAX_SECRET_CHARS) throw new Error(TOO_LONG);
   try {
     await invoke<void>("set_cli_secret", { key: cliSecretKey(server, name), value });
   } catch (e) {
