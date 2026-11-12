@@ -3,7 +3,7 @@
 //!
 //! Deliberately absent (the terminal is read-only towards desktop data): `upsert_provider`,
 //! `delete_provider`, `set_settings`, `set_secret`, `delete_secret`, and every conversation,
-//! message, knowledge-base and notebook command. Unknown names are a `parse` error.
+//! message, and knowledge-base command. Unknown names are a `parse` error.
 //!
 //! The one write: `set_cli_secret` / `delete_cli_secret`, the terminal's own MCP secrets, refused
 //! for any key outside `zeechat-cli-mcp:` so the desktop's entries can't be touched.
