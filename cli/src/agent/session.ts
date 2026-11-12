@@ -231,6 +231,7 @@ export class AgentSession {
    * and where they came from, so a child session can inherit both.
    */
   readonly skillList: LoadedSkills;
+  /** Kept for future sub-agents: a child session is built from the same source. */
   readonly skillSource: SkillSourceOptions | undefined;
 
   private readonly opts: AgentSessionOptions;
