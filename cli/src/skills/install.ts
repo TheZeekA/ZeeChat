@@ -515,13 +515,11 @@ export class SkillInstaller {
       return make(await this.commitOf(api, branch, true), "");
     }
     // A full commit sha needs no lookup, except for the official badge: GitHub serves any commit of
-    // the fork network under the parent's path, so a sha link to anthropics/skills is official only
-    // when the commit is on its default branch.
-    if (SHA.test(p.rest[0])) {
-      const t = make(p.rest[0], p.rest.slice(1).join("/"));
-      if (t.badge === "official" && !(await this.onDefaultBranch(api, t.commit))) return { ...t, badge: "community" };
-      return t;
-    }
+    // the fork network under the parent's path (and refs such as pull/123/head or a short sha), so
+    // a link to anthropics/skills is official only when its commit is on the default branch.
+    const checked = async (t: InstallTarget, ref?: string): Promise<InstallTarget> =>
+      t.badge === "official" && !(await this.onDefaultBranch(api, t.commit, ref)) ? { ...t, badge: "community" } : t;
+    if (SHA.test(p.rest[0])) return checked(make(p.rest[0], p.rest.slice(1).join("/")));
     // The ref may itself contain "/": try the shortest split first (git can't hold both a branch
     // "a" and "a/b", so one-segment refs, by far the most common, resolve in one call).
     const tries = Math.min(MAX_REF_TRIES, p.rest.length);
@@ -529,7 +527,7 @@ export class SkillInstaller {
       const ref = p.rest.slice(0, k).join("/");
       if (!validRef(ref)) throw new SkillInstallError("That link's branch or tag name isn't one ZeeChat accepts.");
       const commit = await this.commitOf(api, ref, false);
-      if (commit) return make(commit, p.rest.slice(k).join("/"), ref);
+      if (commit) return checked(make(commit, p.rest.slice(k).join("/"), ref), ref);
     }
     throw new SkillInstallError(`No branch or tag of ${owner}/${repo} matches that link.`);
   }
@@ -549,10 +547,12 @@ export class SkillInstaller {
   /**
    * Whether `commit` is the repository's default branch or behind it (GitHub's compare of
    * `<default>...<commit>` says "identical" or "behind"). Anything else, or any error: false.
+   * `ref`: the ref the commit was resolved from; exactly the default branch's name needs no compare.
    */
-  private async onDefaultBranch(api: string, commit: string): Promise<boolean> {
+  private async onDefaultBranch(api: string, commit: string, ref?: string): Promise<boolean> {
     try {
       const branch = await this.defaultBranch(api);
+      if (ref !== undefined && ref === branch) return true;
       const cmp = await this.getJson(`${api}/compare/${encodePath(branch)}...${commit}?per_page=1`, 1024 * 1024, "the comparison");
       return isObj(cmp) && (cmp.status === "identical" || cmp.status === "behind");
     } catch {
@@ -884,13 +884,16 @@ export class SkillInstaller {
       if (!commit) throw new SkillInstallError(`The branch or tag "${record.ref}" is gone from ${record.source}; remove "${realName}" and install it again from another link.`);
     } else commit = await this.commitOf(api, await this.defaultBranch(api), true);
     const folder = record.path ? record.path.slice(record.path.lastIndexOf("/") + 1) : repo;
+    // Following a recorded ref (not the default branch): official only if that commit is on it.
+    let badge = badgeOf(owner, repo);
+    if (badge === "official" && record.ref && !(await this.onDefaultBranch(api, commit, record.ref))) badge = "community";
     const target: InstallTarget = {
       owner,
       repo,
       path: record.path,
       commit,
       folder,
-      badge: badgeOf(owner, repo),
+      badge,
       ...(record.licence ? { licence: record.licence } : {}),
       url: folderUrl(owner, repo, commit, record.path),
       ...(record.ref ? { ref: record.ref } : {}),
