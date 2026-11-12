@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { GitHubClient, GitHubRateLimitError, type GitHubRequest, type GitHubResponse, type GitHubTransport } from "./github";
 import type { IndexEntry } from "./index";
-import { checkTree, gitBlobSha, parseSkillLink, relPathProblem, SkillInstaller, SkillInstallError, skillsRecordPath, type InstallTarget } from "./install";
+import { checkTree, gitBlobSha, parseSkillLink, relPathProblem, SkillInstaller, SkillInstallError, skillsRecordPath, validRef, type InstallTarget } from "./install";
 import { loadSkillsSync } from "./load";
 
 // ---- a fake GitHub (no network) ----
@@ -362,8 +362,8 @@ describe("Review Focus 1: a malicious tree is refused cleanly", () => {
   it("refuses a body larger than its budget (truncated) and one that doesn't match the tree", async () => {
     const gh = fakeGitHub([acme({ [C1]: v1() })]);
     gh.setOverride((url, req) => (url.endsWith("/reference.md") ? { status: 200, headers: {}, body: new Uint8Array(Math.min(req.maxBytes, 64)), truncated: true } : undefined));
-    await expect(installer(gh).install(entry())).rejects.toThrow(/larger than 5 MB in all; nothing was installed/);
-    expect(gh.calls.find((c) => c.url.endsWith("/reference.md"))!.maxBytes).toBeLessThanOrEqual(5 * 1024 * 1024);
+    await expect(installer(gh).install(entry())).rejects.toThrow(/"reference.md" is larger than GitHub's file list said; nothing was installed/);
+    expect(gh.calls.find((c) => c.url.endsWith("/reference.md"))!.maxBytes).toBe("ref v1\n".length + 1);
     expectNothingInstalled();
 
     gh.setOverride((url) => (url.endsWith("/reference.md") ? { status: 200, headers: {}, body: enc.encode("tampered"), truncated: false } : undefined));
@@ -371,12 +371,22 @@ describe("Review Focus 1: a malicious tree is refused cleanly", () => {
     expectNothingInstalled();
   });
 
-  it("the per-file budget shrinks with what was received", async () => {
+  it("reads at most the expected size + 1 byte, and never more than the remaining 5 MB budget", async () => {
     const gh = fakeGitHub([acme({ [C1]: v1() })]);
     await installer(gh).install(entry());
-    const budgets = gh.raws().map((c) => c.maxBytes);
-    expect(budgets[0]).toBe(5 * 1024 * 1024);
-    expect(Math.min(...budgets)).toBeLessThan(5 * 1024 * 1024);
+    for (const c of gh.raws()) {
+      const rel = decodeURIComponent(c.url.split(`/${C1}/`)[1]);
+      expect(c.maxBytes, rel).toBe(enc.encode(v1().files[rel]).length + 1);
+    }
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    // SKILL.md + one file filling the 5 MB exactly: the big file may read only what's left.
+    const md = skillMd("pdf");
+    const fill = 5 * 1024 * 1024 - enc.encode(md).length;
+    const gh2 = fakeGitHub([acme({ [C1]: { files: { "skills/pdf/SKILL.md": md, "skills/pdf/big.bin": "x".repeat(fill) } } })]);
+    gh2.setOverride((url, req) => (url.endsWith("/big.bin") ? { status: 200, headers: {}, body: new Uint8Array(req.maxBytes), truncated: true } : undefined));
+    await expect(installer(gh2).install(entry())).rejects.toThrow(/larger than 5 MB in all; nothing was installed/);
+    expect(gh2.calls.find((c) => c.url.endsWith("/big.bin"))!.maxBytes).toBe(fill);
+    expectNothingInstalled();
   });
 });
 
@@ -725,5 +735,235 @@ describe("the token", () => {
     await installer(gh, { token: "ghp_SECRET" }).install(entry());
     for (const c of gh.calls) expect(c.headers.Authorization).toBe(c.url.startsWith("https://api.github.com/") ? "Bearer ghp_SECRET" : undefined);
     expect(fs.readFileSync(recordFile, "utf8")).not.toContain("SECRET");
+  });
+});
+
+// ---- fix round 1: double faults, prototype keys, record states, refs ----
+
+const busy = () => Promise.reject(Object.assign(new Error("busy"), { code: "EBUSY" }));
+const base = (p: string) => path.basename(p);
+
+describe("double faults during an update", () => {
+  async function v1ThenV2() {
+    const repo = acme({ [C1]: v1() });
+    const gh = fakeGitHub([repo]);
+    await installer(gh).install(entry());
+    repo.commits[C2] = v2();
+    repo.refs.main = C2;
+    const before = tree(path.join(skillsDir, "pdf"));
+    const record = fs.readFileSync(recordFile, "utf8");
+    return { gh, before, record };
+  }
+  const final = () => path.join(skillsDir, "pdf");
+  const isRecord = (b: string) => b === recordFile;
+  const finalToAway = (a: string, b: string) => a === final() && base(b).startsWith(".removing-");
+  const oldToFinal = (a: string, b: string) => base(a).startsWith(".old-") && b === final();
+  const awayToFinal = (a: string, b: string) => base(a).startsWith(".removing-") && b === final();
+  /** A rename seam failing when `fail` says so; the record's rename fails `recordFailures` times, then works. */
+  function seam(fail: (a: string, b: string) => boolean, recordFailures = Infinity) {
+    let n = 0;
+    return async (a: string, b: string) => {
+      if (isRecord(b) && n++ < recordFailures) return busy();
+      if (fail(a, b)) return busy();
+      return fs.promises.rename(a, b);
+    };
+  }
+  const olds = () => fs.readdirSync(skillsDir).filter((n) => n.startsWith(".old-"));
+  async function laterChange(gh: ReturnType<typeof fakeGitHub>) {
+    clock += 2 * 60 * 1000;
+    return installer(gh).install(entry({ path: "skills/other", folder: "other" }));
+  }
+
+  it("record fails and the new folder can't be moved away: the record is retried", async () => {
+    const s = await v1ThenV2();
+    const inst = installer(s.gh, { rename: seam(finalToAway, 1) });
+    const r = await inst.applyUpdate(await inst.planUpdate("pdf"));
+    expect(r.warnings.join()).toMatch(/second try/);
+    expect(r.record.commit).toBe(C2);
+    expect(inst.installed().pdf.commit).toBe(C2);
+    expect(fs.readFileSync(path.join(final(), "new.md"), "utf8")).toBe("new\n");
+    expect(fs.readdirSync(skillsDir)).toEqual(["pdf"]);
+  });
+
+  it("record keeps failing and the new folder can't be moved away: accurate message, backup kept, then restored", async () => {
+    const s = await v1ThenV2();
+    const inst = installer(s.gh, { rename: seam(finalToAway) });
+    const err = await inst.applyUpdate(await inst.planUpdate("pdf")).catch((e) => e);
+    expect(err.message).toMatch(/is in place but skills.json couldn't be saved \(EBUSY\); the previous version is kept/);
+    expect(err.message).not.toMatch(/nothing was changed|unchanged/);
+    expect(fs.readFileSync(recordFile, "utf8")).toBe(s.record);
+    expect(olds()).toHaveLength(1);
+    // A change right after leaves the backup alone (it may be another update in progress)...
+    await installer(s.gh).install(entry({ path: "skills/other", folder: "other" }));
+    expect(olds()).toHaveLength(1);
+    await installer(s.gh).remove("other");
+    // ...a later one puts the previous version back, since the record matches it.
+    const r = await laterChange(s.gh);
+    expect(r.warnings.join()).toMatch(/Restored the previous "pdf"/);
+    expect(tree(final())).toEqual(s.before);
+    expect(fs.readFileSync(path.join(final(), "scripts", "fill.py"), "utf8")).toBe("print('fill')\n");
+    expect(fs.readdirSync(skillsDir).sort()).toEqual(["other", "pdf"]);
+  });
+
+  it("record fails and the old folder can't be put back: the new one returns and the record is retried", async () => {
+    const s = await v1ThenV2();
+    const inst = installer(s.gh, { rename: seam(oldToFinal, 1) });
+    const r = await inst.applyUpdate(await inst.planUpdate("pdf"));
+    expect(r.record.commit).toBe(C2);
+    expect(fs.readFileSync(path.join(final(), "new.md"), "utf8")).toBe("new\n");
+    expect(fs.readdirSync(skillsDir)).toEqual(["pdf"]);
+  });
+
+  it("record keeps failing and the old folder can't be put back: the new version is kept live, never deleted", async () => {
+    const s = await v1ThenV2();
+    const inst = installer(s.gh, { rename: seam(oldToFinal) });
+    await expect(inst.applyUpdate(await inst.planUpdate("pdf"))).rejects.toThrow(/is in place but skills.json couldn't be saved/);
+    expect(fs.readFileSync(path.join(final(), "new.md"), "utf8")).toBe("new\n");
+    expect(olds()).toHaveLength(1);
+    await laterChange(s.gh);
+    expect(tree(final())).toEqual(s.before);
+  });
+
+  it("record fails and neither folder can be put in place: the backup is restored by the next change", async () => {
+    const s = await v1ThenV2();
+    const inst = installer(s.gh, { rename: seam((a, b) => oldToFinal(a, b) || awayToFinal(a, b)) });
+    await expect(inst.applyUpdate(await inst.planUpdate("pdf"))).rejects.toThrow(/couldn't be put back yet; the previous version will be restored/);
+    expect(fs.existsSync(final())).toBe(false);
+    expect(olds()).toHaveLength(1);
+    const r = await laterChange(s.gh);
+    expect(r.warnings.join()).toMatch(/Restored the skill "pdf"/);
+    expect(tree(final())).toEqual(s.before);
+    expect(installer(s.gh).installed().pdf.commit).toBe(C1);
+  });
+
+  it("a backup is deleted only once the record matches the live folder", async () => {
+    const s = await v1ThenV2();
+    const inst = installer(s.gh);
+    await inst.applyUpdate(await inst.planUpdate("pdf"));
+    // A stray backup while the record matches the live folder: deleted.
+    const stray = path.join(skillsDir, `.old-${(clock - 10 * 60 * 1000).toString(36)}-0badc0de-pdf`);
+    fs.mkdirSync(stray);
+    fs.writeFileSync(path.join(stray, "SKILL.md"), skillMd("pdf"));
+    await laterChange(s.gh);
+    expect(fs.existsSync(stray)).toBe(false);
+    // The user edited the live folder and the backup matches nothing: kept.
+    fs.writeFileSync(path.join(final(), "new.md"), "edited\n");
+    fs.mkdirSync(stray);
+    fs.writeFileSync(path.join(stray, "SKILL.md"), "x");
+    await installer(s.gh).remove("other");
+    expect(fs.existsSync(stray)).toBe(true);
+    expect(fs.readFileSync(path.join(final(), "new.md"), "utf8")).toBe("edited\n");
+  });
+});
+
+describe("double faults during install and remove", () => {
+  it("install: record fails and the folder can't be taken back: the whole folder stays, accurate message", async () => {
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    const inst = installer(gh, { rename: async (a, b) => (b === recordFile || (base(a) === "pdf" && base(b).startsWith(".removing-")) ? busy() : fs.promises.rename(a, b)) });
+    const err = await inst.install(entry()).catch((e) => e);
+    expect(err.message).toMatch(/"pdf" is in place, but skills.json couldn't be saved \(EBUSY\)/);
+    expect(tree(path.join(skillsDir, "pdf"))).toEqual(["SKILL.md", "old.md", "reference.md", "scripts/", "scripts/fill.py"]);
+    expect(loadSkillsSync({ userDir: skillsDir }).skills.map((s) => s.name)).toEqual(["pdf"]);
+    expect(fs.existsSync(recordFile)).toBe(false);
+  });
+
+  it("remove: the folder goes but the record can't be saved: says so; removing again clears it", async () => {
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    await installer(gh).install(entry());
+    const inst = installer(gh, { rename: async (a, b) => (b === recordFile ? busy() : fs.promises.rename(a, b)) });
+    await expect(inst.remove("pdf")).rejects.toThrow(/"pdf" was removed, but skills.json couldn't be updated \(EBUSY\); it is still listed there until you remove "pdf" again/);
+    expect(fs.readdirSync(skillsDir)).toEqual([]);
+    expect(Object.keys(inst.installed())).toEqual(["pdf"]);
+    await installer(gh).remove("pdf");
+    expect(Object.keys(installer(gh).installed())).toEqual([]);
+  });
+});
+
+describe("prototype-like names", () => {
+  const ctor: string = "constructor";
+  it("a skill named constructor with files named toString and __proto__", async () => {
+    const repo = acme({
+      [C1]: { files: { "skills/constructor/SKILL.md": skillMd("constructor"), "skills/constructor/toString": "t\n", "skills/constructor/__proto__": "p\n", "skills/constructor/hasOwnProperty.md": "h\n" } },
+    });
+    const gh = fakeGitHub([repo]);
+    const inst = installer(gh);
+    expect(inst.installed()[ctor]).toBeUndefined();
+    await expect(inst.planUpdate("constructor")).rejects.toThrow(/wasn't installed from GitHub/);
+    await expect(inst.remove("toString")).rejects.toThrow(/no skill named/);
+    const r = await inst.install(entry({ path: "skills/constructor", folder: "constructor" }));
+    expect(Object.keys(r.record.files).sort()).toEqual(["SKILL.md", "__proto__", "hasOwnProperty.md", "toString"]);
+    const rec = JSON.parse(fs.readFileSync(recordFile, "utf8")).skills.constructor;
+    expect(Object.keys(rec.files)).toContain("__proto__");
+    expect(Object.keys(inst.installed())).toEqual(["constructor"]);
+    expect(Object.keys(inst.installed()[ctor].files)).toContain("__proto__");
+    const plan = await inst.planUpdate("constructor");
+    expect(plan).toMatchObject({ upToDate: true, added: [], local: [] });
+    await inst.remove("constructor");
+    expect(fs.readdirSync(skillsDir)).toEqual([]);
+  });
+});
+
+describe("skills.json states", () => {
+  const write = (text: string) => {
+    fs.mkdirSync(path.dirname(recordFile), { recursive: true });
+    fs.writeFileSync(recordFile, text);
+  };
+
+  it("another version: changes are refused before downloading; the file is never replaced", async () => {
+    const text = JSON.stringify({ version: 2, skills: { x: {} } });
+    write(text);
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    const inst = installer(gh);
+    expect(inst.installed()).toEqual({});
+    expect(inst.recordProblem()).toMatch(/version 1/);
+    await expect(inst.install(entry())).rejects.toThrow(/skills.json isn't a version 1 skills record.*nothing was changed/);
+    fs.mkdirSync(path.join(skillsDir, "mine"), { recursive: true });
+    await expect(inst.remove("mine")).rejects.toThrow(/nothing was changed/);
+    expect(fs.existsSync(path.join(skillsDir, "mine"))).toBe(true);
+    expect(gh.calls).toEqual([]);
+    expect(fs.readFileSync(recordFile, "utf8")).toBe(text);
+    expect(fs.existsSync(`${recordFile}.bad`)).toBe(false);
+  });
+
+  it("a folder in its place (can't be read): refused", async () => {
+    fs.mkdirSync(recordFile, { recursive: true });
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    await expect(installer(gh).install(entry())).rejects.toThrow(/skills.json is not a file; nothing was changed/);
+    expect(fs.statSync(recordFile).isDirectory()).toBe(true);
+  });
+
+  it("JSON that isn't an object is set aside as .bad", async () => {
+    write("[1,2]");
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    const r = await installer(gh).install(entry());
+    expect(r.warnings.join()).toMatch(/skills.json.bad/);
+    expect(fs.readFileSync(`${recordFile}.bad`, "utf8")).toBe("[1,2]");
+  });
+
+  it("an entry with an invalid ref is unreadable (kept as is, never followed elsewhere)", async () => {
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    await installer(gh).install(entry());
+    const data = JSON.parse(fs.readFileSync(recordFile, "utf8"));
+    data.skills.pdf.ref = "a/../b";
+    write(JSON.stringify(data));
+    expect(installer(gh).installed().pdf).toBeUndefined();
+  });
+});
+
+describe("refs", () => {
+  it("validRef refuses empty, '.' and '..' parts", () => {
+    for (const ok of ["main", "release/1.2", "feature/x-y_z"]) expect(validRef(ok), ok).toBe(true);
+    for (const bad of ["", ".", "..", "a/../b", "a/./b", "a//b", "/a", "a/", "a b", "a:b", 5]) expect(validRef(bad), String(bad)).toBe(false);
+  });
+
+  it("an update whose branch or tag is gone says so (no fallback to the default branch)", async () => {
+    const repo = acme({ [C1]: v1() }, { main: C1, "release/1": C1 });
+    const gh = fakeGitHub([repo]);
+    const inst = installer(gh);
+    await inst.install("https://github.com/acme/tools/tree/release/1/skills/pdf");
+    delete repo.refs["release/1"];
+    gh.calls.length = 0;
+    await expect(inst.planUpdate("pdf")).rejects.toThrow(/The branch or tag "release\/1" is gone from acme\/tools/);
+    expect(gh.calls.map((c) => c.url)).toEqual(["https://api.github.com/repos/acme/tools/commits/release/1"]);
   });
 });
