@@ -786,6 +786,7 @@ async function main(argv: string[]): Promise<number> {
         laterNotices={laterNotices}
         mask={masked}
         permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
+        {...(mcpControl ? { mcp: mcpControl } : {})}
         autoApprove={{ on: () => gate.autoApprove, trusted: () => gate.isTrustedFolder, set: (on) => gate.setAutoApprove(on) }}
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}
