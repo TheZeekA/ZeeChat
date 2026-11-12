@@ -55,6 +55,27 @@ describe("loadSettings", () => {
     expect(merged(await load()).theme).toBe("ocean");
   });
 
+  it("a syntax error shows the line, numbered and trimmed to 120", async () => {
+    await write(projectFile, `{\n  "theme": "ember",\n  "tui": 1 "x": "${"y".repeat(200)}"\n}\n`);
+    const lines = (await load()).warnings[0].split("\n");
+    expect(lines[0]).toContain("zeechat-terminal-settings.json:3:12: expected comma");
+    expect(lines[1].startsWith('  3 | "tui": 1 "x": "yyy')).toBe(true);
+    expect(lines[1].length).toBeLessThanOrEqual(6 + 120);
+  });
+
+  it("a syntax-error line does not leak a key's value", async () => {
+    await write(projectFile, '{\n  "api_key": "sk-secret-value-123" "x": 1\n}\n');
+    const w = (await load()).warnings[0];
+    expect(w).not.toContain("sk-secret-value-123");
+    expect(w).toContain("  2 | ");
+  });
+
+  it("a schema error shows the line of the bad value", async () => {
+    await write(projectFile, '{\n  "theme": "ember",\n  "shell": { "timeout": "soon" }\n}\n');
+    const w = (await load()).warnings.join("\n");
+    expect(w).toContain('\n  3 | "shell": { "timeout": "soon" }');
+  });
+
   it("syntax error reports line and column and keeps other files", async () => {
     await write(globalFile, '{ "model": "Global/m" }');
     await write(projectFile, '{\n  // comment\n  "theme": "ember",\n  "tui": 1 "theme": 2\n}\n');

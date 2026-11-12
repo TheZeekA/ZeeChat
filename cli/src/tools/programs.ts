@@ -36,12 +36,29 @@ export function systemRoot(env: NodeJS.ProcessEnv = process.env): string {
 /** A Windows tool by full path: `%SystemRoot%\System32\<file>`. */
 export const system32 = (file: string, env: NodeJS.ProcessEnv = process.env) => path.join(systemRoot(env), "System32", file);
 
-/** The absolute folders on the PATH (a relative entry such as `.` would search the project folder). */
+/** `%NAME%` expanded from `env` (names case-insensitive); undefined when a variable is unknown or empty. */
+function expandPercent(entry: string, env: NodeJS.ProcessEnv): string | undefined {
+  let ok = true;
+  const out = entry.replace(/%([^%]*)%/g, (_m, name: string) => {
+    const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase());
+    const v = name && key ? env[key] : undefined;
+    if (!v) ok = false;
+    return v ?? "";
+  });
+  return ok ? out : undefined;
+}
+
+/**
+ * The absolute folders on the PATH (a relative entry such as `.` would search the project folder).
+ * `%NAME%` in an entry is expanded from `env` (a registry PATH is often REG_EXPAND_SZ); an entry
+ * with an unknown variable, or still relative after expanding, is skipped. For program lookup only.
+ */
 export function pathDirs(env: NodeJS.ProcessEnv): string[] {
   return (env.PATH ?? env.Path ?? "")
     .split(path.delimiter)
     .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
-    .filter((d) => d && path.isAbsolute(d));
+    .map((d) => (d.includes("%") ? expandPercent(d, env) : d))
+    .filter((d): d is string => !!d && path.isAbsolute(d));
 }
 
 /**
