@@ -162,6 +162,33 @@ describe("edit_file", () => {
     expect(parseFileToolResult(out)).toMatchObject({ action: "saved_copy", fileId: "f2", name: "X (edited).docx" });
   });
 
+  test("when Rust refuses the overwrite (edited by hand since the read), the edit is saved as a copy", async () => {
+    route({
+      workspace_read: () => ({ file: wsFile({ name: "X.docx", relPath: "X.docx", format: "docx" }), text: "t", source: "# Old" }),
+      workspace_write: (a) => {
+        if (a.mode === "overwrite") throw { kind: "io", message: "X.docx was changed outside ZeeChat" };
+        return wsFile({ id: "f3", name: a.path as string, relPath: a.path as string });
+      },
+    });
+    const out = await editFileTool.run({ path: "X.docx", content: "# New" }, general);
+    expect(calls("workspace_write").map((c) => [c.path, c.mode])).toEqual([
+      ["X.docx", "overwrite"],
+      ["X (edited).docx", "create"],
+    ]);
+    expect(parseFileToolResult(out)).toMatchObject({ action: "saved_copy", fileId: "f3", name: "X (edited).docx" });
+  });
+
+  test("other overwrite failures are reported, not turned into copies", async () => {
+    route({
+      workspace_read: () => ({ file: wsFile({ name: "X.docx", relPath: "X.docx", format: "docx" }), text: "t", source: "# Old" }),
+      workspace_write: () => {
+        throw { kind: "io", message: "X.docx is open in another app; close it and try again" };
+      },
+    });
+    expect(await editFileTool.run({ path: "X.docx", content: "# New" }, general)).toBe("Error: X.docx is open in another app; close it and try again");
+    expect(calls("workspace_write")).toHaveLength(1);
+  });
+
   test("a user file with no source is saved as a copy, in the same folder", async () => {
     route({
       workspace_read: () => ({ file: wsFile({ name: "a.md", relPath: "P/notes/a.md", origin: "user", hasSource: false }), text: "hello", source: null }),

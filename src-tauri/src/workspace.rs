@@ -306,6 +306,41 @@ fn ensure_row(db: &Db, scope: &Scope, rel: &str, full: &Path) -> AppResult<WsFil
     get_row(db, rel)?.ok_or_else(|| AppError::Db { message: "workspace row vanished".into() })
 }
 
+fn rendered_hash(db: &Db, id: &str) -> AppResult<Option<String>> {
+    db.with(|c| Ok(c.query_row("SELECT rendered_hash FROM workspace_files WHERE id = ?1", [id], |r| r.get(0))?))
+}
+
+/// Re-checks an indexed file whose size or mtime changed on disk: re-hashes it, flags
+/// `ext_modified` when it no longer matches what ZeeChat rendered (`hash`), and stores the new size
+/// and mtime. Returns false, changing nothing, when the file cannot be read right now.
+fn refresh_changed(db: &Db, id: &str, full: &Path, size: u64, mtime: i64, hash: Option<&str>, ext: i64) -> AppResult<bool> {
+    let Ok(bytes) = std::fs::read(full) else { return Ok(false) };
+    let ext_modified = match hash {
+        Some(h) => (h != sha256_hex(&bytes)) as i64,
+        None => ext,
+    };
+    db.with(|c| {
+        c.execute(
+            "UPDATE workspace_files SET size = ?2, mtime = ?3, ext_modified = ?4, updated_at = ?5 WHERE id = ?1",
+            rusqlite::params![id, size as i64, mtime, ext_modified, now_ms()],
+        )?;
+        Ok(())
+    })?;
+    Ok(true)
+}
+
+/// Brings an index row up to date with the disk before it is trusted: a file edited by hand since
+/// the last rescan is flagged `ext_modified` here rather than on the next rescan.
+fn sync_row(db: &Db, file: WsFile, full: &Path) -> AppResult<WsFile> {
+    let (size, mtime) = disk_stats(full)?;
+    if file.size == size && file.mtime == mtime {
+        return Ok(file);
+    }
+    let hash = rendered_hash(db, &file.id)?;
+    refresh_changed(db, &file.id, full, size, mtime, hash.as_deref(), file.ext_modified as i64)?;
+    get_row(db, &file.rel_path)?.ok_or_else(|| AppError::Db { message: "workspace row vanished".into() })
+}
+
 // ---- writes ---------------------------------------------------------------
 
 /// Sharing violations (the file is open in Word/Excel) and permission errors get a message the
@@ -403,7 +438,14 @@ pub fn write_file(
             if !full.is_file() {
                 return Err(AppError::io(format!("{name} does not exist in the Workspace")));
             }
-            ensure_row(db, scope, &rel, &full)?;
+            let row = ensure_row(db, scope, &rel, &full)?;
+            // Never overwrite hand edits: a file ZeeChat rendered must still be exactly what it wrote.
+            if let Some(h) = rendered_hash(db, &row.id)? {
+                let current = std::fs::read(&full).map_err(|e| map_write_err(&name, e))?;
+                if sha256_hex(&current) != h {
+                    return Err(AppError::io(format!("{name} was changed outside ZeeChat")));
+                }
+            }
             // Opening for write fails before truncating when the file is locked or read-only.
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
@@ -439,14 +481,19 @@ fn existing_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<(
 /// A file's index row plus its text (documents, sheets and slides as plain text; images as "(image)").
 pub fn read_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<WsRead> {
     let (full, rel) = existing_file(root, db, scope, path)?;
-    let file = ensure_row(db, scope, &rel, &full)?;
+    let file = sync_row(db, ensure_row(db, scope, &rel, &full)?, &full)?;
     let text = match files::extract(&full.to_string_lossy())? {
         files::Extracted::Image { .. } => "(image)".to_string(),
         files::Extracted::File { text, .. } => text,
     };
-    let source = db.with(|c| {
-        Ok(c.query_row("SELECT source FROM workspace_files WHERE id = ?1", [&file.id], |r| r.get::<_, Option<String>>(0))?)
-    })?;
+    // A hand-edited file's stored source is stale: the disk is the truth.
+    let source = if file.ext_modified {
+        None
+    } else {
+        db.with(|c| {
+            Ok(c.query_row("SELECT source FROM workspace_files WHERE id = ?1", [&file.id], |r| r.get::<_, Option<String>>(0))?)
+        })?
+    };
     Ok(WsRead { file, text, source })
 }
 
@@ -700,18 +747,8 @@ pub fn rescan(root: &Path, db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFi
                 })?;
             }
             Some((id, _, old_size, old_mtime, hash, ext)) if old_size != size as i64 || old_mtime != mtime => {
-                let Ok(bytes) = std::fs::read(&full) else { continue };
-                let ext_modified = match &hash {
-                    Some(h) => (*h != sha256_hex(&bytes)) as i64,
-                    None => ext,
-                };
-                db.with(|c| {
-                    c.execute(
-                        "UPDATE workspace_files SET size = ?2, mtime = ?3, ext_modified = ?4, updated_at = ?5 WHERE id = ?1",
-                        rusqlite::params![id, size as i64, mtime, ext_modified, now_ms()],
-                    )?;
-                    Ok(())
-                })?;
+                // An unreadable file is left as it is until the next check.
+                refresh_changed(db, &id, &full, size, mtime, hash.as_deref(), ext)?;
             }
             Some(_) => {}
         }
@@ -993,6 +1030,49 @@ mod tests {
         assert!(!f.ext_modified);
         assert_eq!(std::fs::read(root.join("a.md")).unwrap(), b"second");
         assert!(write_file(&root, &db, &Scope::General, "missing.md", b"x", WriteMode::Overwrite, None, None).is_err());
+    }
+
+    #[test]
+    fn read_flags_a_hand_edited_file_without_rescan_and_hides_its_stale_source() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "a.md", b"one", WriteMode::Create, Some("# One".into()), None).unwrap();
+        assert_eq!(read_file(&root, &db, &Scope::General, "a.md").unwrap().source.as_deref(), Some("# One"));
+        std::fs::write(root.join("a.md"), b"edited by the user").unwrap();
+        let r = read_file(&root, &db, &Scope::General, "a.md").unwrap();
+        assert!(r.file.ext_modified);
+        assert_eq!(r.file.size, 18);
+        assert_eq!(r.source, None);
+        assert_eq!(r.text, "edited by the user");
+        assert_eq!(row_hash(&db, "a.md").1, 1);
+    }
+
+    #[test]
+    fn read_leaves_unchanged_and_user_files_unflagged() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "a.md", b"one", WriteMode::Create, Some("src".into()), None).unwrap();
+        assert!(!read_file(&root, &db, &Scope::General, "a.md").unwrap().file.ext_modified);
+        // a user file (no rendered hash) that changes is just re-indexed
+        std::fs::write(root.join("u.txt"), b"mine").unwrap();
+        read_file(&root, &db, &Scope::General, "u.txt").unwrap();
+        std::fs::write(root.join("u.txt"), b"mine, longer").unwrap();
+        let r = read_file(&root, &db, &Scope::General, "u.txt").unwrap();
+        assert!(!r.file.ext_modified);
+        assert_eq!(r.file.size, 12);
+    }
+
+    #[test]
+    fn overwrite_refuses_a_file_changed_outside_zeechat() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "a.md", b"one", WriteMode::Create, Some("src".into()), None).unwrap();
+        std::fs::write(root.join("a.md"), b"edited by the user").unwrap();
+        // no rescan or read in between
+        let e = write_file(&root, &db, &Scope::General, "a.md", b"agent", WriteMode::Overwrite, None, None).unwrap_err();
+        assert!(e.to_string().contains("a.md was changed outside ZeeChat"), "{e}");
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), b"edited by the user");
+        // a user file has no rendered hash: overwriting it is the caller's decision
+        std::fs::write(root.join("u.txt"), b"mine").unwrap();
+        write_file(&root, &db, &Scope::General, "u.txt", b"new", WriteMode::Overwrite, None, None).unwrap();
+        assert_eq!(std::fs::read(root.join("u.txt")).unwrap(), b"new");
     }
 
     #[test]

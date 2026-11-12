@@ -178,7 +178,7 @@ export interface WsRead {
   source?: string | null;
 }
 
-export type Role ="system" | "user" | "assistant" | "tool";
+export type Role = "system" | "user" | "assistant" | "tool";
 
 /** `skipped`: not run because it repeated a lookup already made in the turn (the model got a notice instead). */
 export type ToolCallStatus = "pending" | "running" | "done" | "error" | "skipped";
