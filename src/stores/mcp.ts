@@ -5,13 +5,14 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { secrets, toAppError } from "../engine/ipc";
 import { markMcpServerExited, onMcpServerExit, startMcpServer, stopMcpServer } from "../engine/tools/mcp";
+import type { McpToolInfo } from "../engine/tools/types";
 import type { McpServerConfig } from "../engine/types";
 import { useSettings } from "./settings";
 
 export type McpStatus =
   | { state: "stopped" }
   | { state: "starting" }
-  | { state: "running"; tools: number }
+  | { state: "running"; tools: McpToolInfo[] }
   | { state: "error"; message: string };
 
 interface McpState {
@@ -100,7 +101,7 @@ export const useMcp = create<McpState>((set, get) => ({
     set((s) => ({ status: { ...s.status, [cfg.id]: { state: "starting" } } }));
     try {
       const tools = await startMcpServer({ ...cfg, env: await loadMcpEnv(cfg) });
-      set((s) => ({ status: { ...s.status, [cfg.id]: { state: "running", tools: tools.length } } }));
+      set((s) => ({ status: { ...s.status, [cfg.id]: { state: "running", tools: tools.map((t) => t.mcpTool ?? { name: t.definition.name, description: "" }) } } }));
     } catch (e) {
       set((s) => ({ status: { ...s.status, [cfg.id]: { state: "error", message: toAppError(e).message } } }));
     }

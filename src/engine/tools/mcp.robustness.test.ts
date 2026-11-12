@@ -55,7 +55,7 @@ test("one server failing to start doesn't affect another", async () => {
   vi.mocked(mcp.callTool).mockResolvedValue({ content: "rows", isError: false });
   await Promise.all([useMcp.getState().start({ ...cfg, id: "bad", command: "nope" }), useMcp.getState().start(cfg)]);
   expect(useMcp.getState().status.bad.state).toBe("error");
-  expect(useMcp.getState().status.db1).toEqual({ state: "running", tools: 1 });
+  expect(useMcp.getState().status.db1).toEqual({ state: "running", tools: [{ name: "query", description: "" }] });
   expect(await runTool("mcp__db1__query", {}, ctx)).toEqual({ content: "rows", isError: false });
   await stopMcpServer("bad");
 });

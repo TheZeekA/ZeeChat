@@ -6,6 +6,7 @@ import { loadMcpEnv, useMcp, type McpStatus } from "../../stores/mcp";
 import { useSettings } from "../../stores/settings";
 import { cn } from "../../lib/cn";
 import { Button } from "../common/Button";
+import { McpToolList, ToolCountToggle, toolCountLabel } from "../common/McpToolList";
 import { Switch } from "../common/Switch";
 import { Input, inputClass } from "./Field";
 
@@ -21,7 +22,7 @@ export function splitCommandLine(line: string): string[] {
 function statusLabel(s: McpStatus | undefined): { text: string; className: string } {
   switch (s?.state) {
     case "running":
-      return { text: `Running · ${s.tools} tool${s.tools === 1 ? "" : "s"}`, className: "text-emerald-600" };
+      return { text: `Running · ${toolCountLabel(s.tools.length)}`, className: "text-emerald-600" };
     case "starting":
       return { text: "Starting…", className: "text-secondary" };
     case "error":
@@ -149,6 +150,7 @@ export function McpTab() {
   const status = useMcp((s) => s.status);
   const mcp = useMcp();
   const [editing, setEditing] = useState<string | "new" | null>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   return (
     <div>
@@ -180,29 +182,48 @@ export function McpTab() {
                 </li>
               );
             }
+            const cur = status[s.id];
+            const runningTools = cur?.state === "running" ? cur.tools : null;
+            const open = !!runningTools && !!expanded[s.id];
+            const listId = `mcp-tools-${s.id}`;
             return (
-              <li key={s.id} className="flex items-center gap-3 px-3 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-primary">{s.name}</div>
-                  <div className="truncate font-mono text-xs text-tertiary">{[s.command, ...s.args].join(" ")}</div>
-                  <div className={cn("truncate text-xs", st.className)}>{st.text}</div>
+              <li key={s.id} className="px-3 py-3">
+                <div className="flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium text-primary">{s.name}</div>
+                    <div className="truncate font-mono text-xs text-tertiary">{[s.command, ...s.args].join(" ")}</div>
+                    {runningTools ? (
+                      <div className={cn("truncate text-xs", st.className)}>
+                        Running ·{" "}
+                        <ToolCountToggle
+                          label={toolCountLabel(runningTools.length)}
+                          open={open}
+                          controls={listId}
+                          onToggle={() => setExpanded((e) => ({ ...e, [s.id]: !e[s.id] }))}
+                        />
+                      </div>
+                    ) : (
+                      <div className={cn("truncate text-xs", st.className)}>{st.text}</div>
+                    )}
+                  </div>
+                  <Switch label={`Enable ${s.name}`} checked={s.enabled} onChange={(v) => void mcp.updateServer({ ...s, enabled: v })} />
+                  {status[s.id]?.state === "running" ? (
+                    <Button variant="icon" size="sm" aria-label={`Stop ${s.name}`} onClick={() => void mcp.stop(s.id)}>
+                      <Square className="h-4 w-4" />
+                    </Button>
+                  ) : (
+                    <Button variant="icon" size="sm" aria-label={`Start ${s.name}`} disabled={!s.enabled || status[s.id]?.state === "starting"} onClick={() => void mcp.start(s)}>
+                      {status[s.id]?.state === "starting" ? <Loader2 className="spin h-4 w-4" /> : <Play className="h-4 w-4" />}
+                    </Button>
+                  )}
+                  <Button variant="icon" size="sm" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s.id)}>
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <Button variant="icon" size="sm" aria-label={`Remove ${s.name}`} onClick={() => void mcp.removeServer(s.id)}>
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
                 </div>
-                <Switch label={`Enable ${s.name}`} checked={s.enabled} onChange={(v) => void mcp.updateServer({ ...s, enabled: v })} />
-                {status[s.id]?.state === "running" ? (
-                  <Button variant="icon" size="sm" aria-label={`Stop ${s.name}`} onClick={() => void mcp.stop(s.id)}>
-                    <Square className="h-4 w-4" />
-                  </Button>
-                ) : (
-                  <Button variant="icon" size="sm" aria-label={`Start ${s.name}`} disabled={!s.enabled || status[s.id]?.state === "starting"} onClick={() => void mcp.start(s)}>
-                    {status[s.id]?.state === "starting" ? <Loader2 className="spin h-4 w-4" /> : <Play className="h-4 w-4" />}
-                  </Button>
-                )}
-                <Button variant="icon" size="sm" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s.id)}>
-                  <Pencil className="h-4 w-4" />
-                </Button>
-                <Button variant="icon" size="sm" aria-label={`Remove ${s.name}`} onClick={() => void mcp.removeServer(s.id)}>
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                {open && runningTools && <McpToolList id={listId} tools={runningTools} className="mt-2 rounded-lg bg-elevated px-3 py-2" />}
               </li>
             );
           })}
