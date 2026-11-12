@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { findExecutable, findProgram, isFile } from "./programs";
+import { findExecutable, findProgram, isFile, pathDirs } from "./programs";
 
 const err = (code: string) => Object.assign(new Error(code), { code });
 const fakeFs = (statCode: string | null, link: boolean) => ({
@@ -40,5 +40,26 @@ describe("isFile (final review B: Store App Execution Aliases)", () => {
 
   it("an ordinary missing program is still not found", () => {
     expect(findExecutable("no-such-program-zc", { PATH: os.tmpdir() })).toBeUndefined();
+  });
+});
+
+describe("pathDirs %VAR% expansion", () => {
+  const sep = path.delimiter;
+  it("expands %USERPROFILE%-style entries (names case-insensitive) and finds a program there", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "zc-pd-"));
+    try {
+      const bin = path.join(home, ".local", "bin");
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, "uvx-zc.exe"), "");
+      const env = { Path: ["%userprofile%\\.local\\bin", "C:\\Windows"].join(sep), USERPROFILE: home };
+      expect(pathDirs(env)).toContain(path.join(home, ".local", "bin"));
+      expect(findProgram("uvx-zc", env)?.toLowerCase()).toBe(path.join(bin, "uvx-zc.exe").toLowerCase());
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+  it("skips an entry with an unknown variable or one still relative after expanding", () => {
+    const env = { PATH: ["%NOPE%\\bin", "%REL%\\bin", "C:\\Tools"].join(sep), REL: "relative" };
+    expect(pathDirs(env)).toEqual(["C:\\Tools"]);
   });
 });

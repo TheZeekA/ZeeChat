@@ -122,3 +122,64 @@ describe("fileRefInside", () => {
     expect(fileRefInside("\\\\srv\\s\\x", dir, dir)).toBeUndefined();
   });
 });
+
+describe("{secret:VAR}", () => {
+  const mcpEnv = (env: Record<string, string>) => ({ mcp: { servers: { gh: { command: ["x"], env } } } });
+
+  it("is kept as written when it is a whole mcp.servers.<name>.env value of the user's file", () => {
+    const r = substitute(mcpEnv({ TOKEN: "{secret:GITHUB_TOKEN}" }), dir, {}, { secretPlaceholders: true });
+    expect(r.value).toEqual(mcpEnv({ TOKEN: "{secret:GITHUB_TOKEN}" }));
+    expect(r.warnings).toEqual([]);
+    expect(r.pieces).toEqual([]);
+  });
+
+  it("mixed with other text: the value is emptied, its token-sized words still masked", () => {
+    const r = substitute(mcpEnv({ AUTH: "Bearer {secret:T}", K: "sk-literal-abcdef {secret:T}" }), dir, {}, { secretPlaceholders: true });
+    expect(r.value).toEqual(mcpEnv({ AUTH: "", K: "" }));
+    expect(r.warnings).toEqual(["mcp.servers.gh.env.AUTH: {secret:T} must be the whole value (left empty)", "mcp.servers.gh.env.K: {secret:T} must be the whole value (left empty)"]);
+    expect(r.pieces.map((p) => [p.kind, p.value])).toEqual([["literal", "sk-literal-abcdef"]]);
+  });
+
+  it("anywhere else is left empty with a warning", () => {
+    const r = substitute(
+      { providers: { p: { api_key: "{secret:KEY}" } }, mcp: { servers: { gh: { command: ["x", "--t={secret:T}"] } } } },
+      dir,
+      {},
+      { secretPlaceholders: true },
+    );
+    expect(r.value).toEqual({ providers: { p: { api_key: "" } }, mcp: { servers: { gh: { command: ["x", "--t="] } } } });
+    expect(r.warnings).toEqual([
+      "providers.p.api_key: {secret:KEY} is only allowed in mcp.servers.<name>.env of your own settings file (left empty)",
+      "mcp.servers.gh.command[1]: {secret:T} is only allowed in mcp.servers.<name>.env of your own settings file (left empty)",
+    ]);
+  });
+
+  it("in a project file (secretPlaceholders off) is left empty with a warning, even in mcp env", () => {
+    const r = substitute(mcpEnv({ TOKEN: "{secret:GITHUB_TOKEN}" }), dir, {});
+    expect(r.value).toEqual(mcpEnv({ TOKEN: "" }));
+    expect(r.warnings).toEqual(["mcp.servers.gh.env.TOKEN: {secret:GITHUB_TOKEN} is not allowed in a project settings file (left empty)"]);
+  });
+
+  it("a bad variable name is left empty with a warning", () => {
+    const r = substitute(mcpEnv({ T: "{secret:not ok}" }), dir, {}, { secretPlaceholders: true });
+    expect(r.value).toEqual(mcpEnv({ T: "" }));
+    expect(r.warnings).toEqual(["mcp.servers.gh.env.T: {secret:not ok} has an invalid secret name (left empty)"]);
+  });
+
+  const COMPOSED = "mcp.servers.gh.env.%s: a {secret:} placeholder works only as the whole value, written in the file (left empty)";
+
+  for (const secretPlaceholders of [true, false]) {
+    it(`is never built from {env:}/{file:} pieces (${secretPlaceholders ? "user's file" : "trusted project file"})`, async () => {
+      await fs.writeFile(path.join(dir, "t.txt"), "TOKEN", "utf8");
+      await fs.writeFile(path.join(dir, "whole.txt"), "{secret:TOKEN}", "utf8");
+      const r = substitute(
+        mcpEnv({ A: "{secret:{file:t.txt}}", B: "{sec{env:ZC}", C: "{env:ZC_WHOLE}", D: "{file:whole.txt}" }),
+        dir,
+        { ZC: "ret:TOKEN}", ZC_WHOLE: "{secret:TOKEN}" },
+        { secretPlaceholders },
+      );
+      expect(r.value).toEqual(mcpEnv({ A: "", B: "", C: "", D: "" }));
+      expect(r.warnings).toEqual(["A", "B", "C", "D"].map((k) => COMPOSED.replace("%s", k)));
+    });
+  }
+});

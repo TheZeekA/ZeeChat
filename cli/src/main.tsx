@@ -11,7 +11,11 @@ import path from "node:path";
 import { render, type Instance } from "ink";
 import { ready as yogaReady } from "yoga-layout";
 import { contextLimitFor } from "../../src/engine/params";
-import { hasMcpServers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
+import { serversChangedByOthers, stopMcp, type McpSettings } from "./agent/mcp";
+import { McpControl } from "./mcp/control";
+import { InstallRecord, McpInstaller, McpUpdates } from "./mcp/install";
+import { RegistryClient } from "./mcp/registry";
+import { deleteCliSecret, setCliSecret } from "./mcp/secrets";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE, type Args } from "./args";
 import { checkDefaultAgent, loadAgents } from "./agents/registry";
@@ -23,6 +27,10 @@ import { CliState, type ModelRef } from "./config/state";
 import { guideNotice, openUserGuide } from "./guide";
 import { HostClient, hostExePath, type HostError } from "./host/client";
 import { loadInstructionsSync } from "./instructions/load";
+import { skillToggler } from "./skills/control";
+import { SkillIndex, skillsIndexPath } from "./skills/index";
+import { SkillInstaller } from "./skills/install";
+import { loadSkillsSync, skillDirs, type SkillSourceOptions } from "./skills/load";
 import { Gate } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
 import { deleteSession, findSession, listSessions, loadSession, pruneSessions, type StoredSession } from "./sessions/store";
@@ -35,11 +43,12 @@ import { SETTINGS_FILE } from "./settings/schema";
 import { writeThemeSetting } from "./settings/writeTheme";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
-import { approvalsTrustedFor, checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
+import { approvalsTrustedFor, checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, unionSkillsDisabled, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
 import { openInEditor } from "./trust/open";
 import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
 import { App, type ConfigControl, type ModelChoice, type ThemeControl } from "./ui/App";
+import type { SkillsBackend } from "./ui/SkillsView";
 import { renderConfig } from "./ui/ConfigView";
 import { entriesFromMessages } from "./ui/history";
 import { mouseEnabled, resolveKeybinds } from "./ui/keybinds";
@@ -313,6 +322,8 @@ async function main(argv: string[]): Promise<number> {
   const sessions = new Set<AgentSession>();
   let mcpConfig: LoadedConfig | undefined;
   let mcpSettings: McpSettings;
+  /** Every MCP server of the session, including ones `/mcp` adds later: all stopped on exit. */
+  let mcpControl: McpControl | undefined;
   let app: Instance | undefined;
   let exiting: Promise<number> | undefined;
   const shutdown = (code: number, message?: string): Promise<number> => {
@@ -328,7 +339,8 @@ async function main(argv: string[]): Promise<number> {
       if (message) process.stderr.write(seenSecrets.mask(message) + "\n");
       const cleanup = (async () => {
         await Promise.all([...sessions].map((s) => s.dispose().catch(() => {})));
-        if (mcpConfig) await stopMcp(mcpConfig, mcpSettings).catch(() => {});
+        if (mcpControl) await mcpControl.stopAll().catch(() => {});
+        else if (mcpConfig) await stopMcp(mcpConfig, mcpSettings).catch(() => {});
         await host.stop().catch(() => {});
       })();
       await Promise.race([cleanup, delay(EXIT_TIMEOUT_MS)]);
@@ -554,6 +566,12 @@ async function main(argv: string[]): Promise<number> {
   let startResume = resume;
   /** The session the screen took last (the one whose agent rules the gate holds). */
   let latestSession: AgentSession | undefined;
+  /** Where the session's skills come from (the project folder: where the settings file is, found walking up, like commands and agents). */
+  const skillSource = (): SkillSourceOptions => ({
+    ...skillDirs(dataDir, resolvedNow.check.folder),
+    projectTrusted: () => approvalsTrustedFor(resolvedNow, trustStore),
+    disabled: () => settings.skills?.disabled,
+  });
   const createSession =(model: ModelRef, resumeFrom?: StoredSession, agent?: string) => {
     const fresh = firstInstructions ? undefined : readInstructions();
     const instructions = fresh ? { ...fresh, warnings: fresh.warnings.map(masked) } : { ...firstInstructions!, warnings: [] };
@@ -563,6 +581,8 @@ async function main(argv: string[]): Promise<number> {
     const small = smallModelOf(config, settings);
     const s = new AgentSession({
       folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions,
+      // The project folder (where the settings file is, found walking up), like commands and agents.
+      skills: skillSource(),
       agents,
       ...(small ? { smallModel: small } : {}),
       // A resumed session restores its own agent (passing one would override it); a new one starts
@@ -598,8 +618,49 @@ async function main(argv: string[]): Promise<number> {
   // this folder (R14 revised). With safe settings the branch is read from .git/HEAD without git.
   // Worked out again on `/config reload` (a reload can switch to safe settings).
   let gitTrusted = gitTrustedFor(resolved, trustStore, folder);
-  const mcpStart = hasMcpServers(config, settings.mcp) ? startMcp(config, settings.mcp) : undefined;
-  const laterNotices = mcpStart?.then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)));
+  // A settings server's `{secret:}` values join every mask set before that server starts.
+  const onMcpSecrets = (values: string[]) => {
+    seenSecrets.add(values);
+    for (const s of sessions) s.addSecrets(values);
+  };
+  mcpControl = new McpControl({
+    config,
+    settings: settings.mcp,
+    processEnv: process.env,
+    onSecrets: onMcpSecrets,
+    changedBy: serversChangedByOthers(loadedSettings),
+    userFile: globalSettingsPath(dataDir),
+    deleteSecret: deleteCliSecret,
+    mask: masked,
+  });
+  const mcpStart = mcpControl.hasServers() ? mcpControl.startAll() : undefined;
+  // `/mcp` → `b`: the MCP Registry (read through the host's HTTP path, cached 1 h), installs into
+  // the user's own settings file, and "Update to" for pinned servers.
+  const registryClient = new RegistryClient();
+  const installRecord = new InstallRecord(path.join(dataDir, "cli", "mcp-registry.json"));
+  const control = mcpControl;
+  const mcpRegistry = {
+    registry: registryClient,
+    installer: (runShell: (command: string) => Promise<string>) =>
+      new McpInstaller({
+        control,
+        userFile: globalSettingsPath(dataDir),
+        setSecret: setCliSecret,
+        deleteSecret: deleteCliSecret,
+        runShell,
+        // After a winget install: servers started from now on, and this session's own lookups
+        // (shell tool, program search), see the new PATH (the session's PATH with only the new
+        // folders put in front, see withFreshPath); the settings file never gets it.
+        onPath: (p) => {
+          control.setPath(p);
+          process.env.PATH = p;
+        },
+        remember: (server, name) => installRecord.remember(server, name),
+        mask: masked,
+      }),
+    updates: new McpUpdates({ registry: registryClient, userFile: globalSettingsPath(dataDir), control, record: installRecord }),
+  };
+  const laterNotices = mcpStart?.then((r) => [...r.notices.map(masked), ...r.errors.map((e) => masked(`An MCP server didn't start: ${e}`))]);
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
 
   // ---- /theme ----
@@ -735,6 +796,41 @@ async function main(argv: string[]): Promise<number> {
     },
   };
 
+  // ---- /skills ----
+  // One index and one installer for the run (the index cache and skills.json are shared), with
+  // `skills.github_token` (your own file, `{env:}` only) and `skills.sources` as started. Turning a
+  // skill on or off writes `skills.disabled` in your own file and takes the new list into
+  // `settings` at once, so the `skill` tool refuses a turned-off skill from the next call.
+  const skillToken = settings.skills?.github_token?.trim() || undefined;
+  const skillIndex = new SkillIndex({ file: skillsIndexPath(dataDir), sources: settings.skills?.sources, ...(skillToken ? { token: skillToken } : {}) });
+  const skillInstaller = new SkillInstaller({ dataDir, ...(skillToken ? { token: skillToken } : {}) });
+  const skillsBackend: SkillsBackend = {
+    index: skillIndex,
+    installer: skillInstaller,
+    load: () => loadSkillsSync(skillSource()),
+    disabled: () => settings.skills?.disabled,
+    setEnabled: skillToggler({
+      userFile: globalSettingsPath(dataDir),
+      // A project file (or a flag) can only add names (the lists are joined): turning one on here
+      // says so when another file still lists it.
+      disabledElsewhere: (name) =>
+        loadedSettings.sources.find((s) => s.scope !== "global" && (s.settings.skills?.disabled ?? []).some((n) => String(n).toLowerCase() === name.toLowerCase()))?.path,
+      onChange: (list) => {
+        const withList = <T extends { skills?: typeof settings.skills }>(o: T, l: string[] | undefined): T => {
+          const { disabled: _old, ...rest } = o.skills ?? {};
+          const skills = l ? { ...rest, disabled: l } : rest;
+          return { ...o, skills };
+        };
+        // The user's own source first, so /config shows it and a later merge agrees.
+        const own = loadedSettings.sources.find((s) => s.scope === "global");
+        if (own) own.settings = withList(own.settings, list);
+        // In effect: the union of your new list and every other file's.
+        const others = loadedSettings.sources.filter((s) => s.scope !== "global").map((s) => s.settings);
+        settings = withList(settings, unionSkillsDisabled([list ? { skills: { disabled: list } } : {}, ...others]));
+      },
+    }),
+  };
+
   // ---- /git ----
   // The same rule as the header's mark (gitTrusted, reworked on reload); credentials found in a
   // remote URL are masked from then on, on the screen and in every session's errors.
@@ -768,6 +864,8 @@ async function main(argv: string[]): Promise<number> {
         laterNotices={laterNotices}
         mask={masked}
         permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
+        {...(mcpControl ? { mcp: mcpControl, mcpRegistry } : {})}
+        skills={skillsBackend}
         autoApprove={{ on: () => gate.autoApprove, trusted: () => gate.isTrustedFolder, set: (on) => gate.setAutoApprove(on) }}
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}

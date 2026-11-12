@@ -16,12 +16,12 @@ import { createHash } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
+import { findNodeAtLocation, parse, parseTree, printParseErrorCode, type ParseError } from "jsonc-parser";
 import type { z } from "zod";
 import { findProjectSettings, globalSettingsPath, projectFolder } from "./discover";
 import { maskSecrets } from "./mask";
 import { ENTRY_SCHEMAS, MAX_SHELL_TIMEOUT_MS, MCP_SERVER_SCHEMA, PERMISSION_TOOLS, Settings, SettingsShape, type ZSettings } from "./schema";
-import { isInside, substitute, type SubstitutedPiece } from "./substitute";
+import { isInside, substitute, WHOLE_SECRET, type SubstitutedPiece } from "./substitute";
 
 export interface SettingsSource {
   scope: "global" | "project" | "flag";
@@ -108,6 +108,59 @@ function lineCol(text: string, offset: number): { line: number; col: number } {
   const line = before.split("\n").length;
   const col = offset - (before.lastIndexOf("\n") + 1) + 1;
   return { line, col };
+}
+
+/** A settings file's text, to show the offending line under a warning. */
+type Located = { text: string; tree?: ReturnType<typeof parseTree> };
+
+const SECRET_WORDS = String.raw`(?:key|token|secret|pass(?:word|wd)?|authorization|bearer|cookie|credential|auth|dsn|conn|(?<![a-z])pat(?![a-z]))`;
+const SECRET_NAME = new RegExp(SECRET_WORDS, "i");
+/** Whether a name (an env variable, a key) sounds like it holds a secret: the same words the masking uses. */
+export const secretSoundingName = (name: string): boolean => SECRET_NAME.test(name);
+const SECRET_KEY = new RegExp(String.raw`("[^"]*${SECRET_WORDS}[^"]*"\s*:\s*)(?:"(?:[^"\\]|\\.)*"?|[^\s,}\]]+)`, "gi");
+const SECRET_FLAG_NEXT = new RegExp(String.raw`("--?[\w-]*${SECRET_WORDS}[\w-]*"\s*,\s*)"(?:[^"\\]|\\.)*"?`, "gi");
+const SECRET_FLAG = new RegExp(String.raw`(--?[\w-]*${SECRET_WORDS}[\w-]*[=\s:]+)[^\s",]+`, "gi");
+
+/**
+ * A line of a file that did not parse, for showing: control and invisible characters cleaned, then
+ * anything that looks like a secret hidden (this file never reaches the loader's secret collection,
+ * so this is the only defence): values of secret-sounding keys and flags, URL credentials, bearer
+ * tokens, well-known token prefixes, and long mixed letter/digit runs.
+ */
+function redactLine(raw: string): string {
+  return raw
+    .slice(0, 1000)
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
+    .replace(SECRET_KEY, "$1****")
+    .replace(SECRET_FLAG_NEXT, '$1"****"')
+    .replace(SECRET_FLAG, "$1****")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@"]*@/gi, "$1****@")
+    .replace(/\bBearer\s+[^\s"',]+/gi, "Bearer ****")
+    .replace(/\b(?:sk-|ghp_|gho_|github_pat_|xox[abprs]-|AIza)[A-Za-z0-9_\-+/=.]*|\bAKIA[0-9A-Z]{12,}/g, "****")
+    .replace(/[A-Za-z0-9_\-+/=.]{20,}/g, (m) => (/\d/.test(m) && /[A-Za-z]/.test(m) ? "****" : m))
+    .trimEnd();
+}
+
+/** `  6 | <the line, trimmed to 120 chars>` for 1-based `line`, redacted (see redactLine). */
+function lineExcerpt(text: string, line: number): string | undefined {
+  const raw = text.split("\n")[line - 1];
+  if (raw === undefined) return undefined;
+  let t = redactLine(raw);
+  if (t.length > 120) t = `${t.slice(0, 119)}…`;
+  return `${String(line).padStart(3, " ")} | ${t}`;
+}
+
+/** The line of the value at `path` (or of its nearest existing parent), as an excerpt. */
+function lineForPath(src: Located | undefined, path: readonly PropertyKey[]): string | undefined {
+  if (!src) return undefined;
+  src.tree ??= parseTree(src.text, [], { allowTrailingComma: true, disallowComments: false });
+  if (!src.tree) return undefined;
+  const segs = path.filter((p): p is string | number => typeof p !== "symbol");
+  for (let n = segs.length; n >= 1; n--) {
+    const node = findNodeAtLocation(src.tree, segs.slice(0, n));
+    if (node) return lineExcerpt(src.text, lineCol(src.text, node.offset).line);
+  }
+  return undefined;
 }
 
 function levenshtein(a: string, b: string): number {
@@ -225,7 +278,11 @@ type Parsed = { ok: true; data: unknown } | { ok: false };
  * Validates `value` (found at `at`) against `schema`. Unknown keys are dropped with a did-you-mean
  * and the rest kept; any other error drops the whole value with one warning naming `at`.
  */
-function validateValue(file: string, schema: AnySchema, value: unknown, at: (string | number)[], warnings: string[]): Parsed {
+function validateValue(file: string, schema: AnySchema, value: unknown, at: (string | number)[], warnings: string[], src?: Located): Parsed {
+  const withLine = (msg: string, path: readonly PropertyKey[]) => {
+    const l = lineForPath(src, path);
+    return l ? `${msg}\n${l}` : msg;
+  };
   for (let attempt = 0; attempt < 8; attempt++) {
     const r = (schema as z.ZodType).safeParse(value);
     if (r.success) return { ok: true, data: r.data };
@@ -234,7 +291,7 @@ function validateValue(file: string, schema: AnySchema, value: unknown, at: (str
     for (const i of unknown) warnings.push(describeError(file, i));
     const other = issues.find((i) => i.code !== "unrecognized_keys");
     if (other) {
-      warnings.push(describeError(file, other, dotted(at)));
+      warnings.push(withLine(describeError(file, other, dotted(at)), other.path));
       return { ok: false };
     }
     for (const i of unknown) value = withoutKeys(value, i.path.slice(at.length), i.keys);
@@ -243,10 +300,10 @@ function validateValue(file: string, schema: AnySchema, value: unknown, at: (str
 }
 
 /** A record of named entries, one entry at a time: a bad entry is dropped, the others kept. */
-function validateEntries(file: string, entry: AnySchema, obj: Record<string, unknown>, at: string[], warnings: string[]): Record<string, unknown> {
+function validateEntries(file: string, entry: AnySchema, obj: Record<string, unknown>, at: string[], warnings: string[], src?: Located): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [name, v] of Object.entries(obj)) {
-    const r = validateValue(file, entry, v, [...at, name], warnings);
+    const r = validateValue(file, entry, v, [...at, name], warnings, src);
     if (r.ok) out[name] = r.data;
   }
   return out;
@@ -313,7 +370,7 @@ export function permissionTools(file: string, perms: Record<string, unknown>, at
 }
 
 /** Validates each top-level key on its own (and each entry of a named record on its own). */
-function validate(file: string, obj: Record<string, unknown>, warnings: string[]): ZSettings {
+function validate(file: string, obj: Record<string, unknown>, warnings: string[], src?: Located): ZSettings {
   const out: Record<string, unknown> = {};
   const shape = SettingsShape as Record<string, AnySchema>;
   const entrySchemas = ENTRY_SCHEMAS as Record<string, AnySchema>;
@@ -324,18 +381,18 @@ function validate(file: string, obj: Record<string, unknown>, warnings: string[]
       continue;
     }
     if (Object.hasOwn(entrySchemas, key) && isPlainObject(value)) {
-      out[key] = validateEntries(file, entrySchemas[key], value, [key], warnings);
+      out[key] = validateEntries(file, entrySchemas[key], value, [key], warnings, src);
       continue;
     }
     if (key === "mcp" && isPlainObject(value) && isPlainObject(value.servers)) {
-      const servers = validateEntries(file, MCP_SERVER_SCHEMA, value.servers, ["mcp", "servers"], warnings);
+      const servers = validateEntries(file, MCP_SERVER_SCHEMA, value.servers, ["mcp", "servers"], warnings, src);
       const rest = { ...value };
       delete rest.servers;
-      const r = validateValue(file, schema, rest, [key], warnings);
+      const r = validateValue(file, schema, rest, [key], warnings, src);
       if (r.ok) out[key] = { ...(r.data as object), servers };
       continue;
     }
-    const r = validateValue(file, schema, value, [key], warnings);
+    const r = validateValue(file, schema, value, [key], warnings, src);
     if (r.ok && r.data !== undefined) out[key] = r.data;
   }
   if (isPlainObject(out.permissions)) out.permissions = permissionTools(file, out.permissions, "permissions", warnings);
@@ -366,13 +423,18 @@ function collectSecrets(obj: Record<string, unknown>, into: Set<string>): void {
     addAll(p.headers);
   }
   if (isPlainObject(obj.shell)) addAll(obj.shell.env);
-  if (isPlainObject(obj.mcp)) for (const s of entries(obj.mcp.servers)) if (isPlainObject(s)) addAll(s.env);
+  if (isPlainObject(obj.skills) && typeof obj.skills.github_token === "string" && obj.skills.github_token !== "") into.add(obj.skills.github_token);
+  // A `{secret:}` placeholder is a name, not a value: its stored value is added when the server starts.
+  if (isPlainObject(obj.mcp))
+    for (const s of entries(obj.mcp.servers))
+      if (isPlainObject(s) && isPlainObject(s.env)) addAll(Object.fromEntries(Object.entries(s.env).filter(([, v]) => typeof v !== "string" || !WHOLE_SECRET.test(v))));
 }
 
 /** `providers.*.api_key`, `providers.*.headers.*`, `shell.env.*`, `mcp.servers.*.env.*`. */
 export function isSecretPath(p: readonly (string | number)[]): boolean {
   if (p[0] === "providers") return (p.length === 3 && p[2] === "api_key") || (p.length === 4 && p[2] === "headers");
   if (p[0] === "shell") return p.length === 3 && p[1] === "env";
+  if (p[0] === "skills") return p.length === 2 && p[1] === "github_token";
   if (p[0] === "mcp") return p.length === 5 && p[1] === "servers" && p[3] === "env";
   return false;
 }
@@ -396,6 +458,39 @@ function isAgentText(piece: SubstitutedPiece): boolean {
   return piece.kind === "file" && p.length === 3 && p[0] === "agents" && (p[2] === "prompt" || p[2] === "description");
 }
 
+/** `skills.github_token` as the file writes it: only a whole `{env:NAME}` (spec call 12). */
+const ENV_ONLY = /^\{env:[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+/**
+ * `skills` without a `github_token` that isn't exactly `{env:NAME}`: a token written into the file
+ * (or read from a `{file:}`) is ignored with a warning, and still masked in case it is echoed.
+ * `ownFile` false (a project file, trusted or not): the token is never read from it at all, so a
+ * project can't pick which of the user's variables is sent to GitHub.
+ */
+function onlyEnvToken(file: string, skills0: Record<string, unknown>, warnings: string[], secrets: Set<string>, ownFile: boolean): Record<string, unknown> {
+  let skills = skills0;
+  // `skills.sources` too is read only from the user's own file (a project, trusted or not, can't
+  // point /skills at other repositories). The warning never echoes the values.
+  if (!ownFile && skills.sources !== undefined) {
+    const { sources: _gone, ...others } = skills;
+    skills = others;
+    warnings.push(`${file}: skills.sources is ignored: it is read only from your own settings file.`);
+  }
+  const t = skills.github_token;
+  if (t === undefined) return skills;
+  if (ownFile && typeof t === "string" && ENV_ONLY.test(t.trim())) return skills;
+  const { github_token: _dropped, ...rest } = skills;
+  if (typeof t === "string" && t.trim() !== "") {
+    if (t.length >= 4 && !ENV_ONLY.test(t.trim())) secrets.add(t);
+    warnings.push(
+      ownFile
+        ? `${file}: skills.github_token is ignored: write {env:GITHUB_TOKEN} there and keep the token in that environment variable, not in the file.`
+        : `${file}: skills.github_token is ignored: it is read only from your own settings file.`,
+    );
+  }
+  return rest;
+}
+
 // --- files --------------------------------------------------------------------------------------
 
 async function readSource(
@@ -405,7 +500,7 @@ async function readSource(
   required: boolean,
   warnings: string[],
   secrets: Set<string>,
-  project?: { folder: string; trusted: boolean },
+  project?: { folder: string; trusted: boolean; own?: boolean },
 ): Promise<SettingsSource | undefined> {
   const trusted = project?.trusted ?? true;
   let text: string;
@@ -427,7 +522,8 @@ async function readSource(
   if (errors.length > 0) {
     const e = errors[0];
     const { line, col } = lineCol(text, e.offset);
-    warnings.push(`${file}:${line}:${col}: ${PARSE_ERRORS[printParseErrorCode(e.error)] ?? "syntax error"}`);
+    const excerpt = lineExcerpt(text, line);
+    warnings.push(`${file}:${line}:${col}: ${PARSE_ERRORS[printParseErrorCode(e.error)] ?? "syntax error"}${excerpt ? `\n${excerpt}` : ""}`);
     return undefined;
   }
   if (raw === undefined && text.trim() === "") return { scope, path: file, raw: {}, settings: {}, trusted, fileDigests: {} };
@@ -440,12 +536,15 @@ async function readSource(
   const substituted: Record<string, unknown> = {};
   const fileDigests: Record<string, string> = {};
   const root = project ? realOr(project.folder) : undefined;
-  for (const [k, v] of Object.entries(raw)) {
+  for (const [k, raw0] of Object.entries(raw)) {
     if (NOT_YET_SUBSTITUTED.has(k)) {
-      substituted[k] = v;
+      substituted[k] = raw0;
       continue;
     }
-    const r = substitute({ [k]: v }, baseDir, env, project && !project.trusted ? { restrictTo: project.folder } : {});
+    const v = k === "skills" && isPlainObject(raw0) ? onlyEnvToken(file, raw0, warnings, secrets, !project || project.own === true) : raw0;
+    // `{secret:}` only in the user's own file (a project, trusted or not, can't reach its secrets;
+    // `own`: started inside the data folder, the "project" file is the user's own file).
+    const r = substitute({ [k]: v }, baseDir, env, !project || project.own ? { secretPlaceholders: true } : project.trusted ? {} : { restrictTo: project.folder });
     substituted[k] = (r.value as Record<string, unknown>)[k];
     for (const w of r.warnings) warnings.push(`${file}: ${w}`);
     collectSecretPieces(r.pieces, secrets);
@@ -462,7 +561,7 @@ async function readSource(
     }
   }
   collectSecrets(substituted, secrets);
-  return { scope, path: file, raw, settings: validate(file, substituted, warnings), trusted, fileDigests };
+  return { scope, path: file, raw, settings: validate(file, substituted, warnings, { text }), trusted, fileDigests };
 }
 
 export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
@@ -479,6 +578,7 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
     const project = await readSource(projectFile, "project", env, !!opts.configPath, warnings, secretValues, {
       folder: projectFolder(projectFile),
       trusted: opts.trustProject === true,
+      own: path.resolve(projectFile).toLowerCase() === path.resolve(globalSettingsPath(opts.dataDir)).toLowerCase(),
     });
     if (project) sources.push(project);
   }

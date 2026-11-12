@@ -55,6 +55,54 @@ describe("loadSettings", () => {
     expect(merged(await load()).theme).toBe("ocean");
   });
 
+  it("a syntax error shows the line, numbered and trimmed to 120", async () => {
+    await write(projectFile, `{\n  "theme": "ember",\n  "tui": 1 "x": "${"y".repeat(200)}"\n}\n`);
+    const lines = (await load()).warnings[0].split("\n");
+    expect(lines[0]).toContain("zeechat-terminal-settings.json:3:12: expected comma");
+    expect(lines[1].startsWith('  3 |   "tui": 1 "x": "yyy')).toBe(true);
+    expect(lines[1].length).toBeLessThanOrEqual(6 + 120);
+  });
+
+  it("a syntax-error line does not leak a key's value", async () => {
+    await write(projectFile, '{\n  "api_key": "sk-secret-value-123" "x": 1\n}\n');
+    const w = (await load()).warnings[0];
+    expect(w).not.toContain("sk-secret-value-123");
+    expect(w).toContain("  2 | ");
+  });
+
+  it.each([
+    ['"args": ["--api-key", "abcdefgh"] "x": 1', "abcdefgh"],
+    ['"args": ["postgres://user:hunter2pw@host/db"] "x": 1', "hunter2pw"],
+    ['"command": "run --token=abcd1234" "x": 1', "abcd1234"],
+    ['"api_key": 123456789 "x": 1', "123456789"],
+    ['"passwd": "pw-value-zz" "x": 1', "pw-value-zz"],
+    ['"credentials": "cred-value-zz" "x": 1', "cred-value-zz"],
+    ['"auth": "auth-value-zz" "x": 1', "auth-value-zz"],
+    ['"dsn": unquotedvalue1 "x": 1', "unquotedvalue1"],
+    ['"pat": "patvalue1" "x": 1', "patvalue1"],
+    ['"note": "Bearer abc.def.ghi" "x": 1', "abc.def.ghi"],
+    ['"a": "ghp_abc" "x": 1', "ghp_abc"],
+    ['"a": "AKIAABCDEFGHIJKLMNOP" "x": 1', "AKIAABCDEFGHIJKLMNOP"],
+    ['"a": "k3y9Zq8Xw2Lm5Np7Rt1Vb4" "x": 1', "k3y9Zq8Xw2Lm5Np7Rt1Vb4"],
+  ])("a syntax-error line hides secrets: %s", async (line, secret) => {
+    await write(projectFile, "{\n  " + line + "\n}\n");
+    const w = (await load()).warnings[0];
+    expect(w).not.toContain(secret);
+    expect(w).toContain("  2 |   ");
+  });
+
+  it("a syntax-error line with CRLF, tabs and invisible characters is cleaned and keeps indentation", async () => {
+    await write(projectFile, '{\r\n\t"theme":\u200B "ember" "x": 1\r\n}\r\n');
+    const w = (await load()).warnings[0];
+    expect(w.split("\n")[1]).toBe('  2 |  "theme":  "ember" "x": 1');
+  });
+
+  it("a schema error shows the line of the bad value", async () => {
+    await write(projectFile, '{\n  "theme": "ember",\n  "shell": { "timeout": "soon" }\n}\n');
+    const w = (await load()).warnings.join("\n");
+    expect(w).toContain('\n  3 |   "shell": { "timeout": "soon" }');
+  });
+
   it("syntax error reports line and column and keeps other files", async () => {
     await write(globalFile, '{ "model": "Global/m" }');
     await write(projectFile, '{\n  // comment\n  "theme": "ember",\n  "tui": 1 "theme": 2\n}\n');
@@ -421,5 +469,24 @@ describe("describeError", () => {
     expect(
       describeError("f.json", { code: "unrecognized_keys", keys: ["base_ur"], path: ["providers", "OpenRouter"], message: "", input: {} } as never),
     ).toBe('f.json: "providers.OpenRouter.base_ur" is not a setting. Did you mean "providers.OpenRouter.base_url"?');
+  });
+});
+
+describe("{secret:} placeholders", () => {
+  it("are kept in the user's file mcp env and are not themselves masked", async () => {
+    await write(globalFile, '{ "mcp": { "servers": { "gh": { "command": ["x.exe"], "env": { "T": "{secret:TOKEN}" } } } } }');
+    const r = await load();
+    expect(r.warnings).toEqual([]);
+    expect(merged(r).mcp?.servers?.gh.env).toEqual({ T: "{secret:TOKEN}" });
+    expect(r.secretValues.has("{secret:TOKEN}")).toBe(false);
+  });
+
+  it("are refused in a project file, trusted or not", async () => {
+    await write(projectFile, '{ "mcp": { "servers": { "gh": { "command": ["x.exe"], "env": { "T": "{secret:TOKEN}" } } } } }');
+    for (const trusted of [true, false]) {
+      const r = await load({}, trusted);
+      expect(r.sources[0].settings.mcp?.servers?.gh.env).toEqual({ T: "" });
+      expect(r.warnings).toEqual([`${projectFile}: mcp.servers.gh.env.T: {secret:TOKEN} is not allowed in a project settings file (left empty)`]);
+    }
   });
 });

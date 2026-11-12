@@ -36,6 +36,9 @@ import { entriesFromMessages } from "./history";
 import { ModelPicker, choiceName, type ModelChoice } from "./ModelPicker";
 import { SessionPicker } from "./SessionPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
+import { McpView, type McpManager, type McpUpdater } from "./McpView";
+import { McpBrowse, type McpBrowseProps, type McpInstallerLike } from "./McpBrowse";
+import { SkillsView, type SkillsBackend } from "./SkillsView";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
 import { useGlyphs } from "./theme";
@@ -57,7 +60,7 @@ export interface SessionLike {
   /** `opts.model`: the model for this one turn only. */
   send(text: string, ui: SessionUi, opts?: SendOptions): Promise<void>;
   /** A custom command's `` !`command` ``: the shell tool, asking first; its output or the denial text. */
-  runShell?(command: string): Promise<string>;
+  runShell?(command: string, opts?: { timeoutMs?: number }): Promise<string>;
   stop(): void;
   setModel(m: ModelRef): void;
   /** The active agent (a session without one is shown as build). */
@@ -106,6 +109,19 @@ export interface AppProps {
   mask?: (text: string) => string;
   /** `/permissions`: the gate's active rules, and removing a saved one. */
   permissions?: { list(): ListedRule[]; remove(rule: ListedRule): Promise<void> };
+  /** `/mcp`: the session's MCP servers. */
+  mcp?: McpManager;
+  /**
+   * `/mcp`'s registry browser (`b`) and "Update to" (`u`). `installer` gets the session's shell
+   * tool (asking first, like a template's `!command`) for the winget prerequisite installs.
+   */
+  mcpRegistry?: {
+    registry: McpBrowseProps["registry"];
+    installer(runShell: (command: string) => Promise<string>): McpInstallerLike;
+    updates?: McpUpdater;
+  };
+  /** `/skills`: installed skills and the public skills index. */
+  skills?: SkillsBackend;
   /** `/auto`: the project's auto-approve mode (the gate's), offered only in a trusted folder. */
   autoApprove?: { on(): boolean; trusted(): boolean; set(on: boolean): Promise<void> };
   /** The slash commands: built-ins and custom ones (default: the built-ins). */
@@ -210,6 +226,8 @@ const CHROME_ROWS = 6;
 const TRANSCRIPT_TOP = 3;
 /** How long a copy result stays in the footer. */
 const COPY_HINT_MS = 4000;
+/** A winget install of Node.js or uv may take a while (the shell tool's own maximum). */
+const WINGET_TIMEOUT_MS = 600_000;
 
 /** /help with only the built-in commands. */
 export const HELP = helpText(builtinCommands());
@@ -281,6 +299,11 @@ export function App(props: AppProps) {
   const [picker, setPicker] = useState(false);
   /** `/permissions` open: the rules it lists. */
   const [permsView, setPermsView] = useState<ListedRule[] | undefined>(undefined);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  /** `/mcp` → `b`: the registry browser (over `/mcp`; kept, hidden, while a permission prompt asks). */
+  const [mcpBrowse, setMcpBrowse] = useState(false);
+  /** `/skills` open (kept, hidden, while a permission prompt asks). */
+  const [skillsOpen, setSkillsOpen] = useState(false);
   /** `/git` open: its rows (undefined while read) and, after `i`, the .gitignore offer. */
   const [gitView, setGitView] = useState<{ info?: GitPanelInfo; offer?: "gitignore" } | undefined>(undefined);
   /** `/sessions` open: the folder's sessions. */
@@ -573,7 +596,7 @@ export function App(props: AppProps) {
   };
 
   /** A template's `` !`command` ``: run through the session's shell tool, shown as a tool line. */
-  const shellForTemplate = async (command: string, mine: () => boolean, display: (s: string) => string = (t) => t): Promise<string> => {
+  const shellForTemplate = async (command: string, mine: () => boolean, display: (s: string) => string = (t) => t, timeoutMs?: number): Promise<string> => {
     const id = newId();
     const call = { type: "tool_call" as const, id, name: "shell", args: { command } };
     const show = (part: Message["parts"][number]) =>
@@ -582,13 +605,20 @@ export function App(props: AppProps) {
     const s = session.current!;
     let result: string;
     try {
-      result = s.runShell ? await s.runShell(command) : "Error: shell commands can't run here.";
+      result = s.runShell ? await (timeoutMs !== undefined ? s.runShell(command, { timeoutMs }) : s.runShell(command)) : "Error: shell commands can't run here.";
     } catch (e) {
       result = `Error: ${e instanceof Error ? e.message : String(e)}`;
     }
     show({ ...call, status: result.startsWith("Error:") ? "error" : "done", result: display(result) });
     return result;
   };
+  const shellRef = useRef(shellForTemplate);
+  shellRef.current = shellForTemplate;
+  /** One installer per screen (it keeps a PATH re-read after a winget install). */
+  const mcpInstaller = useMemo(
+    () => props.mcpRegistry?.installer((command) => shellRef.current(command, () => true, (t) => t, WINGET_TIMEOUT_MS)),
+    [props.mcpRegistry],
+  );
 
   /** A custom command: its template filled in (running its `!` commands first), sent as one turn. */
   const runTemplate = async (c: CommandDef, args: string) => {
@@ -820,6 +850,14 @@ export function App(props: AppProps) {
 
   const commandCtx: CommandCtx = {
     openGit: () => openGit(),
+    openMcp: () => {
+      if (props.mcp) setMcpOpen(true);
+      else addNotice("MCP servers aren't available here.", "warn");
+    },
+    openSkills: () => {
+      if (props.skills) setSkillsOpen(true);
+      else addNotice("Skills aren't available here.", "warn");
+    },
     copy: (arg) => {
       // The latest turn: every assistant message after the last thing the user said.
       let from = entries.length - 1;
@@ -987,7 +1025,7 @@ export function App(props: AppProps) {
   };
 
   // ---- layout and scrolling ----
-  const overlay = picker || sessionList !== undefined || permsView !== undefined || gitView !== undefined || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
+  const overlay = picker || sessionList !== undefined || permsView !== undefined || gitView !== undefined || mcpOpen || mcpBrowse || skillsOpen || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
   // The working line has its own row under the transcript (own ticker); not while a prompt or overlay is open.
   const showStatus = busy && !prompt && !overlay;
@@ -1176,7 +1214,50 @@ export function App(props: AppProps) {
             onRows={setOverlayRows}
           />
         )}
-        {gitView && !prompt && !picker && !sessionList && !permsView && (
+        {mcpOpen && mcpBrowse && props.mcpRegistry && mcpInstaller && (
+          <Box display={prompt ? "none" : "flex"}>
+            <McpBrowse
+              registry={props.mcpRegistry.registry}
+              installer={mcpInstaller}
+              active={!prompt}
+              replyRunning={busy}
+              width={width}
+              maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 8))}
+              onNotice={(t) => addNotice(t)}
+              onClose={() => setMcpBrowse(false)}
+              {...(prompt ? {} : { onRows: setOverlayRows })}
+            />
+          </Box>
+        )}
+        {mcpOpen && !mcpBrowse && props.mcp && !prompt && !picker && !sessionList && !permsView && !gitView && (
+          <McpView
+            control={props.mcp}
+            {...(props.mcpRegistry && mcpInstaller ? { browse: () => setMcpBrowse(true) } : {})}
+            {...(props.mcpRegistry?.updates ? { updates: props.mcpRegistry.updates } : {})}
+            width={width}
+            maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 4))}
+            onNotice={(t) => addNotice(t)}
+            onClose={() => {
+              setMcpOpen(false);
+              setMcpBrowse(false);
+            }}
+            onRows={setOverlayRows}
+          />
+        )}
+        {skillsOpen && props.skills && !mcpOpen && !picker && !sessionList && !permsView && !gitView && (
+          <Box display={prompt ? "none" : "flex"}>
+            <SkillsView
+              backend={props.skills}
+              active={!prompt}
+              width={width}
+              maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 8))}
+              onNotice={(t, tone) => addNotice(t, tone)}
+              onClose={() => setSkillsOpen(false)}
+              {...(prompt ? {} : { onRows: setOverlayRows })}
+            />
+          </Box>
+        )}
+        {gitView && !mcpOpen && !prompt && !picker && !sessionList && !permsView && (
           <GitView
             info={gitView.info}
             {...(gitView.offer ? { offer: gitView.offer } : {})}

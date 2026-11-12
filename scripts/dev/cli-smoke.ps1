@@ -38,6 +38,43 @@
 #   6. /export: it asks like an edit (allow); `Exported to zeechat-<date>-mock-chat-title.md` and the file exists.
 #   7. /compact: "Compacted N earlier messages into a summary." (or "Nothing to compact yet." in a short session).
 #   8. /agent lists build, plan, reviewer; /agent reviewer switches (accent colour in the header).
+# Skills and /mcp smoke (manual; uses the REAL MCP Registry and GitHub, so it needs a network and counts
+# against GitHub's anonymous limit; run it with a scratch data dir, never the real one). After the steps above
+# set up the scratch folders (so a provider exists), start the built terminal with the scratch ZEECHAT_DATA_DIR
+# and the debug host. Node.js (npx) must be on the PATH for the MCP steps; winget is only used if it isn't.
+#   1. /mcp: the list shows the desktop servers (none in a scratch dir) and settings servers; "No MCP servers are
+#      set up." is right for a fresh dir. Esc closes.
+#   2. /mcp, then b, type `time` and Enter (3+ characters needed): results appear. Find mcp-server-time (a PyPI
+#      package: it needs uvx; if uv is missing, `w` offers `winget install astral-sh.uv ...` in an approval prompt;
+#      decline it to check that nothing runs, or accept and watch it re-read the PATH). Enter opens the details, `i`
+#      shows the warning (default Cancel: Enter backs out and installs nothing), then Install. The entry is added
+#      under mcp.servers in <data>\cli\zeechat-terminal-settings.json (comments kept) with the version pinned
+#      (`uvx ... ==<version>`); <data>\cli\mcp-registry.json records the registry name; the notice says
+#      "MCP changes reach the agent from the next /new." The server shows running with its tools.
+#   3. In /mcp: Enter on it shows state, tools and command; `s` stops it, `s` starts it, `r` restarts it. Try an
+#      entry that needs a secret (search `github`, an npm server with a token variable): the form masks the typed
+#      value, the settings file holds only {secret:VAR}, and the credential `zeechat-cli-mcp:<server>:<VAR>` exists
+#      in Credential Manager (delete it by hand afterwards). `d` then `y` removes an entry.
+#   4. Quit and start the terminal again (same scratch dir): the removed server is gone, the installed one starts
+#      by itself and shows running in /mcp.
+#   5. /skills: Installed is empty (or lists hand-made skills put in <data>\cli\skills\<name>\SKILL.md). Tab opens
+#      Browse: "Reading skills from <source>... n/N" progress, then the list with official/community marks.
+#      <data>\cli\skills-index.json is written. Reopen /skills: the list is instant (cached 24 h).
+#   6. Type a word (e.g. `pdf`) to search; Down, Enter reads a skill: description, source, licence, SKILL.md text
+#      and the file list scroll. Esc, then `i`: the exact warning text (official or community) shows, default Cancel.
+#      Choose Install. Installed now lists it (on); <data>\cli\skills\<name>\ exists and <data>\cli\skills.json
+#      records source, commit and file hashes. The notice says "Skill changes apply from the next /new."
+#   7. Space turns it off (settings file gains skills.disabled) and on again. `u` says it is up to date; edit a file
+#      in the skill's folder by hand, `u` again: the summary lists it as changed locally, `n` cancels. `d` then `y`
+#      removes the folder and the record.
+#   8. Browse, `l`, paste https://github.com/anthropics/skills/tree/main/skills/<a skill folder>: the official warning
+#      shows, install works. A link with `..` or a non-GitHub host is refused with a reason.
+#   9. Rate limit (optional): with `skills.github_token` unset, repeat Browse after deleting skills-index.json until
+#      "GitHub's limit for anonymous use was reached; try again in N minutes, or set skills.github_token" shows;
+#      already-indexed skills stay listed.
+#  10. Put "skills": {"sources": ["owner/repo"]} in a PROJECT settings file: the start notice says
+#      "skills.sources is ignored: it is read only from your own settings file." Put it in your own file and restart:
+#      that repository is indexed too.
 # -Check runs the parts that need no terminal (see the end of this file) and prints ok or FAIL per check.
 param([string]$Root = (Join-Path $env:TEMP "zeechat-cli-smoke"), [switch]$Round2, [switch]$Phase2, [switch]$Check)
 $ErrorActionPreference = "Stop"
