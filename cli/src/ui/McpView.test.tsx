@@ -227,7 +227,7 @@ describe("McpView follow-ups", () => {
 
 describe("McpView: update and robustness", () => {
   it("a settings server's details offer u: Update to <ver>, which applies it", async () => {
-    const updates = { check: vi.fn(async (n: string) => (n === "files" ? "2.0.0" : undefined)), apply: vi.fn(async () => {}) };
+    const updates = { check: vi.fn(async (n: string) => (n === "files" ? { version: "2.0.0" } : undefined)), apply: vi.fn(async () => {}) };
     const onNotice = vi.fn();
     const { stdin, lastFrame } = render(<McpView control={manager()} updates={updates} onNotice={onNotice} width={120} />);
     await tick(10);
@@ -268,5 +268,20 @@ describe("McpView: update and robustness", () => {
     await tick();
     expect(c.restart).toHaveBeenCalledTimes(2);
     expect(lastFrame()).not.toContain("still busy");
+  });
+});
+
+describe("McpView: an update that needs new settings", () => {
+  it("says it needs a reinstall and u does nothing", async () => {
+    const updates = { check: vi.fn(async () => ({ version: "3.0.0", needsReinstall: true })), apply: vi.fn() };
+    const { stdin, lastFrame } = render(<McpView control={manager()} updates={updates} width={160} />);
+    await tick(10);
+    stdin.write("\r");
+    await tick();
+    expect(lastFrame()).toContain("3.0.0 needs reinstall");
+    expect(lastFrame()).not.toContain("Update to");
+    stdin.write("u");
+    await tick();
+    expect(updates.apply).not.toHaveBeenCalled();
   });
 });

@@ -180,6 +180,30 @@ describe("McpControl", () => {
     await expect(fs.stat(userFile)).rejects.toThrow();
   });
 
+  it("setPath: a server without its own PATH gets it (and its program is found there); one with PATH keeps its own", async () => {
+    const fresh = path.join(tmp, "fresh");
+    await fs.mkdir(fresh);
+    await fs.writeFile(path.join(fresh, "only.exe"), "");
+    const c = control({ servers: { n: { command: ["only.exe"] }, own: { command: ["a.exe"], env: { Path: env.PATH! } } } });
+    expect((await c.start("n")).state).toBe("failed");
+    c.setPath(fresh);
+    expect((await c.start("n")).state).toBe("running");
+    await c.start("own");
+    const configs = fake.requests.filter((r) => r.cmd === "mcp_start").map((r) => (r.args as { config: { id: string; command: string; env: Record<string, string> } }).config);
+    const n = configs.find((x) => x.id === "settings:n")!;
+    expect(n.command).toBe(path.join(fresh, "only.exe"));
+    expect(n.env.PATH).toBe(fresh);
+    const own = configs.find((x) => x.id === "settings:own")!;
+    expect(own.env).toEqual({ Path: env.PATH });
+  });
+
+  it("nameTaken: set up already, or set by another settings file (any case)", () => {
+    const c = control({ servers: { a: { command: ["a.exe"] } } }, { changedBy: { Proj: "the project file" } });
+    expect(c.nameTaken("A")).toBe(true);
+    expect(c.nameTaken("proj")).toBe(true);
+    expect(c.nameTaken("free")).toBe(false);
+  });
+
   it("anyMcpServerToStart: shown desktop or enabled settings servers", () => {
     expect(anyMcpServerToStart(config(), {})).toBe(true);
     const none: LoadedConfig = { settings: normalizeSettings({}), providers: [] };

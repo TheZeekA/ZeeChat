@@ -178,6 +178,23 @@ export class McpControl {
   private unhookExit?: () => void;
   /** Notices from starts (a server's secrets not used, and why); each once. */
   readonly notices: string[] = [];
+  /** PATH for servers that don't set one (after a winget install); never written to settings. */
+  private pathOverride?: string;
+
+  /**
+   * Uses `path` as the PATH of every server started from now on whose env sets none (and for
+   * finding its program), for this run only: the user's settings file is not changed.
+   */
+  setPath(path: string): void {
+    this.pathOverride = path;
+  }
+
+  /** Whether a new settings server can't take this name (set up already, or set by another settings file). */
+  nameTaken(name: string): boolean {
+    const lower = name.toLowerCase();
+    if (this.entries.some((e) => e.name.toLowerCase() === lower)) return true;
+    return Object.keys(this.opts.changedBy ?? {}).some((k) => k.toLowerCase() === lower);
+  }
 
   private readonly opts: McpControlOptions;
 
@@ -382,6 +399,10 @@ export class McpControl {
     };
     try {
       const resolved = await this.envFor(e);
+      // A PATH re-read after a winget install (setPath) reaches a server that doesn't set its own.
+      if (this.pathOverride !== undefined && !Object.keys(resolved.env).some((k) => k.toLowerCase() === "path")) {
+        resolved.env = { ...resolved.env, PATH: this.pathOverride };
+      }
       values = resolved.values ?? [];
       if (values.length > 0) this.opts.onSecrets?.(values);
       if (gen !== e.gen) return undefined;

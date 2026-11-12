@@ -194,3 +194,30 @@ describe("McpBrowse", () => {
     expect(lastFrame()).toContain("answered 500");
   });
 });
+
+describe("McpBrowse: round 1 review", () => {
+  it("the warning shows the whole command and the env values before Install", async () => {
+    const { lastFrame, stdin } = render(<McpBrowse registry={registry().client} installer={installer()} onClose={() => {}} width={200} maxRows={12} />);
+    await openEntry(stdin, 1);
+    stdin.write("i");
+    await tick();
+    const f = lastFrame() ?? "";
+    expect(f).toContain("command  npx -y @example/quoted-mcp@2.1.0 serve --mode <--mode> <root_dir> [--log <--log>]");
+    expect(f).toContain("env      QUOTED_FIXED=on");
+    expect(f).toContain("env      QUOTED_API_KEY=<secret, asked next>");
+  });
+
+  it("while a reply runs, winget waits and says so", async () => {
+    const inst = installer({ findRunner: () => undefined, installRunner: vi.fn(() => new Promise<{ path?: string; message: string }>(() => {})) });
+    const { lastFrame, stdin, rerender } = render(<McpBrowse registry={registry().client} installer={inst} replyRunning onClose={() => {}} width={160} />);
+    await openEntry(stdin, 1);
+    stdin.write("i");
+    await tick();
+    stdin.write("w");
+    await tick();
+    expect(lastFrame()).toContain("Waiting for the reply to finish");
+    rerender(<McpBrowse registry={registry().client} installer={inst} replyRunning={false} onClose={() => {}} width={160} />);
+    await tick();
+    expect(lastFrame()).toContain("Installing Node.js");
+  });
+});
