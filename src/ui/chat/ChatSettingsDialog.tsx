@@ -100,7 +100,8 @@ export function ChatSettingsDialog() {
         if ((conv.systemPrompt ?? "") !== systemPrompt.trim()) await store.setSystemPrompt(conv.id, systemPrompt);
         await store.setParams(conv.id, next);
       } else {
-        useChat.getState().setDraft({ systemPrompt: systemPrompt.trim() || undefined, params: next });
+        // keep the draft's project (a new chat started from a project page)
+        useChat.getState().setDraft({ ...useChat.getState().draft, systemPrompt: systemPrompt.trim() || undefined, params: next });
       }
       close();
     } catch (e) {

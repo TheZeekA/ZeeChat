@@ -6,10 +6,11 @@ import { datetimeTool } from "./datetime";
 import { fetchUrlTool } from "./fetchUrl";
 import type { Tool, ToolContext, ToolRunResult } from "./types";
 import { webSearchTool } from "./webSearch";
+import { WORKSPACE_TOOLS } from "./workspaceFiles";
 
 export type { Tool, ToolContext, ToolRunResult } from "./types";
 
-export const BUILTIN_TOOLS: Tool[] = [webSearchTool, fetchUrlTool, datetimeTool, calculatorTool];
+export const BUILTIN_TOOLS: Tool[] = [webSearchTool, fetchUrlTool, datetimeTool, calculatorTool, ...WORKSPACE_TOOLS];
 
 const extra = new Map<string, Tool>();
 
@@ -26,13 +27,17 @@ export function allTools(): Tool[] {
   return [...BUILTIN_TOOLS, ...extra.values()];
 }
 
-export type BuiltinToolKey = "webSearch" | "fetchUrl" | "datetime" | "calculator";
+export type BuiltinToolKey = "webSearch" | "fetchUrl" | "datetime" | "calculator" | "workspace";
 
 export const BUILTIN_KEYS: Record<string, BuiltinToolKey> = {
   web_search: "webSearch",
   fetch_url: "fetchUrl",
   get_current_datetime: "datetime",
   calculator: "calculator",
+  create_file: "workspace",
+  edit_file: "workspace",
+  read_file: "workspace",
+  list_files: "workspace",
 };
 
 /** The global defaults as a full selection (MCP servers absent = on). */
@@ -43,6 +48,7 @@ export function defaultToolSelection(settings: Settings): Required<Omit<ToolSele
     fetchUrl: t.fetchUrl.enabled,
     datetime: t.datetime.enabled,
     calculator: t.calculator.enabled,
+    workspace: t.workspace.enabled,
     mcp: { ...(t.mcp ?? {}) },
   };
 }
@@ -53,16 +59,17 @@ export function isToolOn(settings: Settings, chat: ToolSelection | undefined, ke
   return chat?.mcp?.[key.mcp] ?? settings.tools.mcp?.[key.mcp] ?? true;
 }
 
-function isEnabled(tool: Tool, settings: Settings, chat: ToolSelection | undefined): boolean {
+function isEnabled(tool: Tool, settings: Settings, chat: ToolSelection | undefined, inProject = false): boolean {
   const key = BUILTIN_KEYS[tool.definition.name];
+  if (key === "workspace" && inProject && !tool.mcpServerId) return true;
   if (key && !tool.mcpServerId) return isToolOn(settings, chat, key);
   if (tool.mcpServerId) return isToolOn(settings, chat, { mcp: tool.mcpServerId });
   return true;
 }
 
-/** The tools sent with a request: global defaults overridden by the chat's own selection. */
-export function enabledTools(settings: Settings, chat?: ToolSelection): Tool[] {
-  return allTools().filter((t) => isEnabled(t, settings, chat));
+/** The tools sent with a request: global defaults overridden by the chat's own selection. In a project the file tools are always on. */
+export function enabledTools(settings: Settings, chat?: ToolSelection, opts?: { inProject?: boolean }): Tool[] {
+  return allTools().filter((t) => isEnabled(t, settings, chat, opts?.inProject));
 }
 
 export function findTool(name: string): Tool | undefined {

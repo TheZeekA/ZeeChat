@@ -42,14 +42,14 @@ When a local model isn't enough, add an API key for **OpenAI, Anthropic (Claude)
 
 > **Local models come first; the cloud is an option.** ZeeChat works fully without an internet connection or an API key. Hosted providers are optional add-ons.
 
-Version 2.0 goes further than a chat window. It adds the tools people who run local models actually need: a context meter, model-card presets, a model manager with GPU fit estimates, knowledge bases, side-by-side comparison, token confidence, branching, a raw-completion notebook and voice.
+Version 2.0 goes further than a chat window. It adds the tools people who run local models actually need: a context meter, model-card presets, a model manager with GPU fit estimates, knowledge bases, side-by-side comparison, token confidence, branching and voice.
 
 ### Who it's for
 
 - **Local LLM enthusiasts** who run Ollama, llama.cpp or LM Studio and want a polished desktop app instead of a browser tab or terminal.
 - **Privacy-conscious users and teams** who want to chat with sensitive documents (contracts, notes, code) without uploading them anywhere.
 - **Developers and tinkerers** who compare models and quants, tune samplers and want to see tokens/sec, prompt speed and cache hits on every reply.
-- **Writers** who want a distraction-free completion pad for base models and creative work.
+- **Writers and office workers** who want the model to hand back real files (Word, Excel, PowerPoint, PDF) instead of text to copy and paste.
 - **Anyone who's tired of juggling apps**, since one window covers every backend, local and hosted.
 
 ---
@@ -160,14 +160,6 @@ Available settings: context length, keep-alive, thinking level, temperature, top
 
 **Why it helps.** It's a quick way to choose a model for a task: your local 8B against a 27B, a new quant against the old one, or a local model against a frontier API, all on the same prompt.
 
-### Notebook (raw completion)
-
-<p align="center"><img src="docs/screenshots/notebook.png" alt="Notebook view: a story being continued by a model as plain text, with a generation settings panel and token speed in the footer" width="820"></p>
-
-**What it does.** A plain-text writing pad with no chat template. The model simply continues your text from the cursor (**Ctrl+Enter** or **Generate**), with full sampler control in a side panel and one-click **undo** of the last generation. Notebooks are saved in the sidebar alongside your chats. The **?** button explains how to get the most out of it.
-
-**Why it helps.** Base (non-instruct) models, fiction, and prompt-format experiments all work better as plain text continuation than as chat. You'd otherwise need a separate tool for this.
-
 ### Voice in and out
 
 <p align="center"><img src="docs/screenshots/voice.png" alt="Voice settings with a Whisper server URL, endpoint style, model and language, plus a read-aloud section" width="720"></p>
@@ -210,6 +202,7 @@ Give any tool-capable model (local or hosted) access to built-in tools:
 - **Web search** (DuckDuckGo out of the box with no key; Brave, Tavily or a self-hosted **SearXNG** also supported)
 - **Read web pages** (fetches a URL and hands the model the readable text)
 - **Calculator** and **date & time**
+- **Workspace files** (create, edit, read and list documents in your Workspace folder; see below)
 
 Tool calls show as compact cards you can expand to see exactly what the model asked for and what came back. Settings → Tools sets the defaults for new chats.
 
@@ -224,6 +217,30 @@ Attach files by picking, **dragging and dropping**, or **pasting**. Text is extr
 Supported: **PDF, DOCX**, plain text and Markdown, CSV/JSON/XML/YAML/HTML, logs, and source code in 20+ languages. **Images** (PNG, JPG, GIF, WebP) go to vision-capable models.
 
 <p align="center"><img src="docs/screenshots/documents.png" alt="Summarising an attached Markdown file into a table of action items with a local model" width="820"></p>
+
+### Workspace: files the model makes for you
+
+Ask for a report, a letter, a spreadsheet, a slide deck or a chart and a tool-capable model saves a real file to your **Workspace** folder, `Documents\ZeeChat Workspace`. The chat shows a card for it: click the name to open the file in its usual Windows app, or **Show in Workspace** to find it in the list.
+
+- **Formats:** **PDF** and **Word** (`.docx`) from Markdown, **Excel** (`.xlsx`) with real sheets and numbers, **PowerPoint** (`.pptx`) with title, bullet, two-column, table and picture slides, **PNG** and **SVG** images, and plain text files (`.md`, `.txt`, `.csv`, `.html`, `.json` or code). The model never writes binary; ZeeChat builds the file on your PC.
+- **Never overwrites by surprise.** A new file with a taken name gets ` (2)`. When the model edits a file it made, it's updated in place; if you changed the file yourself (in Word, say), your version is left alone and the model's changes are saved as `<name> (edited)`.
+- **The Workspace page** (top of the sidebar) lists every file with its project, date and size. Search, filter by project or type, sort, and use the **…** menu to open, show in Explorer, rename, jump to the chat that made it, or delete (to the Recycle Bin).
+- The files are ordinary files on disk, so you can open, copy, back up or sync the folder however you like.
+
+Turn it on or off under **Settings → Tools → Workspace files** (it gives the model `create_file`, `edit_file`, `read_file` and `list_files`).
+
+<p align="center"><img src="docs/screenshots/workspace.png" alt="Workspace page listing generated files (a PDF, Word documents, an Excel workbook, a PowerPoint deck and a PNG chart) with their project, date and size, one marked as edited outside ZeeChat" width="820"></p>
+
+### Projects
+
+A **project** is a folder in your Workspace plus the chats that work in it. Create one with **+** next to **Projects** in the sidebar, then **Add files** (or drag files onto the project page) and start a **New chat** from there.
+
+- **The model knows the project's files.** Each message in a project chat comes with a list of the project's files, and small text files (and documents ZeeChat made) are included in full, so you can ask "summarise the brief" without attaching anything. Larger files are read on demand with `read_file`.
+- **Files land in the project.** Anything the model creates in a project chat is saved in that project's folder, and the card says *Saved to project …*. Project chats can only read and write their own project's files.
+- **Tidy history.** Project chats live on the project page instead of the sidebar history; Ctrl+K search and export still include them.
+- Rename a project (its folder is renamed too), open its folder, or delete it (its chats are deleted and the folder goes to the Recycle Bin). If the folder is moved or deleted outside ZeeChat, the project page says so and offers **Recreate folder**.
+
+<p align="center"><img src="docs/screenshots/project.png" alt="Project page for 'The Report' with its chat and four files: an Excel workbook, a Word document, a PDF report and the Markdown brief that was added" width="820"></p>
 
 ### Extend it with MCP servers
 
@@ -417,6 +434,7 @@ The terminal reads an optional settings file (JSON with comments) so you can set
 - **With a local provider, your prompts, replies, attachments and knowledge bases stay on your machine.** Requests go to `localhost` (or whatever server you point it at on your network).
 - **Network traffic only happens when you ask for it**: when you use a hosted provider, or when a model calls the web search / read page tools. You can switch those tools off per chat or in Settings.
 - **Your data is a file you own**: `%APPDATA%\com.zeechat.app\zeechat.db` (SQLite). Back it up, move it, or delete it.
+- **Files the model makes are ordinary files** in `Documents\ZeeChat Workspace`, one folder per project. ZeeChat's database only indexes them.
 - **API keys** are stored in Windows Credential Manager, not in the database or config files.
 
 ---
@@ -432,7 +450,6 @@ The terminal reads an optional settings file (JSON with comments) so you can set
 | Ctrl+, | Settings |
 | Esc | Stop generating |
 | Ctrl+Shift+C | Copy the last reply |
-| Ctrl+Enter (notebook) | Continue from the cursor |
 
 ---
 

@@ -67,6 +67,21 @@ test("arrow keys move the selection and Enter opens the hit; Escape closes", asy
   expect(useUi.getState().searchOpen).toBe(false);
 });
 
+test("a hit for a project chat opens it in the chat view, and its project is the highlighted one", async () => {
+  useConversations.setState({
+    items: [{ id: "c2", title: "Trip", createdAt: 1, updatedAt: 1, providerId: "p", modelId: "m", pinned: false, archived: false, projectId: "p1" }],
+  });
+  useUi.setState({ view: "project", activeProjectId: "p1" });
+  render(<SearchPalette />);
+  const input = screen.getByRole("searchbox", { name: /search chats/i });
+  fireEvent.change(input, { target: { value: "trip" } });
+  await settle();
+  fireEvent.click(screen.getByRole("option", { name: /Trip/ }));
+  expect(useChat.getState().activeId).toBe("c2");
+  expect(useUi.getState().view).toBe("chat");
+  expect(useConversations.getState().items.find((c) => c.id === useChat.getState().activeId)?.projectId).toBe("p1");
+});
+
 test("empty query shows a hint instead of searching", async () => {
   render(<SearchPalette />);
   await settle(200);

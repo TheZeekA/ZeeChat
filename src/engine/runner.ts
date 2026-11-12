@@ -809,7 +809,12 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         const tool = tools.find((t) => t.definition.name === c.name);
         const execute = async (): Promise<CallOutcome> => {
           const t0 = now();
-          const r = await executeTool(tool, c.name, c.args, { settings: deps.settings, signal: deps.signal, callId: c.id });
+          const r = await executeTool(tool, c.name, c.args, {
+            settings: deps.settings,
+            signal: deps.signal,
+            callId: c.id,
+            conversation: { id: deps.conv.id, projectId: deps.conv.projectId },
+          });
           guard.record(c.name, c.args, r);
           return { ...r, decision: d.retry ? "retry" : "run", ms: now() - t0 };
         };

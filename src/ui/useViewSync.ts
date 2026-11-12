@@ -1,5 +1,5 @@
 // Switches the main area back to the chat whenever a chat is opened or a new one started (sidebar,
-// search palette, Ctrl+N) while a notebook is showing.
+// search palette, Ctrl+N) while another main view is showing.
 
 import { useEffect } from "react";
 import { useChat } from "../stores/chat";

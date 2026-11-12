@@ -1,13 +1,13 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, PanelLeft, Search, Settings, SquarePen } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderOpen, PanelLeft, Search, Settings, SquarePen } from "lucide-react";
 import { groupConversations } from "../../lib/dates";
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
 import { useUi } from "../../stores/ui";
 import { Button } from "../common/Button";
-import { NotebookSection } from "../notebook/NotebookSection";
 import { Tooltip } from "../common/Tooltip";
 import { SidebarItem } from "./SidebarItem";
+import { ProjectsSection } from "../projects/ProjectsSection";
 import type { Conversation } from "../../engine/types";
 import { cn } from "../../lib/cn";
 
@@ -19,8 +19,12 @@ export function Sidebar({ onExport }: SidebarProps) {
   const items = useConversations((s) => s.items);
   const activeId = useChat((s) => s.activeId);
   const ui = useUi();
-  const groups = useMemo(() => groupConversations(items.filter((c) => !c.archived)), [items]);
-  const archived = useMemo(() => items.filter((c) => c.archived), [items]);
+  // A chat row is highlighted only while the chat itself shows (not the Workspace or a project page).
+  const shownChatId = ui.view === "chat" ? activeId : null;
+  // Project chats live on their project's page, never in the history.
+  const general = useMemo(() => items.filter((c) => !c.projectId), [items]);
+  const groups = useMemo(() => groupConversations(general.filter((c) => !c.archived)), [general]);
+  const archived = useMemo(() => general.filter((c) => c.archived), [general]);
   const [showArchived, setShowArchived] = useState(false);
 
   return (
@@ -53,8 +57,24 @@ export function Sidebar({ onExport }: SidebarProps) {
           </div>
         </div>
 
+        <div className="px-2 pt-1">
+          <button
+            type="button"
+            aria-current={ui.view === "workspace" ? "page" : undefined}
+            onClick={() => ui.openWorkspace()}
+            className={cn(
+              "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-primary transition-colors",
+              ui.view === "workspace" ? "bg-active" : "hover:bg-hover",
+            )}
+          >
+            <FolderOpen className="h-4 w-4" />
+            Workspace
+          </button>
+        </div>
+
+        <ProjectsSection />
+
         <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label="Chat history">
-          <NotebookSection />
           {groups.length === 0 && archived.length === 0 && (
             <p className="px-2.5 py-6 text-center text-xs text-tertiary">Your chats will appear here.</p>
           )}
@@ -63,7 +83,7 @@ export function Sidebar({ onExport }: SidebarProps) {
               <h3 className="px-2.5 pb-1.5 text-xs font-semibold text-tertiary">{g.label}</h3>
               <ul className="flex flex-col gap-0.5">
                 {g.items.map((c) => (
-                  <SidebarItem key={c.id} conversation={c} active={c.id === activeId} onExport={onExport} />
+                  <SidebarItem key={c.id} conversation={c} active={c.id === shownChatId} onExport={onExport} />
                 ))}
               </ul>
             </div>
@@ -82,7 +102,7 @@ export function Sidebar({ onExport }: SidebarProps) {
               {showArchived && (
                 <ul className="flex flex-col gap-0.5">
                   {archived.map((c) => (
-                    <SidebarItem key={c.id} conversation={c} active={c.id === activeId} onExport={onExport} />
+                    <SidebarItem key={c.id} conversation={c} active={c.id === shownChatId} onExport={onExport} />
                   ))}
                 </ul>
               )}

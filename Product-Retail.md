@@ -87,6 +87,7 @@ Add your own key for **OpenAI, Claude, Gemini, OpenRouter, Groq, Mistral, DeepSe
 - ✅ **Reasoning models** with a tidy, collapsible *Thought for…* block and a **Think** control (off / on / low / medium / high)
 - ✅ **Web search and page reading**, even on local models (DuckDuckGo built in, no key needed)
 - ✅ **Chat with files**: drag in PDFs, Word documents, CSV files, code and images
+- ✅ **Get files back**: Word, Excel, PowerPoint, PDF and images saved to your Workspace, grouped into projects
 - ✅ **Searchable history** with Ctrl+K full-text search, pinning, archiving and export to Markdown or JSON
 - ✅ **Edit, regenerate and branch** without losing a single version
 - ✅ **Voice input and read-aloud**
@@ -104,6 +105,28 @@ Add your own key for **OpenAI, Claude, Gemini, OpenRouter, Groq, Mistral, DeepSe
 Build a **knowledge base** from your PDFs, Word files, notes and code. ZeeChat indexes them **on your own PC** and finds the right passages for every question. Answers come with **numbered citations and a source list**, so you can check every claim against the original.
 
 **Good for:** staff handbooks, contracts, research papers, product manuals, meeting notes, codebases. It's useful anywhere you need answers from documents you'd rather not upload to a cloud service.
+
+---
+
+<p align="center">
+  <img src="docs/screenshots/workspace.png" alt="The Workspace: reports, spreadsheets, slide decks and charts the model made, saved as real files" width="820">
+</p>
+
+### 📂 Real files, made for you
+Ask for a report, a letter, a budget or a slide deck and ZeeChat saves a **real Word, Excel, PowerPoint, PDF or image file** to your Documents folder, ready to open, print or email. Every file appears in the **Workspace**, where you can search, open and tidy them. Ask the model to change a file and it updates it; if you've already edited it yourself, your version is kept safe and the changes go into a new copy.
+
+**Good for:** reports, letters, quotes, budgets, rosters, presentations and charts, made with a model on your own PC.
+
+---
+
+<p align="center">
+  <img src="docs/screenshots/project.png" alt="A project with its chats and files in one place" width="820">
+</p>
+
+### 🗂️ Projects keep work together
+Group a piece of work into a **project**: its files and its chats in one place. Add your notes, briefs or spreadsheets and every chat in the project already knows what's in them. Anything the model makes is saved straight into the project's folder, so nothing gets lost in a long chat history.
+
+**Good for:** a client job, a grant application, a school assignment or a house renovation, anything with several documents and many conversations.
 
 ---
 
@@ -167,15 +190,6 @@ See **how sure the model was about every word**. Uncertain words light up, so yo
 
 ---
 
-<p align="center">
-  <img src="docs/marketing/feature-notebook.png" alt="Notebook: a writing pad for raw completion" width="100%">
-</p>
-
-### ✍️ Notebook for writers and tinkerers
-A plain-text pad with no chat template. The model just keeps writing from your cursor. It's ideal for fiction, base models and prompt experiments, with full sampler control and one-click undo.
-
----
-
 ### 🔧 And much more under the hood
 
 | Feature | What it gives you |
@@ -220,7 +234,7 @@ A plain-text pad with no chat template. The model just keeps writing from your c
 - 🏠 **Home users** who want a private AI assistant without a monthly bill.
 - 💼 **Professionals and small businesses** handling confidential material (legal, medical, HR, finance) who can't paste it into a cloud chatbot.
 - 👩‍💻 **Developers** who want a coding assistant that runs locally and a quick way to compare models.
-- ✍️ **Writers and creatives** who want a distraction-free writing pad and the freedom to choose their own models.
+- ✍️ **Writers and office workers** who want finished Word, Excel, PowerPoint and PDF files, not text to copy and paste, and the freedom to choose their own models.
 - 🎮 **PC enthusiasts** who already have a capable GPU and want to put it to work.
 - 🎓 **Students and educators** exploring how AI models actually work: probabilities, sampling, context and reasoning.
 

@@ -18,7 +18,7 @@ import { endReasoning } from "../../../src/engine/providers/openai";
 import { runTurn, type LiveState, type RunnerDeps } from "../../../src/engine/runner";
 import { summarizeMessages } from "../../../src/engine/summarize";
 import { cleanTitle, fallbackTitle, generateTitle } from "../../../src/engine/title";
-import { enabledTools } from "../../../src/engine/tools/registry";
+import { BUILTIN_KEYS, enabledTools } from "../../../src/engine/tools/registry";
 import type { Tool } from "../../../src/engine/tools/types";
 import type { ContextSummary, Conversation, Message, Part, ProviderAdapter, ProviderConfig, ProviderKind } from "../../../src/engine/types";
 import { builtinAgents, primaryAgents, type AgentDef } from "../agents/registry";
@@ -1075,7 +1075,10 @@ export class AgentSession {
    * agent's `tools` switches tools off (never on: a switch can't give plan back `edit`).
    */
   private tools(agent: AgentDef = this.agent): Tool[] {
-    const extra = enabledTools(this.opts.config.settings).map((t) =>
+    // The Workspace file tools need the desktop app (the host serves no workspace_* commands); the
+    // terminal has its own file tools.
+    const desktop = enabledTools(this.opts.config.settings).filter((t) => t.mcpServerId || BUILTIN_KEYS[t.definition.name] !== "workspace");
+    const extra = desktop.map((t) =>
       t.mcpServerId ? this.askFirst(t) : WEB_SUBJECT[t.definition.name] ? this.checkFirst(t, WEB_SUBJECT[t.definition.name]) : t,
     );
     let all = [...this.baseTools, ...extra];

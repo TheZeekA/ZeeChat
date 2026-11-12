@@ -111,6 +111,13 @@ export function ToolsTab() {
         <Row label="Calculator" hint="calculator: precise arithmetic without guessing." htmlFor="tool-calc">
           <Switch id="tool-calc" label="Calculator" checked={tools.calculator.enabled} onChange={(v) => void update({ tools: { calculator: { enabled: v } } })} />
         </Row>
+        <Row
+          label="Workspace files"
+          hint="create_file, edit_file, read_file, list_files: the model can make documents, spreadsheets, slides and images in your Workspace folder."
+          htmlFor="tool-workspace"
+        >
+          <Switch id="tool-workspace" label="Workspace files" checked={tools.workspace.enabled} onChange={(v) => void update({ tools: { workspace: { enabled: v } } })} />
+        </Row>
       </Section>
       <p className="text-xs text-tertiary">These are the defaults for new chats. Tools are only sent to models that support function calling. The Tools button in the composer switches them for one chat (and can save that choice as the default).</p>
     </div>

@@ -259,6 +259,14 @@ test("tools receive the turn signal and call id", async () => {
   expect(calls[0].ctx.signal).toBe(signal);
   expect(calls[0].ctx.callId).toBe("call_42");
   expect(calls[0].ctx.settings).toBe(DEFAULT_SETTINGS);
+  expect(calls[0].ctx.conversation).toEqual({ id: conv.id, projectId: undefined });
+});
+
+test("tools learn the chat's project (file tools are confined to it)", async () => {
+  const { tool, calls } = recordingTool();
+  const adapter = fakeAdapter([callTool("c1", '{"path":"a.ts"}'), answer("ok")]);
+  await runTurn(makeDeps(adapter, { tools: [tool], conv: { ...conv, projectId: "p1" } }));
+  expect(calls[0].ctx.conversation).toEqual({ id: conv.id, projectId: "p1" });
 });
 
 // ---- in-turn pruning and context-overflow retry -------------------------------------
