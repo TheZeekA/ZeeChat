@@ -113,7 +113,7 @@ pub fn sanitize_name(name: &str) -> AppResult<String> {
 
 /// Validates one path segment lexically. Rejects rather than repairs: a path that needs fixing
 /// here is either hostile or ambiguous.
-fn check_segment(seg: &str, whole: &str) -> AppResult<()> {
+pub(crate) fn check_segment(seg: &str, whole: &str) -> AppResult<()> {
     let bad = |why: &str| Err(AppError::io(format!("invalid Workspace path \"{whole}\": {why}")));
     if seg.is_empty() {
         return bad("empty path segment");
@@ -243,7 +243,7 @@ fn get_row(db: &Db, rel: &str) -> AppResult<Option<WsFile>> {
     })
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
@@ -345,7 +345,7 @@ fn sync_row(db: &Db, file: WsFile, full: &Path) -> AppResult<WsFile> {
 
 /// Sharing violations (the file is open in Word/Excel) and permission errors get a message the
 /// model and user can act on.
-fn map_write_err(name: &str, e: std::io::Error) -> AppError {
+pub(crate) fn map_write_err(name: &str, e: std::io::Error) -> AppError {
     // 32 = ERROR_SHARING_VIOLATION, 33 = ERROR_LOCK_VIOLATION
     if e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(32) | Some(33)) {
         AppError::io(format!("{name} is open in another app; close it and try again"))
@@ -525,7 +525,7 @@ pub fn list_files(db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFile>> {
 // ---- commands -------------------------------------------------------------
 
 /// Runs disk work off the async runtime with the Workspace root (recreated if deleted) and the DB.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     app: tauri::AppHandle,
     f: impl FnOnce(&Path, &Db) -> AppResult<T> + Send + 'static,
 ) -> AppResult<T> {
