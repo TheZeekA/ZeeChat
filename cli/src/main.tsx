@@ -11,7 +11,8 @@ import path from "node:path";
 import { render, type Instance } from "ink";
 import { ready as yogaReady } from "yoga-layout";
 import { contextLimitFor } from "../../src/engine/params";
-import { hasMcpServers, serversChangedByOthers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
+import { serversChangedByOthers, stopMcp, type McpSettings } from "./agent/mcp";
+import { McpControl } from "./mcp/control";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE, type Args } from "./args";
 import { checkDefaultAgent, loadAgents } from "./agents/registry";
@@ -313,6 +314,8 @@ async function main(argv: string[]): Promise<number> {
   const sessions = new Set<AgentSession>();
   let mcpConfig: LoadedConfig | undefined;
   let mcpSettings: McpSettings;
+  /** Every MCP server of the session, including ones `/mcp` adds later: all stopped on exit. */
+  let mcpControl: McpControl | undefined;
   let app: Instance | undefined;
   let exiting: Promise<number> | undefined;
   const shutdown = (code: number, message?: string): Promise<number> => {
@@ -328,7 +331,8 @@ async function main(argv: string[]): Promise<number> {
       if (message) process.stderr.write(seenSecrets.mask(message) + "\n");
       const cleanup = (async () => {
         await Promise.all([...sessions].map((s) => s.dispose().catch(() => {})));
-        if (mcpConfig) await stopMcp(mcpConfig, mcpSettings).catch(() => {});
+        if (mcpControl) await mcpControl.stopAll().catch(() => {});
+        else if (mcpConfig) await stopMcp(mcpConfig, mcpSettings).catch(() => {});
         await host.stop().catch(() => {});
       })();
       await Promise.race([cleanup, delay(EXIT_TIMEOUT_MS)]);
@@ -603,14 +607,16 @@ async function main(argv: string[]): Promise<number> {
     seenSecrets.add(values);
     for (const s of sessions) s.addSecrets(values);
   };
-  const mcpStart = hasMcpServers(config, settings.mcp)
-    ? startMcp(config, settings.mcp, process.env, {
-        onSecrets: onMcpSecrets,
-        changedBy: serversChangedByOthers(loadedSettings),
-        userFile: globalSettingsPath(dataDir),
-        mask: masked,
-      })
-    : undefined;
+  mcpControl = new McpControl({
+    config,
+    settings: settings.mcp,
+    processEnv: process.env,
+    onSecrets: onMcpSecrets,
+    changedBy: serversChangedByOthers(loadedSettings),
+    userFile: globalSettingsPath(dataDir),
+    mask: masked,
+  });
+  const mcpStart = mcpControl.hasServers() ? mcpControl.startAll() : undefined;
   const laterNotices = mcpStart?.then((r) => [...r.notices.map(masked), ...r.errors.map((e) => masked(`An MCP server didn't start: ${e}`))]);
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
 

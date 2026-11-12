@@ -9,7 +9,7 @@ import { markMcpServerExited, mcpToolsFor } from "../../../src/engine/tools/mcp"
 import type { LoadedConfig } from "../config/load";
 import { HostClient } from "../host/client";
 import { createFakeHost, type FakeHost, type FakeRequest } from "../host/fakeHost";
-import { McpControl, type McpControlOptions } from "./control";
+import { anyMcpServerToStart, failureReason, McpControl, type McpControlOptions } from "./control";
 
 let tmp: string;
 let fake: FakeHost;
@@ -18,6 +18,8 @@ let stored: Record<string, string>;
 /** mcp_start requests held back (never answered unless a test does). */
 let held: FakeRequest[];
 let userFile: string;
+/** The host never answers mcp_stop. */
+let stopHangs: boolean;
 let env: NodeJS.ProcessEnv;
 
 const STDERR = Array.from({ length: 10 }, (_, i) => `stderr line ${i + 1}`).join("\n");
@@ -26,6 +28,7 @@ beforeEach(async () => {
   tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "zc-mcpctl-")));
   stored = {};
   held = [];
+  stopHangs = false;
   fake = createFakeHost((req, h) => {
     if (req.cmd === "mcp_start") {
       const id = (req.args as { config: { id: string } }).config.id;
@@ -33,7 +36,7 @@ beforeEach(async () => {
       if (id === "settings:crash") return h.fail(req.id, "mcp", `Could not start \`crash.exe\`: exited (exit code 1): token sekrit-value-42\n${STDERR}`);
       return h.reply(req.id, [{ name: "lookup", description: "Look up", parameters: { type: "object", properties: {} } }]);
     }
-    if (req.cmd === "mcp_stop") return h.reply(req.id, null);
+    if (req.cmd === "mcp_stop") return stopHangs ? undefined : h.reply(req.id, null);
     if (req.cmd === "get_secret") return h.reply(req.id, stored[String(req.args.key)] ?? null);
     h.fail(req.id, "unknown", req.cmd);
   });
@@ -115,6 +118,73 @@ describe("McpControl", () => {
     expect(s.reason).toContain("stderr line 6");
     expect(s.reason).not.toContain("stderr line 5\n");
     expect(s.reason).not.toMatch(/stderr line 5$/m);
+  });
+
+  it("masks before cutting long lines, so a secret across the cut leaves no visible prefix", () => {
+    const secret = "ghp_straddling_secret_value_0123456789";
+    const line = `${"x".repeat(290)}${secret} tail`;
+    const mask = (t: string) => t.split(secret).join("••••");
+    const r = failureReason(`Could not start\n${line}`, mask);
+    expect(r).not.toContain("ghp_");
+    expect(r).not.toContain(secret.slice(0, 10));
+  });
+
+  it("a server exiting on its own with a long secret line: reason masked before the cut", async () => {
+    const secret = "ghp_straddling_secret_value_0123456789";
+    const c = control({ servers: { a: { command: ["a.exe"] } } }, { mask: (t) => t.split(secret).join("••••") });
+    await c.start("a");
+    markMcpServerExited("settings:a", `stopped unexpectedly: ${"y".repeat(285)}${secret}`);
+    expect(status(c, "a")?.reason).not.toContain("ghp_");
+  });
+
+  it("errors for the one-line notice are one line", async () => {
+    const c = control({ servers: { crash: { command: ["crash.exe"] } } });
+    const r = await c.startAll();
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).not.toContain("\n");
+    expect(r.errors[0]).toContain("stderr line 10");
+  });
+
+  it("a stop the host never answers can't hang restart, stop or stopAll", async () => {
+    const c = control({ servers: { a: { command: ["a.exe"] } } }, { stopTimeoutMs: 40 });
+    await c.start("a");
+    stopHangs = true;
+    const t0 = Date.now();
+    await c.restart("a");
+    expect(status(c, "a")?.state).toBe("running");
+    await c.stop("a");
+    expect(status(c, "a")?.state).toBe("off");
+    await c.stopAll();
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+
+  it("stopAll stops servers added after the control was created", async () => {
+    const c = control({});
+    await c.add("later", { command: ["a.exe"] });
+    await c.start("later");
+    await c.stopAll();
+    expect(stops()).toContain("settings:later");
+    expect(mcpToolsFor("settings:later")).toEqual([]);
+    expect(status(c, "later")?.state).toBe("off");
+  });
+
+  it("add refuses bad names and commands, and a name another settings source changes", async () => {
+    const c = control({}, { changedBy: { proj: "C:\\p\\.zeechat\\settings.json" } });
+    await expect(c.add("bad name", { command: ["a.exe"] })).rejects.toThrow(/can't be a server name/);
+    await expect(c.add('q"x', { command: ["a.exe"] })).rejects.toThrow(/can't be a server name/);
+    await expect(c.add("ok", { command: [] })).rejects.toThrow(/command/);
+    await expect(c.add("ok", { command: [1 as unknown as string] })).rejects.toThrow(/command/);
+    await expect(c.add("ok", { command: ["a.exe"], env: { A: 1 as unknown as string } })).rejects.toThrow(/env/);
+    await expect(c.add("proj", { command: ["a.exe"] })).rejects.toThrow(/C:\\p\\\.zeechat\\settings\.json/);
+    await expect(control({}, { changedBy: undefined }).add("x", { command: ["a.exe"] })).rejects.toThrow(/other than your own/);
+    await expect(fs.stat(userFile)).rejects.toThrow();
+  });
+
+  it("anyMcpServerToStart: shown desktop or enabled settings servers", () => {
+    expect(anyMcpServerToStart(config(), {})).toBe(true);
+    const none: LoadedConfig = { settings: normalizeSettings({}), providers: [] };
+    expect(anyMcpServerToStart(none, { servers: { a: { command: ["a.exe"], enabled: false } } })).toBe(false);
+    expect(anyMcpServerToStart(config(), { disabled: ["desk"] })).toBe(false);
   });
 
   it("restarting one server leaves the others running", async () => {

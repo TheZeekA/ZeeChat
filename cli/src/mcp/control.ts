@@ -81,8 +81,23 @@ async function listenForExits(): Promise<void> {
   }
 }
 
-const hiddenBy = (disabled: readonly string[] | undefined, s: { id: string; name: string }) =>
+/** Whether settings `mcp.disabled` hides this desktop server (by id or name, any case). */
+export const hiddenBy = (disabled: readonly string[] | undefined, s: { id: string; name: string }) =>
   (disabled ?? []).some((d) => d.toLowerCase() === s.id.toLowerCase() || d.toLowerCase() === s.name.toLowerCase());
+
+/** Enabled desktop servers that `mcp.disabled` doesn't hide. */
+export const shownDesktopServers = (config: LoadedConfig, settings: McpSettings): McpServerConfig[] =>
+  (config.settings.mcpServers ?? []).filter((s) => s.enabled && !hiddenBy(settings?.disabled, s));
+
+/** Whether there is any server to start (no control is created, so nothing is hooked). */
+export const anyMcpServerToStart = (config: LoadedConfig, settings: McpSettings): boolean =>
+  shownDesktopServers(config, settings).length > 0 || Object.values(settings?.servers ?? {}).some((s) => s.enabled !== false);
+
+/** A settings server name ZeeChat writes (the registry install sanitises to this). */
+const SERVER_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** How long a stop may take before ZeeChat moves on (the UI never waits longer on one server). */
+export const STOP_TIMEOUT_MS = 5_000;
 
 /**
  * A server's program as an absolute path (ruling R19), or undefined when it is not found. The host
@@ -101,9 +116,12 @@ export function resolveMcpCommand(command: string, serverEnv: Record<string, str
   return findProgram(c, lookup);
 }
 
-/** The start error with at most its first line and the last 5 lines after it, cleaned. */
-export function failureReason(message: string): string {
-  const lines = message
+/**
+ * The start error with at most its first line and the last 5 lines after it, cleaned. `mask` runs
+ * on the whole text first, so a secret is never cut in two by the line cap and left half visible.
+ */
+export function failureReason(message: string, mask: (text: string) => string = (t) => t): string {
+  const lines = mask(message)
     .split(/\r?\n/)
     .map((l) => l.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "").trimEnd())
     .filter((l) => l.trim() !== "")
@@ -149,12 +167,15 @@ export interface McpControlOptions {
   onSecrets?: (values: string[]) => void;
   /** Masks the session's known secrets in reasons and commands. */
   mask?: (text: string) => string;
+  /** How long one stop may take before moving on (default `STOP_TIMEOUT_MS`). */
+  stopTimeoutMs?: number;
 }
 
 export class McpControl {
   private readonly entries: Entry[] = [];
   private readonly listeners = new Set<() => void>();
-  private readonly unhookExit: () => void;
+  /** The exit listener, hooked on the first start (so a control that starts nothing holds none). */
+  private unhookExit?: () => void;
   /** Notices from starts (a server's secrets not used, and why); each once. */
   readonly notices: string[] = [];
 
@@ -179,13 +200,30 @@ export class McpControl {
       });
     }
     for (const [name, s] of Object.entries(opts.settings?.servers ?? {})) this.entries.push(this.settingsEntry(name, s));
-    this.unhookExit = onMcpServerExit((id, message) => {
+  }
+
+  /** Watches for servers exiting on their own (once), and wires the host's exit event. */
+  private async hook(): Promise<void> {
+    this.unhookExit ??= onMcpServerExit((id, message) => {
       const e = this.entries.find((x) => x.id === id);
       if (!e || e.state !== "running") return;
       e.state = "failed";
-      e.reason = this.masked(failureReason(message));
+      e.reason = failureReason(message, (t) => this.masked(t));
       this.emit();
     });
+    await listenForExits();
+  }
+
+  /** Stops a server's process and withdraws its tools, waiting at most `stopTimeoutMs`. */
+  private async stopBounded(id: string): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      stopMcpServer(id).catch(() => {}),
+      new Promise<void>((r) => {
+        timer = setTimeout(r, this.opts.stopTimeoutMs ?? STOP_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   private settingsEntry(name: string, s: SettingsServer): Entry {
@@ -264,7 +302,7 @@ export class McpControl {
    * names that started, and notices.
    */
   async startAll(): Promise<{ tools: Tool[]; errors: string[]; servers: string[]; notices: string[] }> {
-    await listenForExits();
+    await this.hook();
     const results = await Promise.all(this.entries.filter((e) => this.wanted(e)).map(async (e) => ({ e, error: await this.run(e) })));
     return {
       tools: results.flatMap((r) => (r.error === undefined && r.e.state === "running" ? mcpToolsFor(r.e.id) : [])),
@@ -277,7 +315,7 @@ export class McpControl {
   /** Starts (or restarts) a settings server. Resolves once it runs or has failed. */
   async start(name: string): Promise<McpStatus> {
     const e = this.settingsOnly(name);
-    await listenForExits();
+    await this.hook();
     await this.run(e);
     return this.status(e);
   }
@@ -302,7 +340,7 @@ export class McpControl {
     e.state = "off";
     e.reason = reason;
     this.emit();
-    await stopMcpServer(e.id).catch(() => {});
+    await this.stopBounded(e.id);
   }
 
   /** Who else changes this settings server (undefined: nobody); fails closed without a map. */
@@ -331,15 +369,16 @@ export class McpControl {
     e.state = "starting";
     delete e.reason;
     this.emit();
-    if (wasStarted) await stopMcpServer(e.id).catch(() => {});
+    if (wasStarted) await this.stopBounded(e.id);
     if (gen !== e.gen) return undefined;
     let values: string[] = [];
     const fail = (message: string) => {
       if (gen !== e.gen) return undefined;
       e.state = "failed";
-      e.reason = this.masked(failureReason(message), values);
+      e.reason = failureReason(message, (t) => this.masked(t, values));
       this.emit();
-      return `${e.name}: ${e.reason}`;
+      // One line for notices; the multi-line reason stays in the status.
+      return `${e.name}: ${e.reason.split("\n").join(" | ")}`;
     };
     try {
       const resolved = await this.envFor(e);
@@ -390,6 +429,15 @@ export class McpControl {
 
   /** Adds a settings server to the user's file (listed as off; start it with `start`). */
   async add(name: string, server: { command: string[]; env?: Record<string, string>; timeout?: string | number; enabled?: boolean }): Promise<void> {
+    if (!SERVER_NAME.test(name)) throw new Error(`"${name.slice(0, 80)}" can't be a server name (letters, digits, - and _, up to 64).`);
+    if (!Array.isArray(server.command) || server.command.length === 0 || !server.command.every((c) => typeof c === "string") || server.command[0].trim() === "") {
+      throw new Error(`${name}: the command must be a program followed by its arguments.`);
+    }
+    if (server.env !== undefined && (typeof server.env !== "object" || Object.values(server.env).some((v) => typeof v !== "string"))) {
+      throw new Error(`${name}: every env value must be text.`);
+    }
+    const by = this.blockedBy(name);
+    if (by !== undefined) throw new Error(`${name} is also set by ${by}, which would change it; pick another name.`);
     if (this.entries.some((e) => e.origin === "settings" && e.name.toLowerCase() === name.toLowerCase())) throw new Error(`An MCP server named "${name}" is already set up.`);
     if ((await readUserSetting(this.file(), ["mcp", "servers", name])) !== undefined) throw new Error(`An MCP server named "${name}" is already in your settings file.`);
     await setUserSetting(this.file(), ["mcp", "servers", name], server);
@@ -397,12 +445,12 @@ export class McpControl {
     this.emit();
   }
 
-  /** Removes a settings server from the user's file, stopping it first. */
+  /** Removes a settings server from the user's file, then stops it. */
   async remove(name: string): Promise<void> {
     const e = this.settingsOnly(name);
     await this.ownServer(e);
-    await this.halt(e, "Removed");
     await setUserSetting(this.file(), ["mcp", "servers", e.name], undefined);
+    await this.halt(e, "Removed");
     this.entries.splice(this.entries.indexOf(e), 1);
     this.emit();
   }
@@ -437,7 +485,7 @@ export class McpControl {
       await setUserSetting(this.file(), ["mcp", "disabled"], kept.length > 0 ? kept : undefined);
       this.setDisabled((this.opts.settings?.disabled ?? []).filter((d) => !hiddenBy([d], e)));
     }
-    await listenForExits();
+    await this.hook();
     await this.run(e);
     return this.status(e);
   }
@@ -458,20 +506,24 @@ export class McpControl {
     this.opts.settings = { ...(this.opts.settings ?? {}), servers };
   }
 
-  /** Stops every server this control knows (on exit). Never throws. */
+  /**
+   * Stops every server this control knows, including ones added since it was created (on exit).
+   * Each stop is bounded by `stopTimeoutMs`. Never throws.
+   */
   async stopAll(): Promise<void> {
     await Promise.all(
       this.entries.map(async (e) => {
         e.gen++;
-        if (e.state !== "off") e.state = "off";
-        await stopMcpServer(e.id).catch(() => {});
+        e.state = "off";
+        await this.stopBounded(e.id);
       }),
     );
     this.emit();
   }
 
   dispose(): void {
-    this.unhookExit();
+    this.unhookExit?.();
+    this.unhookExit = undefined;
     this.listeners.clear();
   }
 }
