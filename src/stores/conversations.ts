@@ -8,8 +8,8 @@ interface ConversationsState {
   items: Conversation[];
   loaded: boolean;
   load(): Promise<void>;
-  /** `init`: chat settings chosen before the first message (system prompt, params). */
-  create(providerId: string, modelId: string, init?: Pick<Conversation, "systemPrompt" | "params">): Promise<Conversation>;
+  /** `init`: chat settings chosen before the first message (system prompt, params) and its project. */
+  create(providerId: string, modelId: string, init?: Pick<Conversation, "systemPrompt" | "params" | "projectId">): Promise<Conversation>;
   rename(id: string, title: string): Promise<void>;
   pin(id: string, pinned: boolean): Promise<void>;
   archive(id: string, archived: boolean): Promise<void>;
@@ -68,6 +68,7 @@ export const useConversations = create<ConversationsState>((set, get) => {
       if (systemPrompt) c.systemPrompt = systemPrompt;
       const params = cleanParams(init?.params);
       if (params) c.params = params;
+      if (init?.projectId) c.projectId = init.projectId;
       await db.createConversation(c);
       set((s) => ({ items: sortConversations([c, ...s.items]) }));
       return c;

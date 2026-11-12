@@ -2,8 +2,8 @@ import { create } from "zustand";
 
 export type SettingsTab = "general" | "providers" | "models" | "tools" | "mcp" | "knowledge" | "voice" | "data" | "about";
 
-/** Main area: the chat, or the open notebook (raw completion mode). */
-export type MainView = "chat" | "notebook";
+/** What the main area shows. */
+export type MainView = "chat" | "workspace" | "project";
 
 interface UiState {
   sidebarOpen: boolean;
@@ -14,6 +14,9 @@ interface UiState {
   modelSettings: { providerId: string; modelId: string } | null;
   chatSettingsOpen: boolean;
   view: MainView;
+  activeProjectId?: string;
+  /** File to scroll to and highlight on the Workspace page. */
+  highlightFileId?: string;
   /** Transient, dismissible message for background failures (export, rename, …). */
   notice?: string;
   setNotice(message?: string): void;
@@ -26,6 +29,8 @@ interface UiState {
   closeModelSettings(): void;
   setChatSettingsOpen(open: boolean): void;
   setView(view: MainView): void;
+  openWorkspace(highlight?: string): void;
+  openProject(id: string): void;
 }
 
 function readSidebarPref(): boolean {
@@ -76,6 +81,12 @@ export const useUi = create<UiState>((set, get) => ({
   },
   setView(view) {
     if (get().view !== view) set({ view });
+  },
+  openWorkspace(highlight) {
+    set({ view: "workspace", highlightFileId: highlight });
+  },
+  openProject(id) {
+    set({ view: "project", activeProjectId: id });
   },
   setNotice(message) {
     set({ notice: message });

@@ -22,6 +22,7 @@ fn conv(id: &str) -> Conversation {
         archived: false,
         params: None,
         active_leaf_id: None,
+        project_id: None,
     }
 }
 
@@ -173,17 +174,17 @@ fn failed_migration_step_rolls_back_and_keeps_data() {
         db.create_conversation(conv("c")).unwrap();
         db.append_message(msg("a", "c", None, "keep me", 1)).unwrap();
     }
-    // Pretend the file is a v4 database whose v5 step will collide with an existing table.
+    // Pretend the file is a v5 database whose v6 step will collide with an existing table.
     {
         let c = side(&path);
-        c.execute_batch("PRAGMA user_version = 4;").unwrap();
+        c.execute_batch("PRAGMA user_version = 5;").unwrap();
     }
 
-    let err = Db::open(&path).err().expect("v5 step must fail: notebooks table already exists");
-    assert!(err.to_string().contains("notebooks"), "{err}");
+    let err = Db::open(&path).err().expect("v6 step must fail: projects table already exists");
+    assert!(err.to_string().contains("projects"), "{err}");
 
     let c = side(&path);
-    assert_eq!(count(&c, "PRAGMA user_version"), 4, "failed step must not bump the version");
+    assert_eq!(count(&c, "PRAGMA user_version"), 5, "failed step must not bump the version");
     assert_eq!(count(&c, "SELECT COUNT(*) FROM messages"), 1, "data must survive a failed migration");
 }
 
@@ -198,7 +199,7 @@ fn reopening_a_current_database_is_a_no_op() {
         let db = Db::open(&path).unwrap();
         assert_eq!(db.list_conversations(true).unwrap().len(), 1);
     }
-    assert_eq!(count(&side(&path), "PRAGMA user_version"), 5);
+    assert_eq!(count(&side(&path), "PRAGMA user_version"), 6);
 }
 
 #[test]
@@ -406,7 +407,7 @@ fn bundle() -> String {
 fn import_restores_chats_with_branches_and_search() {
     let (_d, path) = temp_db();
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.import_bundle(&bundle()).unwrap(), 1);
+    assert_eq!(db.import_bundle(&bundle()).unwrap().0, 1);
     let c = db.get_conversation("c1").unwrap();
     assert_eq!(c.title, "Trip planning");
     assert!(c.pinned);
@@ -426,7 +427,7 @@ fn importing_the_same_file_twice_adds_a_copy_without_touching_the_original() {
     let db = Db::open(&path).unwrap();
     db.import_bundle(&bundle()).unwrap();
     db.append_message(msg("later", "c1", Some("a2"), "added after the first import", 9)).unwrap();
-    assert_eq!(db.import_bundle(&bundle()).unwrap(), 1);
+    assert_eq!(db.import_bundle(&bundle()).unwrap().0, 1);
 
     let all = db.list_conversations(true).unwrap();
     assert_eq!(all.len(), 2);

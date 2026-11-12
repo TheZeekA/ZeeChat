@@ -25,6 +25,15 @@ test("joins custom instructions, conversation prompt and tool guidance", () => {
   expect(buildSystemPrompt(s, c, false)).toBe("Be terse.\n\nYou are a pirate.");
 });
 
+test("tool guidance tells the model when to create files", () => {
+  expect(TOOL_GUIDANCE).toContain(
+    "Use create_file when the user asks for a document, spreadsheet, presentation, image or file; write PDF/Word content as Markdown.",
+  );
+  // A project chat gets the same, byte-stable prompt (project context goes through retrieval).
+  const projectChat: Conversation = { ...conv, projectId: "p1" };
+  expect(buildSystemPrompt(DEFAULT_SETTINGS, projectChat, true)).toBe(buildSystemPrompt(DEFAULT_SETTINGS, conv, true));
+});
+
 describe("cache-friendly prompt", () => {
   afterEach(() => {
     vi.useRealTimers();

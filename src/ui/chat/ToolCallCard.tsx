@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Calculator, ChevronDown, ChevronRight, Clock, Globe, Loader2, Search, Wrench, AlertCircle, Check } from "lucide-react";
+import { Calculator, ChevronDown, ChevronRight, Clock, FilePen, FilePlus, FileText, FolderOpen, Globe, Loader2, Search, Wrench, AlertCircle, Check } from "lucide-react";
 import type { Part } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { mcpToolLabel } from "../../engine/tools/mcp";
@@ -33,6 +33,14 @@ function describe(p: ToolCallPart, mcpLabel: string | null): { icon: React.React
       return { icon: <Calculator />, label: `${running ? "Calculating" : "Calculated"} ${String(p.args.expression ?? "")}` };
     case "get_current_datetime":
       return { icon: <Clock />, label: running ? "Checking the current time" : "Checked the current time" };
+    case "create_file":
+      return { icon: <FilePlus />, label: `${running ? "Creating" : "Created"} ${String(p.args.name ?? "a file")}` };
+    case "edit_file":
+      return { icon: <FilePen />, label: `${running ? "Editing" : "Edited"} ${String(p.args.path ?? "a file")}` };
+    case "read_file":
+      return { icon: <FileText />, label: `${running ? "Reading" : "Read"} ${String(p.args.path ?? "a file")}` };
+    case "list_files":
+      return { icon: <FolderOpen />, label: running ? "Listing files" : "Listed files" };
     default:
       return { icon: <Wrench />, label: `${running ? "Running" : "Ran"} ${p.name}` };
   }

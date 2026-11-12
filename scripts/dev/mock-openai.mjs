@@ -12,8 +12,14 @@
 //   "plan-smoke" (plan agent: no edit tool offered): tries `edit` and `Remove-Item hello.txt` anyway, then
 //   says what the tool results were and "Switch to build (Shift+Tab) when you're happy". If an edit tool IS
 //   offered (not in plan mode) it does nothing. Both are for the phase 2 steps of `cli-smoke.ps1 -Phase2`.
+//   "report" with the create_file tool offered: a create_file call for "Mock Report" (pdf), then "Done.".
 //   "long-smoke" in the user's message streams a long markdown reply (≈ 14 s) for flicker checks.
+// With MOCK_BODY_LOG=<file> set, every chat request body is appended to that file (one JSON per line)
+// so a smoke test can check what the app sent (e.g. the project context block).
+import { appendFileSync } from "node:fs";
 import http from "node:http";
+
+const BODY_LOG = process.env.MOCK_BODY_LOG;
 
 const sse = (res, obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -29,6 +35,7 @@ http
       let body = "";
       for await (const c of req) body += c;
       const json = JSON.parse(body);
+      if (BODY_LOG) appendFileSync(BODY_LOG, JSON.stringify(json) + "\n");
       const msgs = json.messages ?? [];
       const last = msgs[msgs.length - 1];
       const lastUser = [...msgs].reverse().find((m) => m.role === "user");
@@ -140,6 +147,20 @@ http
         } else {
           await say("Done.");
         }
+      } else if (toolNames.includes("create_file") && /report/i.test(text)) {
+        // Workspace smoke: one create_file call (a PDF with a macron), then "Done." after the tool result.
+        const lastUserIdx = msgs.lastIndexOf(lastUser);
+        const results = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "tool");
+        if (results.length === 0) {
+          const args = { name: "Mock Report", format: "pdf", content: "# Mock Report\n\nHello **Māori** world." };
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_report1", type: "function", function: { name: "create_file", arguments: "" } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] } }] });
+          sse(res, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        await say("Done.");
       } else if (/title/i.test(text) && json.max_tokens && json.max_tokens <= 64) {
         await say("Mock Chat Title");
       } else if (last?.role === "user" && /long-smoke/i.test(text)) {

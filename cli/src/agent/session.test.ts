@@ -153,6 +153,8 @@ describe("AgentSession", () => {
     const names = d.tools.map((t) => t.definition.name);
     expect(names).toEqual(expect.arrayContaining(["read", "list", "glob", "grep", "edit", "write", "shell", "web_search", "fetch_url", "get_current_datetime"]));
     expect(names).not.toContain("calculator");
+    // the desktop Workspace file tools need the app; the terminal has its own
+    for (const n of ["create_file", "edit_file", "read_file", "list_files"]) expect(names).not.toContain(n);
     expect(d.messages.map((m) => m.role)).toEqual(["user"]);
     expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
 

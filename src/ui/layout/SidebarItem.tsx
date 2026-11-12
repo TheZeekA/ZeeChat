@@ -12,9 +12,11 @@ export interface SidebarItemProps {
   conversation: Conversation;
   active: boolean;
   onExport?(conversation: Conversation, format: "md" | "json"): void;
+  /** Small text after the title (the project page shows the chat's last-updated date). */
+  meta?: string;
 }
 
-export function SidebarItem({ conversation: c, active, onExport }: SidebarItemProps) {
+export function SidebarItem({ conversation: c, active, onExport, meta }: SidebarItemProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(c.title);
@@ -48,7 +50,12 @@ export function SidebarItem({ conversation: c, active, onExport }: SidebarItemPr
     const wasActive = useChat.getState().activeId === c.id;
     try {
       await store.remove(c.id);
-      if (wasActive) useChat.getState().newChat();
+      if (wasActive) {
+        // A new chat would switch to the chat view; deleting from the project page stays there.
+        const { view } = useUi.getState();
+        useChat.getState().newChat(c.projectId);
+        useUi.getState().setView(view);
+      }
     } catch (e) {
       useUi.getState().setNotice(`Couldn't delete the chat: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -83,7 +90,8 @@ export function SidebarItem({ conversation: c, active, onExport }: SidebarItemPr
             active ? "bg-active" : "hover:bg-hover",
           )}
         >
-          <span className="min-w-0 flex-1 truncate pr-6">{c.title}</span>
+          <span className={cn("min-w-0 flex-1 truncate", !meta && "pr-6")}>{c.title}</span>
+          {meta && <span className="shrink-0 pl-3 pr-7 text-xs text-tertiary">{meta}</span>}
         </button>
       )}
       {!renaming && (
