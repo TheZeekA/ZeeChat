@@ -27,6 +27,7 @@ import { CliState, type ModelRef } from "./config/state";
 import { guideNotice, openUserGuide } from "./guide";
 import { HostClient, hostExePath, type HostError } from "./host/client";
 import { loadInstructionsSync } from "./instructions/load";
+import { skillDirs } from "./skills/load";
 import { Gate } from "./permissions/gate";
 import { validateRules, type RuleLayer } from "./permissions/rules";
 import { deleteSession, findSession, listSessions, loadSession, pruneSessions, type StoredSession } from "./sessions/store";
@@ -570,6 +571,7 @@ async function main(argv: string[]): Promise<number> {
     const small = smallModelOf(config, settings);
     const s = new AgentSession({
       folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions,
+      skills: { ...skillDirs(dataDir, folder), projectTrusted: () => approvalsTrustedFor(resolvedNow, trustStore), disabled: () => settings.skills?.disabled },
       agents,
       ...(small ? { smallModel: small } : {}),
       // A resumed session restores its own agent (passing one would override it); a new one starts

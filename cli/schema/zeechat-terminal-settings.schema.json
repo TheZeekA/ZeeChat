@@ -346,6 +346,30 @@
       },
       "additionalProperties": false
     },
+    "skills": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "description": "Extra skill repositories (GitHub) /skills searches.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "github_token": {
+          "description": "GitHub token for /skills (higher rate limits); use {env:NAME}. Treated as a secret.",
+          "type": "string"
+        },
+        "disabled": {
+          "description": "Skills to turn off, by name. Applies at once to the skill tool, from /new to the prompt.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "lsp": {
       "type": "object",
       "propertyNames": {

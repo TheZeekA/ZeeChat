@@ -420,6 +420,7 @@ function collectSecrets(obj: Record<string, unknown>, into: Set<string>): void {
     addAll(p.headers);
   }
   if (isPlainObject(obj.shell)) addAll(obj.shell.env);
+  if (isPlainObject(obj.skills) && typeof obj.skills.github_token === "string" && obj.skills.github_token !== "") into.add(obj.skills.github_token);
   // A `{secret:}` placeholder is a name, not a value: its stored value is added when the server starts.
   if (isPlainObject(obj.mcp))
     for (const s of entries(obj.mcp.servers))
@@ -430,6 +431,7 @@ function collectSecrets(obj: Record<string, unknown>, into: Set<string>): void {
 export function isSecretPath(p: readonly (string | number)[]): boolean {
   if (p[0] === "providers") return (p.length === 3 && p[2] === "api_key") || (p.length === 4 && p[2] === "headers");
   if (p[0] === "shell") return p.length === 3 && p[1] === "env";
+  if (p[0] === "skills") return p.length === 2 && p[1] === "github_token";
   if (p[0] === "mcp") return p.length === 5 && p[1] === "servers" && p[3] === "env";
   return false;
 }

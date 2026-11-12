@@ -129,6 +129,13 @@ export const SettingsShape = {
       disabled: z.array(z.string()).optional().meta({ description: "Desktop MCP servers to hide, by id or name." }),
     })
     .optional(),
+  skills: z
+    .strictObject({
+      sources: z.array(z.string()).optional().meta({ description: "Extra skill repositories (GitHub) /skills searches." }),
+      github_token: z.string().optional().meta({ description: "GitHub token for /skills (higher rate limits); use {env:NAME}. Treated as a secret." }),
+      disabled: z.array(z.string()).optional().meta({ description: "Skills to turn off, by name. Applies at once to the skill tool, from /new to the prompt." }),
+    })
+    .optional(),
   lsp: z.record(z.string(), lspServer).optional(),
   formatter: z.record(z.string(), formatter).optional(),
   plugins: z.array(plugin).optional(),
