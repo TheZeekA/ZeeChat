@@ -1179,6 +1179,52 @@ mod tests {
         assert_eq!(db.get_conversation("c1").unwrap().project_id, None);
     }
 
+    fn add_project_with_file(db: &Db, conversation_id: Option<&str>) {
+        db.with(|c| {
+            c.execute_batch("INSERT INTO projects (id, name, folder, created_at, updated_at) VALUES ('pr', 'P', 'P', 1, 1);")?;
+            c.execute(
+                "INSERT INTO workspace_files (id, project_id, rel_path, name, format, size, mtime, origin, conversation_id, \
+                 created_at, updated_at) VALUES ('f', 'pr', 'P/a.md', 'a.md', 'md', 1, 1, 'agent', ?1, 1, 1)",
+                [conversation_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn count(db: &Db, sql: &str) -> i64 {
+        db.with(|c| Ok(c.query_row(sql, [], |r| r.get(0))?)).unwrap()
+    }
+
+    #[test]
+    fn deleting_a_project_row_cascades_its_files_and_unlinks_its_chats() {
+        let db = Db::open_in_memory().unwrap();
+        add_project_with_file(&db, None);
+        let mut c = conv("c1");
+        c.project_id = Some("pr".into());
+        db.create_conversation(c).unwrap();
+        db.with(|c| {
+            c.execute("DELETE FROM projects WHERE id = 'pr'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM workspace_files"), 0);
+        assert_eq!(db.get_conversation("c1").unwrap().project_id, None);
+    }
+
+    #[test]
+    fn delete_all_conversations_keeps_projects_and_workspace_files() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_conversation(conv("c1")).unwrap();
+        add_project_with_file(&db, Some("c1"));
+        db.delete_all_conversations().unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM conversations"), 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM projects"), 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM workspace_files"), 1);
+        // the file outlives the chat that made it
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM workspace_files WHERE conversation_id IS NULL"), 1);
+    }
+
     fn child(id: &str, conv: &str, parent: Option<&str>, at: i64) -> Message {
         let mut m = msg(id, conv, id, at);
         m.parent_id = parent.map(Into::into);
