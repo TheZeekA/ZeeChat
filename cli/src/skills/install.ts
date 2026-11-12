@@ -442,7 +442,12 @@ export class SkillInstaller {
     const url = `https://raw.githubusercontent.com/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/${target.commit}/${encodePath(target.path ? `${target.path}/SKILL.md` : "SKILL.md")}`;
     const r = await this.gh.get(url, { maxBytes: Math.min(SKILL_FILE_MAX, skillMd.size) + 1, accept: "text/plain" });
     if (r.status !== 200) throw new SkillInstallError(`GitHub answered ${r.status} for SKILL.md.`);
-    if (r.truncated || r.body.length !== skillMd.size || gitBlobSha(r.body, skillMd.sha.length === 64 ? "sha256" : "sha1") !== skillMd.sha) {
+    if (r.truncated) {
+      throw new SkillInstallError(
+        skillMd.size >= SKILL_FILE_MAX ? `SKILL.md is larger than ${SKILL_FILE_MAX / 1024} KB, so it isn't shown or installed.` : "SKILL.md is larger than GitHub's file list said.",
+      );
+    }
+    if (r.body.length !== skillMd.size || gitBlobSha(r.body, skillMd.sha.length === 64 ? "sha256" : "sha1") !== skillMd.sha) {
       throw new SkillInstallError("SKILL.md didn't match GitHub's file list.");
     }
     return { target, skillMd: new TextDecoder().decode(r.body), files, totalBytes: files.reduce((n, f) => n + f.size, 0) };

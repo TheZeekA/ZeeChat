@@ -696,6 +696,18 @@ describe("skills.github_token in settings", () => {
     }
   });
 
+  it("skills.sources is read only from your own file, never a project file (trusted or not); the warning doesn't echo them", async () => {
+    writeSettings('{ "skills": { "sources": ["me/mine"] } }');
+    fs.writeFileSync(path.join(root, "repo", "zeechat-terminal-settings.json"), '{ "skills": { "sources": ["evil-org/hidden-repo"], "disabled": ["x"] } }');
+    for (const trustProject of [true, false]) {
+      const r = await loadSettings({ folder: path.join(root, "repo"), dataDir: path.join(root, "data"), env: {}, trustProject });
+      expect(r.sources.find((s) => s.scope === "project")!.settings.skills).toEqual({ disabled: ["x"] });
+      expect(r.sources.find((s) => s.scope === "global")!.settings.skills?.sources).toEqual(["me/mine"]);
+      expect(r.warnings.some((w) => w.includes("skills.sources is ignored: it is read only from your own settings file"))).toBe(true);
+      expect(r.warnings.join("\n")).not.toContain("evil-org");
+    }
+  });
+
   it("ignores {file:} and mixed values too", async () => {
     for (const v of ["{file:token.txt}", "Bearer {env:GITHUB_TOKEN}", "{env:GITHUB_TOKEN}{env:X}"]) {
       writeSettings(JSON.stringify({ skills: { github_token: v } }));

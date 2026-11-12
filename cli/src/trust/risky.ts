@@ -344,7 +344,9 @@ export function safeSettings(project: ZSettings): ZSettings {
   }
   delete s.providers;
   delete s.disabled_providers;
-  // A project can't point /skills at other repositories or bring its own GitHub token.
+  // A project can't point /skills at other repositories or bring its own GitHub token. (Both are
+  // already dropped when any project file is read, trusted or not: settings/load.ts reads
+  // `skills.sources` and `skills.github_token` only from the user's own file; kept here as a second line.)
   if (s.skills) {
     delete s.skills.sources;
     delete s.skills.github_token;

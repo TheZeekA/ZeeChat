@@ -68,8 +68,11 @@ export interface SkillsViewProps {
   /** Keys are taken only while active (a permission prompt over it takes them). */
   active?: boolean;
   onClose(): void;
-  /** Called once per successful change with the notice for the transcript. */
-  onNotice?(text: string): void;
+  /**
+   * The transcript notice: once per successful change (naming the skill, then "Skill changes apply
+   * from the next /new."), and for a failure that ends after the screen was closed ("error").
+   */
+  onNotice?(text: string, tone?: "info" | "error"): void;
   width?: number;
   maxRows?: number;
   onRows?(rows: number): void;
@@ -114,6 +117,9 @@ type Screen =
 const MAX_LINK = 1000;
 const MAX_QUERY = 100;
 const FILES_SHOWN = 200;
+const STILL_WORKING = "Still working on the last change…";
+/** Typed text: no control, format, private-use or unassigned characters (zero-width, bidi overrides). */
+const typed = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}]/gu, "");
 
 /** One line of untrusted text: control and format characters gone, whitespace collapsed, capped. */
 const one = (s: unknown, max: number) => cleanText(typeof s === "string" ? s : String(s ?? ""), max);
@@ -265,12 +271,14 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
   const atB = Math.max(0, Math.min(at, results.length - 1));
 
   /**
-   * Runs one change (one at a time). `then` gets the result while the screen is open; the notice
-   * goes out on success either way (the change happened).
+   * Runs one work item (one at a time). `then`/`failed` get the outcome while the screen is open.
+   * `report.ok`: a change; its notice (naming the skill) goes to the transcript on success whether
+   * the screen is open or not. `report.fail`: what failed; when the screen was closed meanwhile,
+   * the failure goes to the transcript instead of being lost.
    */
-  const run = <T,>(start: Screen | undefined, work: () => Promise<T>, then: (v: T) => void, failed: (e: unknown) => void, notice: boolean) => {
+  const run = <T,>(start: Screen | undefined, work: () => Promise<T>, then: (v: T) => void, failed: (e: unknown) => void, report: { ok?: (v: T) => string; fail: string }) => {
     if (busy.current) {
-      setMessage({ text: "Still working on the last change…", tone: "warn" });
+      setMessage({ text: STILL_WORKING, tone: "warn" });
       return;
     }
     busy.current = true;
@@ -285,7 +293,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
     p.then(
       (v) => {
         busy.current = false;
-        if (notice) onNotice?.(SKILL_CHANGE_NOTICE);
+        if (report.ok) onNotice?.(`${report.ok(v)} ${SKILL_CHANGE_NOTICE}`);
         if (alive.current) {
           setRev((n) => n + 1);
           then(v);
@@ -296,7 +304,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
         if (alive.current) {
           setRev((n) => n + 1);
           failed(e);
-        }
+        } else onNotice?.(`${report.fail}: ${errText(e)}`, "error");
       },
     );
   };
@@ -305,6 +313,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
 
   const openDetail = (entry: IndexEntry) => {
     const mine = ++detailSeq.current;
+    setMessage(undefined);
     setScreen({ kind: "detail", entry, scroll: 0 });
     let p: Promise<SkillPreview>;
     try {
@@ -323,7 +332,8 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
   };
 
   const doInstall = (pending: Pending) => {
-    const what = `Installing "${one(pending.folder, 64)}"`;
+    const n = one(pending.folder, 64);
+    const what = `Installing "${n}"`;
     run(
       { kind: "working", text: `${what}…` },
       () => backend.installer.install(pending.from, (p) => working(installPhase(p, what))),
@@ -335,7 +345,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
           extra: r.warnings.map((w) => one(w, 300)),
         }),
       (e) => setScreen({ kind: "done", text: errText(e), tone: "error" }),
-      true,
+      { ok: (r) => `Installed "${one(r.name, 64)}".`, fail: `Couldn't install "${n}"` },
     );
   };
 
@@ -347,39 +357,42 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
       () => backend.installer.resolveLink(link),
       (target) => setScreen({ kind: "warn", pending: pendingFrom(target), install: false, back: { kind: "main" } }),
       (e) => setScreen({ kind: "link", text, error: errText(e) }),
-      false,
+      { fail: "Couldn't read the GitHub link" },
     );
   };
 
   const startUpdate = (row: Row) => {
     const name = row.name;
+    const n = one(name, 64);
     run(
-      { kind: "working", text: `Checking "${one(name, 64)}" for updates…` },
+      { kind: "working", text: `Checking "${n}" for updates…` },
       () => backend.installer.planUpdate(name, (p) => working(installPhase(p, `Checking "${name}"`))),
       (plan) => (plan.upToDate ? setScreen({ kind: "done", text: `"${one(plan.name, 64)}" is up to date.`, tone: "info" }) : setScreen({ kind: "plan", plan, scroll: 0 })),
       (e) => setScreen({ kind: "done", text: errText(e), tone: "error" }),
-      false,
+      { fail: `Couldn't check "${n}" for updates` },
     );
   };
 
   const applyUpdate = (plan: UpdatePlan) => {
-    const what = `Updating "${one(plan.name, 64)}"`;
+    const n = one(plan.name, 64);
+    const what = `Updating "${n}"`;
     run(
       { kind: "working", text: `${what}…` },
       () => backend.installer.applyUpdate(plan, (p) => working(installPhase(p, what))),
       (r) => setScreen({ kind: "done", text: `Updated "${one(r.name, 64)}". ${SKILL_CHANGE_NOTICE}`, tone: "info", extra: r.warnings.map((w) => one(w, 300)) }),
       (e) => setScreen({ kind: "done", text: errText(e), tone: "error" }),
-      true,
+      { ok: (r) => `Updated "${one(r.name, 64)}".`, fail: `Couldn't update "${n}"` },
     );
   };
 
   const remove = (name: string) => {
+    const n = one(name, 64);
     run(
-      { kind: "working", text: `Removing "${one(name, 64)}"…` },
+      { kind: "working", text: `Removing "${n}"…` },
       () => backend.installer.remove(name),
-      (r) => setScreen({ kind: "done", text: `Removed "${one(name, 64)}". ${SKILL_CHANGE_NOTICE}`, tone: "info", extra: r.warnings.map((w) => one(w, 300)) }),
+      (r) => setScreen({ kind: "done", text: `Removed "${n}". ${SKILL_CHANGE_NOTICE}`, tone: "info", extra: r.warnings.map((w) => one(w, 300)) }),
       (e) => setScreen({ kind: "done", text: errText(e), tone: "error" }),
-      true,
+      { ok: () => `Removed "${n}".`, fail: `Couldn't remove "${n}"` },
     );
   };
 
@@ -392,7 +405,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
       () => backend.setEnabled(row.name, on),
       () => setMessage({ text: `${on ? "Turned on" : "Turned off"} "${n}". ${SKILL_CHANGE_NOTICE}`, tone: "info" }),
       (e) => setMessage({ text: `Couldn't turn "${n}" ${on ? "on" : "off"}: ${errText(e)}`, tone: "error" }),
-      true,
+      { ok: () => `Turned ${on ? "on" : "off"} "${n}".`, fail: `Couldn't turn "${n}" ${on ? "on" : "off"}` },
     );
   };
 
@@ -407,9 +420,13 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
   const room = Math.max(10, width - 2);
   const s = screen;
 
+  const dEntry = s.kind === "detail" ? s.entry : undefined;
+  const dPreview = s.kind === "detail" ? s.preview : undefined;
+  const dError = s.kind === "detail" ? s.error : undefined;
+  // Keyed on what is shown, not the screen state: scrolling never re-wraps the text.
   const detailBody = useMemo((): Line[] => {
-    if (s.kind !== "detail") return [];
-    const e = s.entry;
+    if (!dEntry) return [];
+    const e = dEntry;
     const out: Line[] = [];
     const dim = (t: string) => out.push([seg(truncate(t, room, g.ellipsis), { dim: true })]);
     const source = one(e.source, 120);
@@ -419,30 +436,30 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
     if (e.licence) dim(`  licence  ${one(e.licence, 80)}`);
     if (e.description) for (const r of wrapLine([seg(one(e.description, 1000))], room - 2)) out.push([seg("  "), ...r]);
     out.push([]);
-    if (s.error) {
-      for (const [i, r] of wrapLine([seg(s.error, { role: "error" })], room - 2).entries()) out.push(i === 0 ? [statusMark("error", g), ...r] : [seg("  "), ...r]);
+    if (dError) {
+      for (const [i, r] of wrapLine([seg(dError, { role: "error" })], room - 2).entries()) out.push(i === 0 ? [statusMark("error", g), ...r] : [seg("  "), ...r]);
       return out;
     }
-    if (!s.preview) {
+    if (!dPreview) {
       dim("  Reading SKILL.md…");
       return out;
     }
     out.push([seg("SKILL.md", { bold: true })]);
-    for (const l of cleanBlock(s.preview.skillMd).split("\n")) {
+    for (const l of cleanBlock(dPreview.skillMd).split("\n")) {
       for (const r of wrapLine([seg(l)], room - 2)) out.push([seg("  "), ...r]);
     }
     out.push([]);
-    const files = s.preview.files;
-    out.push([seg(`Files (${files.length}, ${sizeText(s.preview.totalBytes)})`, { bold: true })]);
+    const files = dPreview.files;
+    out.push([seg(`Files (${files.length}, ${sizeText(dPreview.totalBytes)})`, { bold: true })]);
     for (const f of files.slice(0, FILES_SHOWN)) dim(`  ${one(f.path, 200)}  ${sizeText(f.size)}`);
     if (files.length > FILES_SHOWN) dim(`  …and ${files.length - FILES_SHOWN} more`);
     return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s, room, g]);
+  }, [dEntry, dPreview, dError, room, g]);
 
+  const dPlan = s.kind === "plan" ? s.plan : undefined;
   const planBody = useMemo((): Line[] => {
-    if (s.kind !== "plan") return [];
-    const p = s.plan;
+    if (!dPlan) return [];
+    const p = dPlan;
     const out: Line[] = [];
     const row = (t: string, style: Partial<Line[number]> = {}) => out.push([seg(truncate(t, room, g.ellipsis), style)]);
     row(`  from ${one(p.fromCommit, 12).slice(0, 7)} to ${one(p.target.commit, 12).slice(0, 7)} (${one(p.target.owner, 40)}/${one(p.target.repo, 100)})`, { dim: true });
@@ -458,8 +475,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
       }
     }
     return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s, room, g]);
+  }, [dPlan, room, g]);
 
   const bodyRows = Math.max(3, maxRows);
   const scrollMax = (n: number) => Math.max(0, n - bodyRows);
@@ -485,6 +501,8 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
       if (k.kind === "escape" || k.kind === "enter") setScreen({ kind: "main" });
       return;
     }
+    // Off the main screen a message answers the key just pressed; the next key clears it.
+    if (message && s.kind !== "main") setMessage(undefined);
     if (s.kind === "confirm") {
       if (isText(k, "y")) remove(s.name);
       else setScreen({ kind: "main" });
@@ -512,7 +530,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
       if (k.kind === "backspace") return setScreen({ ...s, text: Array.from(s.text).slice(0, -1).join(""), error: undefined });
       if (k.kind === "clearline") return setScreen({ ...s, text: "", error: undefined });
       if (k.kind === "text") {
-        const add = k.text.replace(/[\r\n\t]/g, "");
+        const add = typed(k.text);
         if (s.text.length + add.length <= MAX_LINK) setScreen({ ...s, text: s.text + add, error: undefined });
       }
       return;
@@ -522,7 +540,11 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
         detailSeq.current++;
         return setScreen({ kind: "main" });
       }
-      if (isText(k, "i")) return setScreen({ kind: "warn", pending: pendingFrom(s.entry), install: false, back: s });
+      // Offered only once the skill could be read (a refusal shows its reason instead).
+      if (isText(k, "i") && s.preview && !s.error) {
+        if (busy.current) return setMessage({ text: STILL_WORKING, tone: "warn" });
+        return setScreen({ kind: "warn", pending: pendingFrom(s.entry), install: false, back: s });
+      }
       const next = scrollKeys(k, s.scroll, detailBody.length);
       if (next !== undefined) setScreen({ ...s, scroll: next });
       return;
@@ -549,7 +571,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
       }
       if (isText(k, "d")) {
         if (cur.scope === "project") return setMessage({ text: "Project skills are read-only here; only on/off can change.", tone: "warn" });
-        if (busy.current) return setMessage({ text: "Still working on the last change…", tone: "warn" });
+        if (busy.current) return setMessage({ text: STILL_WORKING, tone: "warn" });
         setSelName(rowKey(cur));
         return setScreen({ kind: "confirm", name: cur.name });
       }
@@ -577,7 +599,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
         return setQuery("");
       }
       if (k.kind === "text") {
-        const add = k.text.replace(/[\r\n\t]/g, "");
+        const add = typed(k.text);
         if (query.length + add.length <= MAX_QUERY) {
           setAt(0);
           setQuery(query + add);
@@ -600,7 +622,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
     }
     if (k.kind === "text" && !k.paste && k.text === "/") return setSearching(true);
     if (isText(k, "l")) {
-      if (busy.current) return setMessage({ text: "Still working on the last change…", tone: "warn" });
+      if (busy.current) return setMessage({ text: STILL_WORKING, tone: "warn" });
       return setScreen({ kind: "link", text: "" });
     }
   }, active);
@@ -622,7 +644,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
   };
 
   if (s.kind === "detail") {
-    head("i install · Up/Down/PgUp/PgDn scroll · Esc back");
+    head(`${s.preview && !s.error ? "i install · " : ""}Up/Down/PgUp/PgDn scroll · Esc back`);
     const top = Math.min(s.scroll, scrollMax(detailBody.length));
     lines.push(...detailBody.slice(top, top + bodyRows));
     if (detailBody.length > bodyRows) dimLine(`  (${top + 1}–${Math.min(detailBody.length, top + bodyRows)} of ${detailBody.length} lines)`);
@@ -653,6 +675,8 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
     const top = Math.min(s.scroll, scrollMax(planBody.length));
     lines.push(...planBody.slice(top, top + bodyRows));
     if (planBody.length > bodyRows) dimLine(`  (${top + 1}–${Math.min(planBody.length, top + bodyRows)} of ${planBody.length} lines)`);
+    // An update brings in new content from the source: the same warning as an install.
+    for (const r of wrapLine([seg(skillWarning(s.plan.target.badge), { role: "warning" })], room - 2)) lines.push([seg("  "), ...r]);
     lines.push([statusMark("warn", g), seg("Update? y/n (default n)", { role: "warning" })]);
   } else if (s.kind === "working") {
     head("Esc close (the change goes on)");
@@ -665,7 +689,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
   } else if (tab === "installed") {
     head("Up/Down choose · Space on/off · u update · d remove · Tab browse · Esc close");
     if (rows.length === 0) dimLine("  No skills yet. Tab opens Browse to find some.");
-    const nameW = Math.min(28, Math.max(6, ...rows.map((r) => r.name.length)));
+    const nameW = Math.min(28, Math.max(6, ...rows.map((r) => one(r.name, 64).length)));
     const labelW = Math.min(36, Math.max(...rows.map((r) => r.label.length), 5));
     const first = Math.max(0, Math.min(sel - Math.floor(maxRows / 2), rows.length - maxRows));
     rows.slice(first, first + maxRows).forEach((r, i) => {
@@ -686,7 +710,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
     warnRows(installed.warnings, 4);
   } else {
     head(searching ? "Type to search · Down results · Tab installed · Esc close" : "Enter read · / search · l install from a link · Tab installed · Esc close");
-    lines.push([seg(`${g.marker} `, { bold: true }), seg("Search: ", { dim: true }), seg(truncate(query, Math.max(4, room - 12), g.ellipsis)), ...(searching ? [seg(" ", { inverse: true })] : [])]);
+    lines.push([seg(`${g.marker} `, { bold: true }), seg("Search: ", { dim: true }), seg(truncate(one(query, MAX_QUERY), Math.max(4, room - 12), g.ellipsis)), ...(searching ? [seg(" ", { inverse: true })] : [])]);
     if (building) {
       const p = progress;
       const src = p ? one(p.source, 120) : "";
@@ -717,7 +741,7 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
   }
 
   if (s.kind === "confirm") lines.push([statusMark("warn", g), seg(truncate(`Remove "${one(s.name, 64)}"? Its folder is deleted. y/n (default n)`, room - 2, g.ellipsis), { role: "warning" })]);
-  else if (message && s.kind === "main") {
+  else if (message && s.kind !== "working" && s.kind !== "done") {
     const t = truncate(one(message.text, 600), room - 2, g.ellipsis);
     lines.push(message.tone === "info" ? [seg("  "), seg(t, { dim: true })] : [statusMark(message.tone === "error" ? "error" : "warn", g), seg(t, { role: message.tone === "error" ? "error" : "warning" })]);
   }
