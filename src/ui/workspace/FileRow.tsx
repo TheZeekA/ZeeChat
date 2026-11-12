@@ -41,10 +41,14 @@ export function FileRow({ file, highlight, onOpen, onReveal, onRename, onTrash, 
     if (highlight) rowRef.current?.scrollIntoView?.({ block: "center" });
   }, [highlight]);
 
-  const commitRename = () => {
+  // Enter / Escape / blur can all fire for one edit (blur follows the input unmounting); only the first counts.
+  const settled = useRef(false);
+  const finishRename = (commit: boolean) => {
+    if (settled.current) return;
+    settled.current = true;
     setRenaming(false);
     const name = draft.trim();
-    if (name && name !== file.name) onRename(file, name);
+    if (commit && name && name !== file.name) onRename(file, name);
   };
   const close = (fn: () => void) => () => {
     setMenuOpen(false);
@@ -53,7 +57,7 @@ export function FileRow({ file, highlight, onOpen, onReveal, onRename, onTrash, 
 
   return (
     <li ref={rowRef} data-highlight={highlight ? "true" : undefined} className={cn("relative rounded-lg", highlight ? "bg-active" : "hover:bg-hover")}>
-      <div className={cn(FILE_GRID, "px-2.5 py-2 text-sm")}>
+      <div className={cn(FILE_GRID, "cursor-pointer px-2.5 py-2 text-sm")} onClick={() => !renaming && onOpen(file)}>
         <span className="text-secondary">
           <FileTypeIcon format={file.format} />
         </span>
@@ -63,15 +67,22 @@ export function FileRow({ file, highlight, onOpen, onReveal, onRename, onTrash, 
             aria-label="File name"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onBlur={commitRename}
+            onClick={(e) => e.stopPropagation()}
+            onBlur={() => finishRename(true)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") commitRename();
-              if (e.key === "Escape") setRenaming(false);
+              if (e.key === "Enter") finishRename(true);
+              if (e.key === "Escape") finishRename(false);
             }}
             className="selectable min-w-0 rounded-md border border-line-strong bg-main px-2 py-1 text-sm text-primary outline-none"
           />
         ) : (
-          <button type="button" onClick={() => onOpen(file)} title={file.relPath} className="min-w-0 truncate text-left text-primary">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen(file);
+            }}
+            title={file.relPath} className="min-w-0 truncate text-left text-primary">
             {file.name}
             {file.extModified && <span className="ml-2 text-xs text-tertiary">edited</span>}
           </button>
@@ -83,7 +94,10 @@ export function FileRow({ file, highlight, onOpen, onReveal, onRename, onTrash, 
           ref={menuBtn}
           type="button"
           aria-label={`Options for ${file.name}`}
-          onClick={() => setMenuOpen(true)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setMenuOpen(true);
+          }}
           className="rounded-md p-1 text-secondary hover:text-primary"
         >
           <MoreHorizontal className="h-4 w-4" />
@@ -99,6 +113,7 @@ export function FileRow({ file, highlight, onOpen, onReveal, onRename, onTrash, 
         <MenuItem
           icon={<Pencil />}
           onSelect={close(() => {
+            settled.current = false;
             setDraft(file.name);
             setRenaming(true);
           })}
