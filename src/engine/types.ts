@@ -126,6 +126,7 @@ export interface ToolSelection {
   fetchUrl?: boolean;
   datetime?: boolean;
   calculator?: boolean;
+  workspace?: boolean;
   mcp?: Record<string, boolean>;
 }
 
@@ -147,7 +148,37 @@ export interface Conversation {
   projectId?: string;
 }
 
-export type Role = "system" | "user" | "assistant" | "tool";
+/** Where a file tool works: a project's folder, or the Workspace root (mirrors Rust `workspace::Scope`). */
+export type Scope = { kind: "general" } | { kind: "project"; id: string };
+
+/** One indexed Workspace file (mirrors Rust `workspace::WsFile`). `relPath` is relative to the Workspace root. */
+export interface WsFile {
+  id: string;
+  projectId?: string | null;
+  relPath: string;
+  name: string;
+  /** The file's extension, lower case ("" when it has none). */
+  format: string;
+  size: number;
+  mtime: number;
+  /** The file changed on disk since ZeeChat last wrote it (edited by hand). */
+  extModified: boolean;
+  hasSource: boolean;
+  conversationId?: string | null;
+  /** "agent" (written by a file tool) or "user" (put there by hand). */
+  origin: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A file's index row, its extracted text, and its stored source (Markdown / JSON / SVG) when it has one. */
+export interface WsRead {
+  file: WsFile;
+  text: string;
+  source?: string | null;
+}
+
+export type Role ="system" | "user" | "assistant" | "tool";
 
 /** `skipped`: not run because it repeated a lookup already made in the turn (the model got a notice instead). */
 export type ToolCallStatus = "pending" | "running" | "done" | "error" | "skipped";
@@ -282,6 +313,8 @@ export interface Settings {
     fetchUrl: { enabled: boolean };
     datetime: { enabled: boolean };
     calculator: { enabled: boolean };
+    /** create_file, edit_file, read_file and list_files (files in the Workspace). */
+    workspace: { enabled: boolean };
     /** Default on/off per MCP server id for new chats (absent = on while the server runs). */
     mcp?: Record<string, boolean>;
   };
