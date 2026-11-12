@@ -337,6 +337,8 @@ export const createFileTool: Tool = {
 /** Rust's text extraction (files::MAX_TEXT_CHARS) cuts files at this many characters and appends the marker. */
 const EXTRACT_LIMIT = 200_000;
 const EXTRACT_TRUNCATED = "\n[truncated]";
+/** Rust's refusal to overwrite a hand-edited file (workspace::write_file). */
+const CHANGED_OUTSIDE = "was changed outside ZeeChat";
 
 export const editFileTool: Tool = {
   definition: {
@@ -393,14 +395,21 @@ export const editFileTool: Tool = {
       const copy = file.extModified || (file.origin === "user" && !file.hasSource);
       const stem = stemOf(file.name);
       const { dataB64, source: newSource } = await renderFile(format, stem, payload, scope);
-      if (copy) {
+      const saveCopy = async () => {
         const dir = path.replace(/\\/g, "/").split("/").slice(0, -1);
         const copyPath = [...dir, `${stem} (edited).${ext}`].join("/");
         const saved = await workspace.write(scope, copyPath, dataB64, "create", newSource, ctx.conversation?.id);
         return fileResult("saved_copy", saved, scope, chatPath(file, scope));
+      };
+      if (copy) return saveCopy();
+      try {
+        const updated = await workspace.write(scope, path, dataB64, "overwrite", newSource, ctx.conversation?.id);
+        return fileResult("updated", updated, scope);
+      } catch (e) {
+        // Rust refuses to overwrite a file edited by hand since it was read: keep the user's version.
+        if (e instanceof Error && e.message.includes(CHANGED_OUTSIDE)) return saveCopy();
+        throw e;
       }
-      const updated = await workspace.write(scope, path, dataB64, "overwrite", newSource, ctx.conversation?.id);
-      return fileResult("updated", updated, scope);
     }),
 };
 
