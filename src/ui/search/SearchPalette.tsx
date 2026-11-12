@@ -57,6 +57,8 @@ export function SearchPalette() {
 
   const choose = (hit: SearchHit) => {
     setOpen(false);
+    // A hit can be chosen from the Workspace or a project page; the chat opens in the chat view.
+    useUi.getState().setView("chat");
     void useChat.getState().open(hit.conversationId);
   };
 

@@ -74,6 +74,14 @@ test("shows the project's chats and files", async () => {
   expect(workspace.rescan).toHaveBeenCalledWith({ kind: "project", id: "p1" });
 });
 
+test("a project chat can be exported from its row menu", () => {
+  const onExport = vi.fn();
+  render(<ProjectView onExport={onExport} />);
+  fireEvent.click(screen.getAllByRole("button", { name: "More options" })[0]);
+  fireEvent.click(screen.getByRole("menuitem", { name: /export as json/i }));
+  expect(onExport).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), "json");
+});
+
 test("New chat starts a draft chat in the project and switches to the chat view", () => {
   render(<ProjectView />);
   fireEvent.click(screen.getByRole("button", { name: /new chat/i }));

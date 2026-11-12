@@ -224,6 +224,28 @@ ALTER TABLE conversations ADD COLUMN project_id TEXT REFERENCES projects(id) ON 
 CREATE INDEX idx_conversations_project ON conversations(project_id);
 "#;
 
+/// The project an imported chat belongs to: an existing one with this name (any case), else a new
+/// row whose folder is the sanitized name (numbered if another project already uses that folder).
+/// `None` when the name can't make a folder. New folders are recorded in `created`.
+fn import_project(c: &Connection, name: &str, created: &mut Vec<String>) -> AppResult<Option<String>> {
+    let existing = c
+        .query_row("SELECT id FROM projects WHERE name = ?1 COLLATE NOCASE", [name], |r| r.get::<_, String>(0))
+        .optional()?;
+    if existing.is_some() {
+        return Ok(existing);
+    }
+    let Ok(base) = crate::workspace::sanitize_name(name) else { return Ok(None) };
+    let mut folder = base.clone();
+    let mut n = 2;
+    while c.query_row("SELECT 1 FROM projects WHERE folder = ?1", [&folder], |_| Ok(())).optional()?.is_some() {
+        folder = format!("{base} ({n})");
+        n += 1;
+    }
+    let id = crate::workspace::insert_project_row(c, name, &folder)?;
+    created.push(folder);
+    Ok(Some(id))
+}
+
 impl Db {
     pub fn open(path: &Path) -> AppResult<Db> {
         if let Some(parent) = path.parent() {
@@ -507,12 +529,17 @@ impl Db {
     /// Imports a JSON export (`ExportBundle` in export.ts) in one transaction: a malformed file or a
     /// failed insert imports nothing. Existing chats are never overwritten — a conversation whose id
     /// is already taken (re-importing the same file, say) gets fresh ids for itself and its messages,
-    /// with parent links and the active leaf remapped. Returns the number of chats imported.
-    pub fn import_bundle(&self, json: &str) -> AppResult<usize> {
+    /// with parent links and the active leaf remapped. A version 2 entry's `project` (a name) is
+    /// matched case-insensitively against existing projects or creates one; the chat's own
+    /// `projectId` from the file is never trusted. Returns the number of chats imported and the
+    /// folders of the projects it created (the caller makes them on disk).
+    pub fn import_bundle(&self, json: &str) -> AppResult<(usize, Vec<String>)> {
         #[derive(Deserialize)]
         struct Entry {
             conversation: Conversation,
             messages: Vec<Message>,
+            #[serde(default)]
+            project: Option<String>,
         }
         #[derive(Deserialize)]
         struct Bundle {
@@ -523,18 +550,25 @@ impl Db {
         let bundle: Bundle = serde_json::from_str(json).map_err(|e| AppError::Db {
             message: format!("This file isn't a ZeeChat chat export ({e})."),
         })?;
-        if bundle.app != "ZeeChat" || bundle.version != 1 {
+        if bundle.app != "ZeeChat" || !(1..=2).contains(&bundle.version) {
             return Err(AppError::Db {
-                message: format!("Unsupported export: {} version {} (expected ZeeChat version 1).", bundle.app, bundle.version),
+                message: format!("Unsupported export: {} version {} (expected ZeeChat version 1 or 2).", bundle.app, bundle.version),
             });
         }
         let count = bundle.conversations.len();
+        let version = bundle.version;
+        let mut created_folders: Vec<String> = vec![];
         self.tx(|c| {
             let taken = |table: &str, id: &str| -> AppResult<bool> {
                 Ok(c.query_row(&format!("SELECT 1 FROM {table} WHERE id = ?1"), [id], |_| Ok(())).optional()?.is_some())
             };
             let fresh_id = || uuid::Uuid::new_v4().to_string();
-            for Entry { mut conversation, mut messages } in bundle.conversations {
+            for Entry { mut conversation, mut messages, project } in bundle.conversations {
+                let wanted = if version >= 2 { project.as_deref().map(str::trim).filter(|n| !n.is_empty()) } else { None };
+                conversation.project_id = match wanted {
+                    Some(name) => import_project(c, name, &mut created_folders)?,
+                    None => None,
+                };
                 let remap_all = taken("conversations", &conversation.id)?;
                 if remap_all {
                     conversation.id = fresh_id();
@@ -551,10 +585,10 @@ impl Db {
                 }
                 let leaf = conversation.active_leaf_id.take().and_then(|l| ids.get(&l).cloned());
                 c.execute(
-                    "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params, active_leaf_id) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params, active_leaf_id, project_id) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![conversation.id, conversation.title, conversation.created_at, conversation.updated_at, conversation.provider_id,
-                        conversation.model_id, conversation.system_prompt, conversation.pinned, conversation.archived, json_text(&conversation.params), leaf],
+                        conversation.model_id, conversation.system_prompt, conversation.pinned, conversation.archived, json_text(&conversation.params), leaf, conversation.project_id],
                 )?;
                 c.execute("INSERT INTO conversations_fts (conversation_id, title) VALUES (?1, ?2)", params![conversation.id, conversation.title])?;
                 for m in messages.iter_mut() {
@@ -575,7 +609,7 @@ impl Db {
             }
             Ok(())
         })?;
-        Ok(count)
+        Ok((count, created_folders))
     }
 
     // ---- search --------------------------------------------------------
@@ -864,12 +898,21 @@ pub fn delete_all_conversations(db: State<'_, Db>) -> AppResult<()> {
 }
 /// Imports a JSON chat export chosen in the open dialog; returns how many chats were added.
 #[tauri::command]
-pub async fn import_conversations(db: State<'_, Db>, path: String) -> AppResult<usize> {
+pub async fn import_conversations(app: tauri::AppHandle, db: State<'_, Db>, path: String) -> AppResult<usize> {
     // Read off the async runtime; parsing and the transactional insert stay on this task.
     let json = tauri::async_runtime::spawn_blocking(move || std::fs::read_to_string(&path))
         .await
         .map_err(|e| AppError::io(e.to_string()))??;
-    db.import_bundle(&json)
+    let (count, folders) = db.import_bundle(&json)?;
+    // Imported projects need their folders; the rows exist already, so a failure here is reported
+    // but the chats stay (the project page offers "Recreate folder").
+    if !folders.is_empty() {
+        let root = crate::workspace::workspace_root(&app)?;
+        for f in folders {
+            std::fs::create_dir_all(root.join(f))?;
+        }
+    }
+    Ok(count)
 }
 #[tauri::command]
 pub fn search_conversations(db: State<'_, Db>, q: String) -> AppResult<Vec<SearchHit>> {
@@ -976,6 +1019,50 @@ mod tests {
         let json = r#"{"app":"ZeeChat","version":1,"conversations":[{"conversation":{"id":"c","title":"t","createdAt":1,"updatedAt":1,"providerId":"p","modelId":"m","pinned":false,"archived":false},"messages":[{"id":"m1","conversationId":"c","role":"user","parts":"oops","createdAt":1}]}]}"#;
         assert!(db.import_bundle(json).is_err());
         assert!(db.list_conversations(true).unwrap().is_empty());
+    }
+
+    fn bundle(version: i64, project: Option<&str>, conv_project_id: Option<&str>) -> String {
+        let proj = project.map(|p| format!(r#","project":"{p}""#)).unwrap_or_default();
+        let pid = conv_project_id.map(|p| format!(r#","projectId":"{p}""#)).unwrap_or_default();
+        format!(
+            r#"{{"app":"ZeeChat","version":{version},"conversations":[{{"conversation":{{"id":"c","title":"t","createdAt":1,"updatedAt":1,"providerId":"p","modelId":"m","pinned":false,"archived":false{pid}}},"messages":[]{proj}}}]}}"#
+        )
+    }
+
+    #[test]
+    fn imports_v1_bundle_unchanged() {
+        let db = Db::open_in_memory().unwrap();
+        let (n, folders) = db.import_bundle(&bundle(1, None, None)).unwrap();
+        assert_eq!((n, folders.len()), (1, 0));
+        assert_eq!(db.get_conversation("c").unwrap().project_id, None);
+        // a stray projectId in a file is never trusted
+        let db = Db::open_in_memory().unwrap();
+        db.import_bundle(&bundle(1, None, Some("ghost"))).unwrap();
+        assert_eq!(db.get_conversation("c").unwrap().project_id, None);
+    }
+
+    #[test]
+    fn imports_v2_bundle_creating_missing_project() {
+        let db = Db::open_in_memory().unwrap();
+        let (n, folders) = db.import_bundle(&bundle(2, Some("Acme: Q3"), None)).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(folders, vec!["Acme- Q3".to_string()]);
+        let pid = db.get_conversation("c").unwrap().project_id.unwrap();
+        let (name, folder): (String, String) = db
+            .with(|c| Ok(c.query_row("SELECT name, folder FROM projects WHERE id = ?1", [&pid], |r| Ok((r.get(0)?, r.get(1)?)))?))
+            .unwrap();
+        assert_eq!((name.as_str(), folder.as_str()), ("Acme: Q3", "Acme- Q3"));
+    }
+
+    #[test]
+    fn imports_v2_bundle_matching_existing_project_case_insensitive() {
+        let db = Db::open_in_memory().unwrap();
+        let existing = db.with(|c| crate::workspace::insert_project_row(c, "Acme", "Acme")).unwrap();
+        let (_, folders) = db.import_bundle(&bundle(2, Some("ACME"), None)).unwrap();
+        assert!(folders.is_empty());
+        assert_eq!(db.get_conversation("c").unwrap().project_id, Some(existing));
+        let count: i64 = db.with(|c| Ok(c.query_row("SELECT count(*) FROM projects", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]
