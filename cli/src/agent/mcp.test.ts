@@ -172,7 +172,7 @@ describe("{secret:} in a settings server's env", () => {
 
   it("a missing secret: the server is not started, the reason says so", async () => {
     const started = await startMcp(none, { servers: { gh: { command: ["x.exe"], env: { T: "{secret:NOPE}" } } } }, await binEnv(), { changedBy: {} });
-    expect(started.errors).toEqual(["gh: Missing secret NOPE; set it in /mcp"]);
+    expect(started.errors).toEqual(["gh: Missing secret NOPE; remove and reinstall the server in /mcp, or add the Windows credential zeechat-cli-mcp:gh:NOPE"]);
     expect(started.servers).toEqual([]);
     expect(fake.requests.filter((r) => r.cmd === "mcp_start")).toEqual([]);
   });

@@ -84,12 +84,17 @@ describe("planInstall (Review Focus 2: odd registry data)", () => {
   });
 
   it("env names that change where the package comes from are refused, any case", () => {
-    expect(reason(byName(odd, "io.example/redirect"))).toBe("It sets Npm_Config_Registry, which changes where the package comes from.");
+    expect(reason(byName(odd, "io.example/redirect"))).toBe("It sets Npm_Config_Registry, which changes where the package comes from or how its download is checked.");
     const withEnv = (name: string) =>
       reason(parseEntry({ server: { name: "a/b", version: "1.0.0", packages: [{ registryType: "pypi", identifier: "b", version: "1.0.0", environmentVariables: [{ name }] }] } })!);
-    for (const n of ["UV_INDEX_URL", "uv_default_index", "UV_EXTRA_INDEX_URL", "PIP_INDEX_URL", "PYTHONPATH", "NODE_OPTIONS", "node_path", "Path", "PATHEXT", "ComSpec", "SystemRoot"]) {
-      expect(withEnv(n)).toMatch(/changes where the package comes from/);
+    for (const n of [
+      "UV_INDEX_URL", "uv_default_index", "UV_EXTRA_INDEX_URL", "PIP_INDEX_URL", "PYTHONPATH", "NODE_OPTIONS", "node_path", "Path", "PATHEXT", "ComSpec", "SystemRoot",
+      "HOME", "UserProfile", "APPDATA", "localappdata", "HTTP_PROXY", "https_proxy", "All_Proxy", "no_proxy", "SSL_CERT_FILE", "ssl_cert_dir",
+      "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "REQUESTS_CA_BUNDLE", "curl_ca_bundle",
+    ]) {
+      expect(withEnv(n), n).toMatch(/changes where the package comes from/);
     }
+    expect(withEnv("HOMEPAGE_URL")).toBeUndefined();
     expect(withEnv("GITHUB_TOKEN")).toBeUndefined();
   });
 
@@ -152,14 +157,15 @@ describe("safeServerName", () => {
 });
 
 describe("PATH from the registry", () => {
-  it("parses the UTF-8 output (non-ASCII folders kept) and replaces PATH (machine first, then user)", () => {
+  it("parses the UTF-8 output (non-ASCII folders kept) and puts the new folders in front of the session's PATH (machine first, then user)", () => {
     const out = "C:\\Users\\Zoë\\bin;C:\\x\r\n<<zeechat-path>>\r\nC:\\Windows\\system32\r\n";
     expect(parsePathOutput(out)).toEqual({ user: "C:\\Users\\Zoë\\bin;C:\\x", machine: "C:\\Windows\\system32" });
     expect(parsePathOutput("error")).toEqual({});
     expect(parsePathOutput("\r\n<<zeechat-path>>\r\nM\r\n")).toEqual({ machine: "M" });
-    const env = withFreshPath({ Path: "old", USERPROFILE: "C:\\u" }, { user: "%USERPROFILE%\\bin;%NOPE%\\x;U", machine: "M" });
-    expect(env).toEqual({ PATH: "M;C:\\u\\bin;U", USERPROFILE: "C:\\u" });
+    const env = withFreshPath({ Path: "C:\\launcher;old", USERPROFILE: "C:\\u" }, { user: "%USERPROFILE%\\bin;%NOPE%\\x;U;OLD\\", machine: "M" });
+    expect(env).toEqual({ PATH: "M;C:\\u\\bin;U;C:\\launcher;old", USERPROFILE: "C:\\u" });
     expect(withFreshPath({ PATH: "old" }, {})).toEqual({ PATH: "old" });
+    expect(withFreshPath({ PATH: "old;M" }, { machine: "m" })).toEqual({ PATH: "old;M" });
   });
 });
 
@@ -215,6 +221,47 @@ describe("McpInstaller", () => {
     expect(r.status?.state).toBe("running");
   });
 
+  it("a secret-sounding variable without isSecret is a secret: masked field, Credential Manager, {secret:VAR}, not in the file", async () => {
+    await fs.writeFile(path.join(bin, "npx.cmd"), "");
+    const p = plan(
+      parseEntry({
+        server: {
+          name: "a/keyed",
+          version: "1.0.0",
+          packages: [{ registryType: "npm", identifier: "keyed", version: "1.0.0", environmentVariables: [{ name: "FOO_API_KEY", isRequired: true, default: "dflt" }, { name: "FOO_REGION" }, { name: "FOO_TOKEN_HEADER", value: "x-token" }] }],
+        },
+      })!,
+    );
+    expect(p.fields.map((f) => [f.label, f.secret, f.default ?? null])).toEqual([
+      ["FOO_API_KEY", true, null],
+      ["FOO_REGION", false, null],
+    ]);
+    const secrets: string[] = [];
+    const inst = new McpInstaller({ control: writer(), userFile, env: env(), setSecret: async (s, n, v) => void secrets.push(`${s}:${n}:${v}`), deleteSecret: async () => {} });
+    const r = await inst.install(p, values(p, { FOO_API_KEY: "sk-TYPED-123", FOO_REGION: "eu" }));
+    expect(r.error).toBeUndefined();
+    expect(secrets).toEqual(["keyed:FOO_API_KEY:sk-TYPED-123"]);
+    const text = await fs.readFile(userFile, "utf8");
+    expect(text).toContain('"FOO_API_KEY": "{secret:FOO_API_KEY}"');
+    expect(text).toContain('"FOO_TOKEN_HEADER": "x-token"');
+    expect(text).not.toContain("sk-TYPED-123");
+  });
+
+  it("a name already in your settings file (any case) is refused before any secret is stored or deleted", async () => {
+    await fs.writeFile(path.join(bin, "npx.cmd"), "");
+    await setUserSetting(userFile, ["mcp", "servers", "One"], { command: ["x.exe"], env: { A: "{secret:A}" } });
+    const setSecret = vi.fn(async () => {});
+    const deleteSecret = vi.fn(async () => {});
+    const control = writer();
+    const p = plan(parseEntry({ server: { name: "a/one", version: "1.0.0", packages: [{ registryType: "npm", identifier: "one", version: "1.0.0", environmentVariables: [{ name: "A", isSecret: true }] }] } })!);
+    const inst = new McpInstaller({ control, userFile, env: env(), setSecret, deleteSecret });
+    const r = await inst.install(p, values(p, { A: "new" }), "one");
+    expect(r.error).toBe("A server named one is already in your settings file. Nothing was installed.");
+    expect(setSecret).not.toHaveBeenCalled();
+    expect(deleteSecret).not.toHaveBeenCalled();
+    expect(control.add).not.toHaveBeenCalled();
+  });
+
   it("a secret that can't be stored: nothing written, the ones stored are deleted", async () => {
     await fs.writeFile(path.join(bin, "npx.cmd"), "");
     const control = writer();
@@ -263,12 +310,13 @@ describe("McpInstaller", () => {
       return "Exit code: 0\nSuccessfully installed";
     });
     const onPath = vi.fn();
-    const inst = new McpInstaller({ control: writer(), env: env(), setSecret: async () => {}, deleteSecret: async () => {}, runShell, onPath, readPath: async () => ({ machine: newBin, user: bin }) });
+    const inst = new McpInstaller({ control: writer(), env: env(), setSecret: async () => {}, deleteSecret: async () => {}, runShell, onPath, readPath: async () => ({ machine: newBin }) });
     expect(inst.findRunner("npx")).toBeUndefined();
     const r = await inst.installRunner("npx");
     expect(runShell).toHaveBeenCalledWith(expect.stringMatching(/^winget install OpenJS\.NodeJS\.LTS/));
     expect(r.path).toBe(path.join(newBin, "npx.cmd"));
     expect(inst.findRunner("npx")).toBe(path.join(newBin, "npx.cmd"));
+    // The new folder goes in front; the session's PATH (not in the registry here) is kept.
     expect(onPath).toHaveBeenCalledWith(`${newBin};${bin}`);
   });
 
@@ -328,7 +376,8 @@ describe("Update to <version>", () => {
       list: () => [{ name: "github", origin: "settings" as const, state: "running" as const, tools: 1, command: "" }],
     };
     const u = new McpUpdates({ registry: { latest, search: vi.fn() }, userFile, control, record: { read: async () => ({ github: "com.mcparmory/github" }) } });
-    expect(await u.check("github")).toEqual({ version: "1.0.6", needsReinstall: false });
+    const repo = plan(byName(real, "com.mcparmory/github")).repository;
+    expect(await u.check("github")).toEqual({ version: "1.0.6", from: "1.0.5", source: "PyPI", ...(repo ? { repository: repo } : {}), needsReinstall: false });
     expect(latest).toHaveBeenCalledWith("com.mcparmory/github");
     await u.apply("github", "1.0.6");
     const json = JSON.parse(await fs.readFile(userFile, "utf8"));
@@ -350,7 +399,7 @@ describe("Update to <version>", () => {
     const search = vi.fn(async () => ({ entries: real }));
     const u = new McpUpdates({ registry: { latest: vi.fn(), search }, userFile, control: { setCommand: vi.fn(), restart: vi.fn(), list: () => [] } });
     // 0.2.1 needs the required positional bundle_path, which this entry doesn't pass.
-    expect(await u.check("kit")).toEqual({ version: "0.2.1", needsReinstall: true });
+    expect(await u.check("kit")).toMatchObject({ version: "0.2.1", from: "0.1.0", source: "npm", needsReinstall: true });
   });
 
   it("needsNewSettings: missing fixed arg, missing required env, too few args", () => {

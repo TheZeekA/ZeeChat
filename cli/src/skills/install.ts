@@ -514,8 +514,14 @@ export class SkillInstaller {
       const branch = await this.defaultBranch(api);
       return make(await this.commitOf(api, branch, true), "");
     }
-    // A full commit sha needs no lookup.
-    if (SHA.test(p.rest[0])) return make(p.rest[0], p.rest.slice(1).join("/"));
+    // A full commit sha needs no lookup, except for the official badge: GitHub serves any commit of
+    // the fork network under the parent's path, so a sha link to anthropics/skills is official only
+    // when the commit is on its default branch.
+    if (SHA.test(p.rest[0])) {
+      const t = make(p.rest[0], p.rest.slice(1).join("/"));
+      if (t.badge === "official" && !(await this.onDefaultBranch(api, t.commit))) return { ...t, badge: "community" };
+      return t;
+    }
     // The ref may itself contain "/": try the shortest split first (git can't hold both a branch
     // "a" and "a/b", so one-segment refs, by far the most common, resolve in one call).
     const tries = Math.min(MAX_REF_TRIES, p.rest.length);
@@ -537,6 +543,20 @@ export class SkillInstaller {
       return JSON.parse(new TextDecoder().decode(r.body));
     } catch {
       throw new SkillInstallError(`GitHub sent ${what} that ZeeChat can't read.`);
+    }
+  }
+
+  /**
+   * Whether `commit` is the repository's default branch or behind it (GitHub's compare of
+   * `<default>...<commit>` says "identical" or "behind"). Anything else, or any error: false.
+   */
+  private async onDefaultBranch(api: string, commit: string): Promise<boolean> {
+    try {
+      const branch = await this.defaultBranch(api);
+      const cmp = await this.getJson(`${api}/compare/${encodePath(branch)}...${commit}?per_page=1`, 1024 * 1024, "the comparison");
+      return isObj(cmp) && (cmp.status === "identical" || cmp.status === "behind");
+    } catch {
+      return false;
     }
   }
 
@@ -666,12 +686,19 @@ export class SkillInstaller {
       return;
     }
     const now = this.now();
+    // While skills.json can't be read the records are unknown: a backup may be the only good copy,
+    // so `.old-` folders are left alone until it can be.
+    const recordsUnknown = (() => {
+      const s = readRecordFile(this.recordFile);
+      return s.corrupt !== undefined || s.blocked !== undefined;
+    })();
     for (const n of names) {
       const m = /^\.(staging|old|removing)-([0-9a-z]{1,12})-[0-9a-f]{8}(?:-(.+))?$/.exec(n);
       if (!m) continue;
       const age = now - parseInt(m[2], 36);
       const full = path.join(this.skillsDir, n);
       if (m[1] === "old") {
+        if (recordsUnknown) continue;
         if (age < OLD_STALE_MS && age > -STALE_MS) continue;
         const skill = m[3];
         if (!skill || skillNameProblem(skill)) {
@@ -1019,8 +1046,6 @@ export class SkillInstaller {
       }
       await rmQuiet(away);
     }
-    // Backups of this skill from an unfinished update go too (they must not bring it back).
-    await this.dropBackups(name);
     if (hadRecord) {
       const drop = () =>
         this.writeRecord((raw) => {
@@ -1037,6 +1062,9 @@ export class SkillInstaller {
         }
       }
     }
+    // Backups of this skill from an unfinished update go too (they must not bring it back), but
+    // only once the record no longer lists it: while it does, a backup may be its only copy.
+    await this.dropBackups(name);
     return { warnings };
   }
 }
@@ -1059,7 +1087,8 @@ function checkTarget(t: InstallTarget): InstallTarget {
     path: t.path,
     commit: t.commit,
     folder,
-    badge: badgeOf(t.owner, t.repo),
+    // Never upgraded: a sha link resolveLink found off anthropics/skills' default branch stays community.
+    badge: badgeOf(t.owner, t.repo) === "official" && t.badge === "official" ? "official" : "community",
     ...(typeof t.licence === "string" && t.licence ? { licence: cleanText(t.licence, LICENCE_MAX) } : {}),
     url: folderUrl(t.owner, t.repo, t.commit, t.path),
     ...(validRef(t.ref) ? { ref: t.ref } : {}),

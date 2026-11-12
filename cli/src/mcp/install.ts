@@ -13,7 +13,11 @@
 // (the host starts `.cmd` shims through cmd.exe), and no `{env:` / `{file:` / `{secret:` text,
 // which the settings loader would substitute. Env names must be `[A-Za-z_][A-Za-z0-9_]*`.
 //
-// Install order: secrets stored (if one fails, nothing is written and the ones stored are
+// A variable the user types whose name sounds secret (key, token, password, auth, …) is treated as
+// a secret too, even when the registry doesn't mark it.
+//
+// Install order: the name checked against the user's file (an existing server's credentials are
+// never touched) → secrets stored (if one fails, nothing is written and the ones stored are
 // deleted) → `mcp.servers.<name>` written → the server started. A failed start keeps the entry.
 
 import { execFile } from "node:child_process";
@@ -22,6 +26,7 @@ import path from "node:path";
 import type { McpStatus } from "./control";
 import { cleanText, compareVersions, type RegistryClient, type RegistryEntry, type RegistryInput, type RegistryPackage } from "./registry";
 import { MAX_SECRET_CHARS, TOO_LONG } from "./secrets";
+import { secretSoundingName } from "../settings/load";
 import { SECRET_VAR } from "../settings/substitute";
 import { readUserSetting } from "../settings/writeSettings";
 import { findProgram, system32 } from "../tools/programs";
@@ -58,11 +63,14 @@ export function argProblem(v: string): string | undefined {
 }
 
 /**
- * Env names that would change where npx/uvx download the package from (or what runs it), which
- * would make the warning's "downloaded from npm/PyPI" untrue: refused, whatever their case.
+ * Env names that would change where npx/uvx download the package from, how the download is checked
+ * (proxies, certificates) or what runs it, which would make the warning's "downloaded from
+ * npm/PyPI" untrue: refused, whatever their case. The profile folders go too (npm and uv read their
+ * config and cache from them).
  */
 export const redirectsDownload = (name: string): boolean =>
-  /^(?:npm_config_|uv_|pip_|python)/i.test(name) || /^(?:node_options|node_path|path|pathext|comspec|systemroot)$/i.test(name);
+  /^(?:npm_config_|uv_|pip_|python)/i.test(name) ||
+  /^(?:node_options|node_path|path|pathext|comspec|systemroot|home|userprofile|appdata|localappdata|http_proxy|https_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir|node_extra_ca_certs|node_tls_reject_unauthorized|requests_ca_bundle|curl_ca_bundle)$/i.test(name);
 
 /** Why a value can't be written as an env value, or undefined when it can. */
 export function envProblem(v: string): string | undefined {
@@ -184,9 +192,11 @@ export function planInstall(entry: RegistryEntry): PlanResult {
     if (!SECRET_VAR.test(name) || name.length > 100) return no(`Environment variable "${cleanText(name, 40)}" has an invalid name.`);
     if (seen.has(name.toLowerCase())) return no(`Environment variable ${name} is listed twice.`);
     seen.add(name.toLowerCase());
-    if (redirectsDownload(name)) return no(`It sets ${name}, which changes where the package comes from.`);
+    if (redirectsDownload(name)) return no(`It sets ${name}, which changes where the package comes from or how its download is checked.`);
     if ([v.value, v.default].some((x) => x !== undefined && SUBSTITUTED.test(x))) return no(`${name} contains {env:, {file: or {secret: text.`);
-    const secret = !!v.isSecret || Object.values(v.variables ?? {}).some((x) => x.isSecret);
+    // A value the user types for a secret-sounding name (FOO_API_KEY, …) is a secret too, even when
+    // the registry doesn't say so; a fixed value from the registry is public and stays as it is.
+    const secret = !!v.isSecret || Object.values(v.variables ?? {}).some((x) => x.isSecret) || (v.value === undefined && secretSoundingName(name));
     const fixed = !secret && v.value !== undefined ? (PLACEHOLDER.test(v.value) ? fillVariables(v.value, v.variables) : v.value) : undefined;
     if (fixed !== undefined) {
       const bad = envProblem(fixed);
@@ -368,13 +378,27 @@ function expandEntries(p: string, env: NodeJS.ProcessEnv): string {
     .join(";");
 }
 
-/** `env` with PATH replaced by the registry's machine + user PATH (when it could be read). */
+const pathKey = (d: string) => d.trim().replace(/[\\/]+$/, "").toLowerCase();
+
+/**
+ * `env` with the folders of the registry's machine + user PATH that the session's PATH lacks put
+ * in front of it (the session's own entries, e.g. ones a launcher added, are kept). Unchanged when
+ * nothing is new or the registry couldn't be read.
+ */
 export function withFreshPath(env: NodeJS.ProcessEnv, p: { user?: string; machine?: string }): NodeJS.ProcessEnv {
   const joined = expandEntries([p.machine, p.user].filter((x): x is string => !!x).join(";"), env);
-  if (!joined) return env;
+  const current = Object.entries(env).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
+  const have = new Set(current.split(";").filter((d) => d.trim()).map(pathKey));
+  const added: string[] = [];
+  for (const d of joined.split(";")) {
+    if (!d.trim() || have.has(pathKey(d))) continue;
+    have.add(pathKey(d));
+    added.push(d);
+  }
+  if (added.length === 0) return env;
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) if (k.toLowerCase() !== "path") out[k] = v;
-  out.PATH = joined;
+  out.PATH = [...added, ...(current ? [current] : [])].join(";");
   return out;
 }
 
@@ -391,11 +415,17 @@ export interface McpWriter {
 
 export interface InstallerDeps {
   /**
-   * Gets the PATH re-read after a winget install found the program: for servers started from now
-   * on (McpControl.setPath) and this session's own lookups. Never written to settings.
+   * Gets the PATH after a winget install found the program (the session's PATH with the registry's
+   * new folders in front): for servers started from now on (McpControl.setPath) and this session's
+   * own lookups. Never written to settings.
    */
   onPath?(path: string): void;
   control: McpWriter;
+  /**
+   * The user's own settings file: an install whose name is already a server there is refused
+   * before any secret is stored, so an existing credential is never overwritten or deleted.
+   */
+  userFile?: string;
   setSecret(server: string, name: string, value: string): Promise<void>;
   deleteSecret(server: string, name: string): Promise<void>;
   env?: NodeJS.ProcessEnv;
@@ -475,6 +505,19 @@ export class McpInstaller {
       for (const v of stored) await this.deps.deleteSecret(name, v).catch(() => {});
     };
     const say = (e: unknown) => cleanText((this.deps.mask ?? ((t: string) => t))(e instanceof Error ? e.message : String(e)), 300);
+    // Secrets are keyed by server name: never store (and on failure delete) them for a name your
+    // settings file already has, whatever its case.
+    if (this.deps.userFile) {
+      let servers: unknown;
+      try {
+        servers = await readUserSetting(this.deps.userFile, ["mcp", "servers"]);
+      } catch (e) {
+        return { name, error: `Couldn't read your settings: ${say(e)}. Nothing was installed.` };
+      }
+      if (servers && typeof servers === "object" && Object.keys(servers).some((k) => k.toLowerCase() === name.toLowerCase())) {
+        return { name, error: `A server named ${name} is already in your settings file. Nothing was installed.` };
+      }
+    }
     for (const s of built.secrets) {
       try {
         await this.deps.setSecret(name, s.name, s.value);
@@ -575,6 +618,17 @@ export interface UpdateDeps {
   record?: Pick<InstallRecord, "read">;
 }
 
+/** A newer registry version for a pinned settings server, with what the confirmation shows. */
+export interface UpdateOffer {
+  version: string;
+  /** The version pinned now. */
+  from: string;
+  source: "npm" | "PyPI";
+  /** The registry's repository link (cleaned), if any. */
+  repository?: string;
+  needsReinstall: boolean;
+}
+
 /** Offers and applies "Update to <version>" for pinned settings servers. */
 export class McpUpdates {
   constructor(private readonly deps: UpdateDeps) {}
@@ -589,7 +643,7 @@ export class McpUpdates {
    * version asks for arguments or variables this entry doesn't have, so only the pin can't be
    * changed (install it again from the browser instead).
    */
-  async check(name: string): Promise<{ version: string; needsReinstall: boolean } | undefined> {
+  async check(name: string): Promise<UpdateOffer | undefined> {
     const cmd = await this.command(name);
     const pin = cmd && pinnedPackage(cmd);
     if (!cmd || !pin) return undefined;
@@ -616,7 +670,13 @@ export class McpUpdates {
     }
     if (!latest || compareVersions(latest.version, pin.version) <= 0) return undefined;
     const env = await readUserSetting(this.deps.userFile, ["mcp", "servers", name, "env"]);
-    return { version: latest.version, needsReinstall: needsNewSettings(latest, cmd.slice(pin.index + 1), env && typeof env === "object" ? Object.keys(env) : []) };
+    return {
+      version: latest.version,
+      from: pin.version,
+      source: latest.source,
+      ...(latest.repository ? { repository: latest.repository } : {}),
+      needsReinstall: needsNewSettings(latest, cmd.slice(pin.index + 1), env && typeof env === "object" ? Object.keys(env) : []),
+    };
   }
 
   /** Rewrites the pin (env and everything else kept), then restarts it unless it is off. */

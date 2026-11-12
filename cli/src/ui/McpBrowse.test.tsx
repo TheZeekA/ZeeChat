@@ -137,7 +137,7 @@ describe("McpBrowse", () => {
 
   it("a failed start: installed but the masked reason is shown", async () => {
     const inst = installer({
-      install: vi.fn(async () => ({ name: "github", status: { name: "github", origin: "settings" as const, state: "failed" as const, reason: "Missing secret K; set it in /mcp", tools: 0, command: "" } })),
+      install: vi.fn(async () => ({ name: "github", status: { name: "github", origin: "settings" as const, state: "failed" as const, reason: "Missing secret K; remove and reinstall the server in /mcp, or add the Windows credential zeechat-cli-mcp:github:K", tools: 0, command: "" } })),
     });
     const all = JSON.parse(fixture("registry-search.json")) as { servers: Array<{ server: { name: string } }> };
     const one = JSON.stringify({ servers: all.servers.filter((s) => s.server.name === "com.mcparmory/github"), metadata: {} });
