@@ -1,0 +1,788 @@
+//! The Workspace: ordinary files on disk under `Documents\ZeeChat Workspace` that the agent creates
+//! and edits. `workspace_files` is only an index; the disk is the truth. Every path the model or UI
+//! hands us goes through `resolve`, which confines it to the Workspace root (and, for project chats,
+//! to the project's folder).
+
+use crate::db::Db;
+use crate::error::{AppError, AppResult};
+use crate::files;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Scope {
+    General,
+    Project { id: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteMode {
+    Create,
+    Overwrite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsFile {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub rel_path: String,
+    pub name: String,
+    pub format: String,
+    pub size: u64,
+    pub mtime: i64,
+    pub ext_modified: bool,
+    pub has_source: bool,
+    pub conversation_id: Option<String>,
+    /// "agent" | "user"
+    pub origin: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsRead {
+    pub file: WsFile,
+    pub text: String,
+    pub source: Option<String>,
+}
+
+// ---- root -----------------------------------------------------------------
+
+/// `<base>\workspace` when a data-dir override is set (debug smoke tests), else
+/// `<Documents>\ZeeChat Workspace`.
+pub fn root_from(base: Option<PathBuf>, documents: PathBuf) -> PathBuf {
+    match base {
+        Some(base) => base.join("workspace"),
+        None => documents.join("ZeeChat Workspace"),
+    }
+}
+
+/// The Workspace root, created if missing (it may have been deleted while the app runs).
+pub fn workspace_root(app: &tauri::AppHandle) -> AppResult<PathBuf> {
+    use tauri::Manager;
+    #[cfg(debug_assertions)]
+    let base = std::env::var_os("ZEECHAT_DATA_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+    #[cfg(not(debug_assertions))]
+    let base: Option<PathBuf> = None;
+    let documents = match base {
+        Some(_) => PathBuf::new(),
+        None => app.path().document_dir().map_err(|e| AppError::io(e.to_string()))?,
+    };
+    let root = root_from(base, documents);
+    std::fs::create_dir_all(&root)?;
+    Ok(root)
+}
+
+// ---- names and paths ------------------------------------------------------
+
+const RESERVED_STEMS: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
+    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn is_illegal_char(c: char) -> bool {
+    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control()
+}
+
+/// Windows treats `CON`, `con.txt`, `Nul .pdf`… as devices: the part before the first dot decides.
+fn is_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    RESERVED_STEMS.iter().any(|r| r.eq_ignore_ascii_case(stem))
+}
+
+/// Makes a model-supplied file name safe for Windows: illegal and control characters become `-`,
+/// trailing dots and spaces go, device names get a `_` prefix. Unicode is kept.
+pub fn sanitize_name(name: &str) -> AppResult<String> {
+    let replaced: String = name.chars().map(|c| if is_illegal_char(c) { '-' } else { c }).collect();
+    let trimmed = replaced.trim_end_matches(['.', ' ']);
+    if trimmed.trim().is_empty() {
+        return Err(AppError::io(format!("\"{name}\" is not a usable file name")));
+    }
+    Ok(if is_reserved(trimmed) { format!("_{trimmed}") } else { trimmed.to_string() })
+}
+
+/// Validates one path segment lexically. Rejects rather than repairs: a path that needs fixing
+/// here is either hostile or ambiguous.
+fn check_segment(seg: &str, whole: &str) -> AppResult<()> {
+    let bad = |why: &str| Err(AppError::io(format!("invalid Workspace path \"{whole}\": {why}")));
+    if seg.is_empty() {
+        return bad("empty path segment");
+    }
+    if seg == "." || seg == ".." {
+        return bad("'.' and '..' are not allowed");
+    }
+    if seg.chars().any(is_illegal_char) {
+        return bad("contains a character Windows does not allow");
+    }
+    if seg.ends_with('.') || seg.ends_with(' ') {
+        return bad("a name cannot end with a dot or space");
+    }
+    if is_reserved(seg) {
+        return bad("uses a reserved Windows device name");
+    }
+    Ok(())
+}
+
+/// Splits a relative path (either slash) into validated segments.
+fn split_rel(rel: &str) -> AppResult<Vec<String>> {
+    let norm = rel.replace('\\', "/");
+    if norm.is_empty() {
+        return Err(AppError::io("a Workspace path is required"));
+    }
+    if norm.starts_with('/') {
+        return Err(AppError::io(format!("invalid Workspace path \"{rel}\": absolute paths are not allowed")));
+    }
+    if norm.contains(':') {
+        return Err(AppError::io(format!("invalid Workspace path \"{rel}\": ':' is not allowed")));
+    }
+    let segs: Vec<String> = norm.split('/').map(str::to_string).collect();
+    for s in &segs {
+        check_segment(s, rel)?;
+    }
+    Ok(segs)
+}
+
+fn project_folder(db: &Db, id: &str) -> AppResult<String> {
+    use rusqlite::OptionalExtension;
+    db.with(|c| Ok(c.query_row("SELECT folder FROM projects WHERE id = ?1", [id], |r| r.get::<_, String>(0)).optional()?))?
+        .ok_or_else(|| AppError::io("project not found"))
+}
+
+/// Maps a scope-relative path to an absolute path under `root` and its `/`-separated Workspace
+/// rel_path. Project scope is confined to the project's folder; General scope may read anywhere in
+/// the Workspace but write only top-level files. Besides the lexical checks, the deepest existing
+/// ancestor is canonicalized so a junction or symlink cannot lead outside the root.
+pub fn resolve(root: &Path, db: &Db, scope: &Scope, rel: &str, access: Access) -> AppResult<(PathBuf, String)> {
+    let mut segs = split_rel(rel)?;
+    match scope {
+        Scope::Project { id } => {
+            let folder = project_folder(db, id)?;
+            check_segment(&folder, &folder)?;
+            if !root.join(&folder).is_dir() {
+                return Err(AppError::io("project folder is missing"));
+            }
+            segs.insert(0, folder);
+        }
+        Scope::General => {
+            if access == Access::Write && segs.len() != 1 {
+                return Err(AppError::io(
+                    "general chats can only create and edit files at the top level of the Workspace",
+                ));
+            }
+        }
+    }
+    std::fs::create_dir_all(root)?;
+    let full = segs.iter().fold(root.to_path_buf(), |p, s| p.join(s));
+    let canon_root = root.canonicalize()?;
+    let existing = full.ancestors().find(|p| p.symlink_metadata().is_ok()).unwrap_or(root);
+    let canon = existing.canonicalize()?;
+    if !full.starts_with(root) || !canon.starts_with(&canon_root) {
+        return Err(AppError::io(format!("invalid Workspace path \"{rel}\": outside the Workspace")));
+    }
+    Ok((full, segs.join("/")))
+}
+
+/// `rel` if nothing is there yet, else `stem (2).ext`, `stem (3).ext`…
+pub fn unique_rel(root: &Path, rel: &str) -> String {
+    let (dir, name) = match rel.rsplit_once('/') {
+        Some((d, n)) => (format!("{d}/"), n),
+        None => (String::new(), rel),
+    };
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    let taken = |r: &str| root.join(r).symlink_metadata().is_ok();
+    if !taken(rel) {
+        return rel.to_string();
+    }
+    (2..)
+        .map(|n| format!("{dir}{stem} ({n}){ext}"))
+        .find(|r| !taken(r))
+        .expect("unbounded range")
+}
+
+// ---- index rows -----------------------------------------------------------
+
+const WS_COLS: &str = "id, project_id, rel_path, name, format, size, mtime, ext_modified, source IS NOT NULL, \
+    conversation_id, origin, created_at, updated_at";
+
+fn row_to_file(r: &rusqlite::Row) -> rusqlite::Result<WsFile> {
+    Ok(WsFile {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        rel_path: r.get(2)?,
+        name: r.get(3)?,
+        format: r.get(4)?,
+        size: r.get::<_, i64>(5)? as u64,
+        mtime: r.get(6)?,
+        ext_modified: r.get::<_, i64>(7)? != 0,
+        has_source: r.get(8)?,
+        conversation_id: r.get(9)?,
+        origin: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
+fn get_row(db: &Db, rel: &str) -> AppResult<Option<WsFile>> {
+    use rusqlite::OptionalExtension;
+    db.with(|c| {
+        Ok(c.query_row(&format!("SELECT {WS_COLS} FROM workspace_files WHERE rel_path = ?1"), [rel], row_to_file)
+            .optional()?)
+    })
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn file_name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+fn format_of(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => e.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+fn disk_stats(path: &Path) -> AppResult<(u64, i64)> {
+    let meta = std::fs::metadata(path)?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Ok((meta.len(), mtime))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+/// The project a Workspace rel_path belongs to: its first segment, when that is a project folder.
+fn project_for_rel(db: &Db, scope: &Scope, rel: &str) -> AppResult<Option<String>> {
+    if let Scope::Project { id } = scope {
+        return Ok(Some(id.clone()));
+    }
+    let Some((first, _)) = rel.split_once('/') else { return Ok(None) };
+    use rusqlite::OptionalExtension;
+    db.with(|c| Ok(c.query_row("SELECT id FROM projects WHERE folder = ?1", [first], |r| r.get(0)).optional()?))
+}
+
+/// Returns the index row for an existing file, adding one (origin `user`) when the file was put
+/// there by hand and the index has not caught up yet.
+fn ensure_row(db: &Db, scope: &Scope, rel: &str, full: &Path) -> AppResult<WsFile> {
+    if let Some(f) = get_row(db, rel)? {
+        return Ok(f);
+    }
+    let (size, mtime) = disk_stats(full)?;
+    let project_id = project_for_rel(db, scope, rel)?;
+    let name = file_name(rel);
+    let now = now_ms();
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO workspace_files (id, project_id, rel_path, name, format, size, mtime, rendered_hash, ext_modified, \
+             conversation_id, origin, source, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, NULL, 'user', NULL, ?8, ?8)",
+            rusqlite::params![uuid::Uuid::new_v4().to_string(), project_id, rel, name, format_of(name), size as i64, mtime, now],
+        )?;
+        Ok(())
+    })?;
+    get_row(db, rel)?.ok_or_else(|| AppError::Db { message: "workspace row vanished".into() })
+}
+
+// ---- writes ---------------------------------------------------------------
+
+/// Sharing violations (the file is open in Word/Excel) and permission errors get a message the
+/// model and user can act on.
+fn map_write_err(name: &str, e: std::io::Error) -> AppError {
+    // 32 = ERROR_SHARING_VIOLATION, 33 = ERROR_LOCK_VIOLATION
+    if e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(32) | Some(33)) {
+        AppError::io(format!("{name} is open in another app; close it and try again"))
+    } else {
+        AppError::from(e)
+    }
+}
+
+/// `Create` never overwrites (collisions get ` (2)`…); `Overwrite` replaces an existing file in
+/// place. The disk is written first and the index row updated only after the write succeeded.
+#[allow(clippy::too_many_arguments)]
+pub fn write_file(
+    root: &Path,
+    db: &Db,
+    scope: &Scope,
+    path: &str,
+    bytes: &[u8],
+    mode: WriteMode,
+    source: Option<String>,
+    conversation_id: Option<String>,
+) -> AppResult<WsFile> {
+    use std::io::Write;
+    std::fs::create_dir_all(root)?;
+    // Repair the file name (the model's choice); leave any directory part to `resolve` to judge.
+    let norm = path.replace('\\', "/");
+    let cleaned = match norm.rsplit_once('/') {
+        Some((dir, name)) => format!("{dir}/{}", sanitize_name(name)?),
+        None => sanitize_name(&norm)?,
+    };
+    let (full, rel) = resolve(root, db, scope, &cleaned, Access::Write)?;
+    let hash = sha256_hex(bytes);
+    let now = now_ms();
+
+    match mode {
+        WriteMode::Create => {
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            // `create_new` makes the never-overwrite rule hold even if another writer races us.
+            let (rel, full) = loop {
+                let rel = unique_rel(root, &rel);
+                let full = root.join(&rel);
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&full) {
+                    Ok(mut f) => {
+                        if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
+                            drop(f);
+                            let _ = std::fs::remove_file(&full);
+                            return Err(map_write_err(file_name(&rel), e));
+                        }
+                        break (rel, full);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(map_write_err(file_name(&rel), e)),
+                }
+            };
+            let (size, mtime) = disk_stats(&full)?;
+            let project_id = project_for_rel(db, scope, &rel)?;
+            let name = file_name(&rel).to_string();
+            let inserted = db.tx(|c| {
+                // A row whose file is gone is stale (the disk is the truth); the new file replaces it.
+                c.execute("DELETE FROM workspace_files WHERE rel_path = ?1", [&rel])?;
+                c.execute(
+                    "INSERT INTO workspace_files (id, project_id, rel_path, name, format, size, mtime, rendered_hash, \
+                     ext_modified, conversation_id, origin, source, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, 'agent', ?10, ?11, ?11)",
+                    rusqlite::params![
+                        uuid::Uuid::new_v4().to_string(),
+                        project_id,
+                        rel,
+                        name,
+                        format_of(&name),
+                        size as i64,
+                        mtime,
+                        hash,
+                        conversation_id,
+                        source,
+                        now
+                    ],
+                )?;
+                Ok(())
+            });
+            if let Err(e) = inserted {
+                let _ = std::fs::remove_file(&full);
+                return Err(e);
+            }
+            get_row(db, &rel)?.ok_or_else(|| AppError::Db { message: "workspace row vanished".into() })
+        }
+        WriteMode::Overwrite => {
+            let name = file_name(&rel).to_string();
+            if !full.is_file() {
+                return Err(AppError::io(format!("{name} does not exist in the Workspace")));
+            }
+            ensure_row(db, scope, &rel, &full)?;
+            // Opening for write fails before truncating when the file is locked or read-only.
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&full)
+                .map_err(|e| map_write_err(&name, e))?;
+            f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| map_write_err(&name, e))?;
+            drop(f);
+            let (size, mtime) = disk_stats(&full)?;
+            db.with(|c| {
+                c.execute(
+                    "UPDATE workspace_files SET size = ?2, mtime = ?3, rendered_hash = ?4, ext_modified = 0, source = ?5, \
+                     updated_at = ?6 WHERE rel_path = ?1",
+                    rusqlite::params![rel, size as i64, mtime, hash, source, now],
+                )?;
+                Ok(())
+            })?;
+            get_row(db, &rel)?.ok_or_else(|| AppError::Db { message: "workspace row vanished".into() })
+        }
+    }
+}
+
+// ---- reads ----------------------------------------------------------------
+
+fn existing_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<(PathBuf, String)> {
+    let (full, rel) = resolve(root, db, scope, path, Access::Read)?;
+    if !full.is_file() {
+        return Err(AppError::io(format!("{path} was not found in the Workspace")));
+    }
+    Ok((full, rel))
+}
+
+/// A file's index row plus its text (documents, sheets and slides as plain text; images as "(image)").
+pub fn read_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<WsRead> {
+    let (full, rel) = existing_file(root, db, scope, path)?;
+    let file = ensure_row(db, scope, &rel, &full)?;
+    let text = match files::extract(&full.to_string_lossy())? {
+        files::Extracted::Image { .. } => "(image)".to_string(),
+        files::Extracted::File { text, .. } => text,
+    };
+    let source = db.with(|c| {
+        Ok(c.query_row("SELECT source FROM workspace_files WHERE id = ?1", [&file.id], |r| r.get::<_, Option<String>>(0))?)
+    })?;
+    Ok(WsRead { file, text, source })
+}
+
+/// A file's raw bytes, base64-encoded.
+pub fn read_bytes(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<String> {
+    use base64::Engine;
+    let (full, _) = existing_file(root, db, scope, path)?;
+    files::ensure_attachment_size(std::fs::metadata(&full)?.len())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(std::fs::read(&full)?))
+}
+
+/// Index rows: all of them (`None`), the top-level files (General), or one project's files.
+pub fn list_files(db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFile>> {
+    let (filter, arg) = match scope {
+        None => ("", None),
+        Some(Scope::General) => ("WHERE project_id IS NULL", None),
+        Some(Scope::Project { id }) => ("WHERE project_id = ?1", Some(id.clone())),
+    };
+    db.with(|c| {
+        let mut st = c.prepare(&format!("SELECT {WS_COLS} FROM workspace_files {filter} ORDER BY updated_at DESC"))?;
+        let rows = match &arg {
+            Some(id) => st.query_map([id], row_to_file)?.collect::<Result<Vec<_>, _>>()?,
+            None => st.query_map([], row_to_file)?.collect::<Result<Vec<_>, _>>()?,
+        };
+        Ok(rows)
+    })
+}
+
+// ---- commands -------------------------------------------------------------
+
+/// Runs disk work off the async runtime with the Workspace root (recreated if deleted) and the DB.
+async fn blocking<T: Send + 'static>(
+    app: tauri::AppHandle,
+    f: impl FnOnce(&Path, &Db) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = workspace_root(&app)?;
+        let db = app.state::<Db>();
+        f(&root, &db)
+    })
+    .await
+    .map_err(|e| AppError::io(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn workspace_root_path(app: tauri::AppHandle) -> AppResult<String> {
+    Ok(workspace_root(&app)?.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn workspace_write(
+    app: tauri::AppHandle,
+    scope: Scope,
+    path: String,
+    data_b64: String,
+    mode: WriteMode,
+    source: Option<String>,
+    conversation_id: Option<String>,
+) -> AppResult<WsFile> {
+    blocking(app, move |root, db| {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data_b64.as_bytes())
+            .map_err(|e| AppError::parse(format!("bad base64: {e}")))?;
+        write_file(root, db, &scope, &path, &bytes, mode, source, conversation_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn workspace_read(app: tauri::AppHandle, scope: Scope, path: String) -> AppResult<WsRead> {
+    blocking(app, move |root, db| read_file(root, db, &scope, &path)).await
+}
+
+#[tauri::command]
+pub async fn workspace_read_bytes(app: tauri::AppHandle, scope: Scope, path: String) -> AppResult<String> {
+    blocking(app, move |root, db| read_bytes(root, db, &scope, &path)).await
+}
+
+#[tauri::command]
+pub fn workspace_list(db: tauri::State<'_, Db>, scope: Option<Scope>) -> AppResult<Vec<WsFile>> {
+    list_files(&db, scope.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (tempfile::TempDir, PathBuf, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ZeeChat Workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        (dir, root, Db::open_in_memory().unwrap())
+    }
+
+    fn add_project(db: &Db, root: &Path, id: &str, folder: &str) {
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO projects (id, name, folder, created_at, updated_at) VALUES (?1, ?2, ?2, 1, 1)",
+                rusqlite::params![id, folder],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+
+    fn row_hash(db: &Db, rel: &str) -> (Option<String>, i64, i64) {
+        db.with(|c| {
+            Ok(c.query_row(
+                "SELECT rendered_hash, ext_modified, size FROM workspace_files WHERE rel_path = ?1",
+                [rel],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn root_from_honours_base_override() {
+        let docs = PathBuf::from(r"C:\Users\x\Documents");
+        assert_eq!(root_from(None, docs.clone()), docs.join("ZeeChat Workspace"));
+        assert_eq!(root_from(Some(PathBuf::from(r"D:\tmp")), docs), PathBuf::from(r"D:\tmp").join("workspace"));
+    }
+
+    #[test]
+    fn sanitize_rejects_and_fixes_names() {
+        assert_eq!(sanitize_name("CON.pdf").unwrap(), "_CON.pdf");
+        assert_eq!(sanitize_name("lpt9").unwrap(), "_lpt9");
+        assert_eq!(sanitize_name("a<b>.docx").unwrap(), "a-b-.docx");
+        assert_eq!(sanitize_name("x:y|z?.md").unwrap(), "x-y-z-.md");
+        assert_eq!(sanitize_name("tab\there.txt").unwrap(), "tab-here.txt");
+        assert_eq!(sanitize_name("notes. . ").unwrap(), "notes");
+        assert!(sanitize_name("  ").is_err());
+        assert!(sanitize_name("..").is_err());
+        assert_eq!(sanitize_name("Māori report.pdf").unwrap(), "Māori report.pdf");
+        assert_eq!(sanitize_name("報告.docx").unwrap(), "報告.docx");
+        assert_eq!(sanitize_name("CONTRACT.pdf").unwrap(), "CONTRACT.pdf");
+    }
+
+    #[test]
+    fn resolve_confines_scopes() {
+        let (_d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        add_project(&db, &root, "p2", "Other");
+        let proj = Scope::Project { id: "p1".into() };
+
+        assert!(resolve(&root, &db, &Scope::General, "Proj/x.md", Access::Write).is_err());
+        let (p, rel) = resolve(&root, &db, &Scope::General, "Proj/x.md", Access::Read).unwrap();
+        assert_eq!(rel, "Proj/x.md");
+        assert_eq!(p, root.join("Proj").join("x.md"));
+        let (_, rel) = resolve(&root, &db, &Scope::General, r"Proj\x.md", Access::Read).unwrap();
+        assert_eq!(rel, "Proj/x.md");
+        assert!(resolve(&root, &db, &proj, "../Other/x.md", Access::Read).is_err());
+        assert!(resolve(&root, &db, &proj, r"..\Other\x.md", Access::Read).is_err());
+        assert!(resolve(&root, &db, &proj, "sub/../../Other/x.md", Access::Read).is_err());
+        let (p, rel) = resolve(&root, &db, &proj, "sub/x.md", Access::Write).unwrap();
+        assert_eq!(rel, "Proj/sub/x.md");
+        assert_eq!(p, root.join("Proj").join("sub").join("x.md"));
+
+        for bad in [r"C:\x", "C:x", "a:b", "x.md:stream", "/etc/x", r"\x", r"\\server\share\x", "", ".", "a//b", "CON", "nul.txt", "x. "] {
+            assert!(resolve(&root, &db, &Scope::General, bad, Access::Read).is_err(), "{bad:?} must be rejected");
+            assert!(resolve(&root, &db, &proj, bad, Access::Write).is_err(), "{bad:?} must be rejected");
+        }
+
+        assert!(resolve(&root, &db, &Scope::Project { id: "nope".into() }, "x.md", Access::Read).is_err());
+        std::fs::remove_dir(root.join("Other")).unwrap();
+        let err = resolve(&root, &db, &Scope::Project { id: "p2".into() }, "x.md", Access::Read).unwrap_err();
+        assert_eq!(err.to_string(), "project folder is missing");
+    }
+
+    #[test]
+    fn unique_rel_suffixes_before_extension() {
+        let (_d, root, _db) = setup();
+        assert_eq!(unique_rel(&root, "r.pdf"), "r.pdf");
+        std::fs::write(root.join("r.pdf"), b"x").unwrap();
+        assert_eq!(unique_rel(&root, "r.pdf"), "r (2).pdf");
+        std::fs::write(root.join("r (2).pdf"), b"x").unwrap();
+        assert_eq!(unique_rel(&root, "r.pdf"), "r (3).pdf");
+        std::fs::write(root.join("README"), b"x").unwrap();
+        assert_eq!(unique_rel(&root, "README"), "README (2)");
+    }
+
+    #[test]
+    fn create_never_overwrites() {
+        let (_d, root, db) = setup();
+        let a = write_file(&root, &db, &Scope::General, "r.pdf", b"one", WriteMode::Create, None, None).unwrap();
+        let b = write_file(&root, &db, &Scope::General, "r.pdf", b"two", WriteMode::Create, Some("# md".into()), None).unwrap();
+        assert_eq!(a.rel_path, "r.pdf");
+        assert_eq!(b.rel_path, "r (2).pdf");
+        assert_eq!(b.name, "r (2).pdf");
+        assert_eq!(b.format, "pdf");
+        assert_eq!(b.origin, "agent");
+        assert!(b.has_source && !a.has_source);
+        assert_eq!(std::fs::read(root.join("r.pdf")).unwrap(), b"one");
+        assert_eq!(std::fs::read(root.join("r (2).pdf")).unwrap(), b"two");
+        // unsafe names are sanitized, project files land in the project folder
+        let c = write_file(&root, &db, &Scope::General, "CON.pdf", b"x", WriteMode::Create, None, None).unwrap();
+        assert_eq!(c.rel_path, "_CON.pdf");
+        add_project(&db, &root, "p1", "Proj");
+        let p = write_file(&root, &db, &Scope::Project { id: "p1".into() }, "notes.md", b"x", WriteMode::Create, None, None).unwrap();
+        assert_eq!(p.rel_path, "Proj/notes.md");
+        assert_eq!(p.project_id.as_deref(), Some("p1"));
+        assert!(root.join("Proj").join("notes.md").is_file());
+    }
+
+    #[test]
+    fn overwrite_updates_hash_and_clears_ext_modified() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "a.md", b"one", WriteMode::Create, None, None).unwrap();
+        let (h1, _, _) = row_hash(&db, "a.md");
+        db.with(|c| {
+            c.execute("UPDATE workspace_files SET ext_modified = 1", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let f = write_file(&root, &db, &Scope::General, "a.md", b"second", WriteMode::Overwrite, None, None).unwrap();
+        let (h2, ext, size) = row_hash(&db, "a.md");
+        assert_ne!(h1, h2);
+        // sha256("second")
+        assert_eq!(h2.as_deref(), Some("16367aacb67a4a017c8da8ab95682ccb390863780f7114dda0a0e0c55644c7c4"));
+        assert_eq!(ext, 0);
+        assert_eq!(size, 6);
+        assert!(!f.ext_modified);
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), b"second");
+        assert!(write_file(&root, &db, &Scope::General, "missing.md", b"x", WriteMode::Overwrite, None, None).is_err());
+    }
+
+    #[test]
+    fn write_to_readonly_file_reports_open_in_another_app() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "locked.docx", b"one", WriteMode::Create, None, None).unwrap();
+        let before = row_hash(&db, "locked.docx");
+        let path = root.join("locked.docx");
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms.clone()).unwrap();
+        let err = write_file(&root, &db, &Scope::General, "locked.docx", b"two", WriteMode::Overwrite, None, None).unwrap_err();
+        assert_eq!(err.to_string(), "locked.docx is open in another app; close it and try again");
+        assert_eq!(row_hash(&db, "locked.docx"), before);
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_out_of_the_root_is_rejected() {
+        let (d, root, db) = setup();
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"s").unwrap();
+        let link = root.join("link");
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "mklink /J failed");
+        assert!(resolve(&root, &db, &Scope::General, "link/secret.txt", Access::Read).is_err());
+        assert!(resolve(&root, &db, &Scope::General, "link/new.txt", Access::Read).is_err());
+        assert!(read_file(&root, &db, &Scope::General, "link/secret.txt").is_err());
+        std::fs::remove_dir(&link).unwrap();
+    }
+
+    #[test]
+    fn scope_serialises_tagged() {
+        assert_eq!(serde_json::to_string(&Scope::General).unwrap(), r#"{"kind":"general"}"#);
+        let p: Scope = serde_json::from_str(r#"{"kind":"project","id":"p1"}"#).unwrap();
+        assert_eq!(p, Scope::Project { id: "p1".into() });
+        let m: WriteMode = serde_json::from_str(r#""overwrite""#).unwrap();
+        assert_eq!(m, WriteMode::Overwrite);
+    }
+
+    #[test]
+    fn read_returns_text_source_and_indexes_hand_added_files() {
+        let (_d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        write_file(&root, &db, &Scope::General, "Māori notes.md", "kia ora".as_bytes(), WriteMode::Create, Some("src".into()), None).unwrap();
+        let r = read_file(&root, &db, &Scope::General, "Māori notes.md").unwrap();
+        assert_eq!(r.text, "kia ora");
+        assert_eq!(r.source.as_deref(), Some("src"));
+        assert_eq!(r.file.name, "Māori notes.md");
+
+        // a file dropped in the project folder by hand is readable from General scope and gets indexed
+        std::fs::write(root.join("Proj").join("hand.txt"), b"by hand").unwrap();
+        let r = read_file(&root, &db, &Scope::General, "Proj/hand.txt").unwrap();
+        assert_eq!(r.text, "by hand");
+        assert_eq!(r.file.origin, "user");
+        assert_eq!(r.file.project_id.as_deref(), Some("p1"));
+        assert_eq!(r.source, None);
+        let again = read_file(&root, &db, &Scope::Project { id: "p1".into() }, "hand.txt").unwrap();
+        assert_eq!(again.file.id, r.file.id);
+
+        let png: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        std::fs::write(root.join("pic.png"), png).unwrap();
+        assert_eq!(read_file(&root, &db, &Scope::General, "pic.png").unwrap().text, "(image)");
+        assert_eq!(read_bytes(&root, &db, &Scope::General, "pic.png").unwrap(), "iVBORw0KGgo=");
+
+        assert!(read_file(&root, &db, &Scope::General, "nope.md").is_err());
+        assert!(read_bytes(&root, &db, &Scope::Project { id: "p1".into() }, "../Māori notes.md").is_err());
+    }
+
+    #[test]
+    fn list_filters_by_scope() {
+        let (_d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        write_file(&root, &db, &Scope::General, "top.md", b"x", WriteMode::Create, None, None).unwrap();
+        write_file(&root, &db, &Scope::Project { id: "p1".into() }, "in.md", b"x", WriteMode::Create, None, None).unwrap();
+        let rels = |s: Option<&Scope>| list_files(&db, s).unwrap().into_iter().map(|f| f.rel_path).collect::<Vec<_>>();
+        assert_eq!(rels(None).len(), 2);
+        assert_eq!(rels(Some(&Scope::General)), vec!["top.md"]);
+        assert_eq!(rels(Some(&Scope::Project { id: "p1".into() })), vec!["Proj/in.md"]);
+    }
+
+    #[test]
+    fn create_replaces_stale_row_whose_file_is_gone() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "gone.md", b"one", WriteMode::Create, None, None).unwrap();
+        std::fs::remove_file(root.join("gone.md")).unwrap();
+        let f = write_file(&root, &db, &Scope::General, "gone.md", b"two", WriteMode::Create, None, None).unwrap();
+        assert_eq!(f.rel_path, "gone.md");
+        assert_eq!(list_files(&db, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn root_is_recreated_when_deleted() {
+        let (_d, root, db) = setup();
+        std::fs::remove_dir_all(&root).unwrap();
+        let f = write_file(&root, &db, &Scope::General, "x.txt", b"hi", WriteMode::Create, None, None).unwrap();
+        assert_eq!(f.rel_path, "x.txt");
+        assert!(root.join("x.txt").is_file());
+    }
+}
