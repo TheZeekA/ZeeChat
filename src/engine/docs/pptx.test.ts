@@ -85,4 +85,18 @@ describe("renderPptx", () => {
     await expect(tableXml([])).rejects.toThrow(/table/);
     await expect(tableXml([["A"], []])).rejects.toThrow(/row 2 is empty/);
   });
+
+  it("uses the 13.333 x 7.5 in widescreen slide the layout is drawn for, and tables stay on the slide", async () => {
+    const files = unzipSync(await renderPptx({ title: "d", slides: [{ layout: "table", title: "t", table: [["A", "B"], ...Array.from({ length: 30 }, (_, i) => [`r${i}`, "x"])] }] }, async () => ({ data: PNG })));
+    const size = /<p:sldSz cx="(\d+)" cy="(\d+)"/.exec(strFromU8(files["ppt/presentation.xml"]))!;
+    expect([Number(size[1]), Number(size[2])]).toEqual([12192000, 6858000]);
+    for (const n of Object.keys(files).filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k))) {
+      const xml = strFromU8(files[n]);
+      const frame = /<p:graphicFrame>[\s\S]*?<a:off x="(\d+)" y="(\d+)"\/>[\s\S]*?<a:ext cx="(\d+)"/.exec(xml);
+      if (!frame) continue;
+      const rowsH = [...xml.matchAll(/<a:tr h="(\d+)"/g)].reduce((s, m) => s + Number(m[1]), 0);
+      expect(Number(frame[2]) + rowsH).toBeLessThanOrEqual(6858000);
+      expect(Number(frame[1]) + Number(frame[3])).toBeLessThanOrEqual(12192000);
+    }
+  });
 });
