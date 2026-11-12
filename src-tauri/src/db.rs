@@ -907,15 +907,20 @@ pub async fn import_conversations(app: tauri::AppHandle, db: State<'_, Db>, path
     // The import is committed, so folder creation is best-effort: a failure is logged and the
     // project page offers "Recreate folder".
     if !folders.is_empty() {
+        let log = |line: String| {
+            if let Some(dir) = crate::logs::logs_dir(&app) {
+                let _ = crate::logs::append(&dir, "rust.log", &line);
+            }
+        };
         match crate::workspace::workspace_root(&app) {
             Ok(root) => {
                 for f in folders {
                     if let Err(e) = std::fs::create_dir_all(root.join(&f)) {
-                        eprintln!("import: could not create project folder {f}: {e}");
+                        log(format!("import: could not create project folder {f}: {e}"));
                     }
                 }
             }
-            Err(e) => eprintln!("import: could not open the Workspace root: {e}"),
+            Err(e) => log(format!("import: could not open the Workspace root: {e}")),
         }
     }
     Ok(count)
