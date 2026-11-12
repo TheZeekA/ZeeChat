@@ -129,8 +129,8 @@ export function ProjectsSection() {
             </li>
           )}
           {items.map((p) => {
-            // the project page shown, else the project of the open chat
-            const selected = view === "project" ? activeProjectId === p.id : chatProject === p.id;
+            // the project page shown, or the project of the chat shown; nothing on the Workspace page
+            const selected = view === "project" ? activeProjectId === p.id : view === "chat" && chatProject === p.id;
             return (
               <li key={p.id}>
                 <button

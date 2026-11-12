@@ -51,7 +51,10 @@ export function WorkspaceView() {
 
   const ws = useWorkspace.getState();
   const goToChat = (f: WsFile) => {
-    if (f.conversationId) void useChat.getState().open(f.conversationId);
+    if (!f.conversationId) return;
+    // Opening the chat that is already active changes nothing useViewSync reacts to.
+    useUi.getState().setView("chat");
+    void useChat.getState().open(f.conversationId);
   };
 
   return (
