@@ -164,6 +164,17 @@ describe("projects", () => {
     expect(screen.queryByRole("button", { name: "Acme" })).not.toBeInTheDocument();
   });
 
+  test("top navigation lists New, Search and Workspace; New is highlighted on an empty new chat", () => {
+    useChat.setState({ activeId: null, draft: {} });
+    useUi.setState({ view: "chat" });
+    render(<Sidebar />);
+    const nav = screen.getByRole("group", { name: "Main navigation" });
+    expect([...nav.querySelectorAll("button")].map((b) => b.textContent?.replace(/Ctrl\+\w/, ""))).toEqual(["New", "Search", "Workspace"]);
+    expect(screen.getByRole("button", { name: "New chat" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("button", { name: "Search chats" }));
+    expect(useUi.getState().searchOpen).toBe(true);
+  });
+
   test("exactly one thing is highlighted: the Workspace, the open project, or the chat (and its project)", () => {
     const now = Date.now();
     useConversations.setState({
