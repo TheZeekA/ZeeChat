@@ -7,12 +7,14 @@ import { cliSecretKey, deleteCliSecret, MissingSecretError, resolveSecretEnv, se
 describe("cliSecretKey", () => {
   it("names the terminal-only Credential Manager entry", () => {
     expect(cliSecretKey("github", "GITHUB_TOKEN")).toBe("zeechat-cli-mcp:github:GITHUB_TOKEN");
+    // Credential Manager names are case-insensitive: one entry per server whatever its case.
+    expect(cliSecretKey("GitHub", "GITHUB_TOKEN")).toBe("zeechat-cli-mcp:github:GITHUB_TOKEN");
   });
 });
 
 describe("secretVars", () => {
-  it("lists the {secret:} variables a server's env names, once each", () => {
-    expect(secretVars({ A: "{secret:TOKEN}", B: "Bearer {secret:TOKEN} {secret:OTHER}", C: "plain" })).toEqual(["TOKEN", "OTHER"]);
+  it("lists the whole-value {secret:} variables a server's env names, once each", () => {
+    expect(secretVars({ A: "{secret:TOKEN}", B: "{secret:TOKEN}", D: "{secret:OTHER}", C: "plain", E: "x {secret:MIXED}" })).toEqual(["TOKEN", "OTHER"]);
     expect(secretVars(undefined)).toEqual([]);
   });
 });
@@ -25,8 +27,8 @@ describe("resolveSecretEnv", () => {
   const get = async (key: string) => store[key] ?? null;
 
   it("replaces each placeholder with the server's stored value and returns the values", async () => {
-    const r = await resolveSecretEnv("gh", { GITHUB_TOKEN: "{secret:TOKEN}", AUTH: "Bearer {secret:TOKEN}", ORG: "{secret:ORG}", PLAIN: "1" }, get);
-    expect(r.env).toEqual({ GITHUB_TOKEN: "ghp_stored_token_1", AUTH: "Bearer ghp_stored_token_1", ORG: "acme-org", PLAIN: "1" });
+    const r = await resolveSecretEnv("GH", { GITHUB_TOKEN: "{secret:TOKEN}", AGAIN: "{secret:TOKEN}", ORG: "{secret:ORG}", PLAIN: "1" }, get);
+    expect(r.env).toEqual({ GITHUB_TOKEN: "ghp_stored_token_1", AGAIN: "ghp_stored_token_1", ORG: "acme-org", PLAIN: "1" });
     expect([...r.values].sort()).toEqual(["acme-org", "ghp_stored_token_1"]);
   });
 
@@ -78,9 +80,22 @@ describe("setCliSecret / deleteCliSecret", () => {
     ]);
   });
 
-  it("refuse a bad variable name or a value over 4 KB before asking the host", async () => {
+  it("refuse a bad variable name or a value over 1280 UTF-16 units before asking the host", async () => {
     await expect(setCliSecret("gh", "BAD NAME", "v")).rejects.toThrow();
-    await expect(setCliSecret("gh", "TOKEN", "x".repeat(4097))).rejects.toThrow("at most 4 KB");
+    await expect(setCliSecret("gh", "TOKEN", "x".repeat(1281))).rejects.toThrow("Too long to store in Windows Credential Manager (max 1280 characters).");
+    await expect(setCliSecret("gh", "TOKEN", "\u{1F600}".repeat(641))).rejects.toThrow("max 1280 characters");
     expect(fake.requests).toEqual([]);
+  });
+});
+
+describe("resolveSecretEnv refusals", () => {
+  const never = async () => {
+    throw new Error("should not be read");
+  };
+  it("an invalid name says so, not 'Missing secret'", async () => {
+    await expect(resolveSecretEnv("gh", { X: "{secret:not ok}" }, never)).rejects.toThrow('Invalid secret name "not ok"');
+  });
+  it("{secret:} text that is not the whole value is refused", async () => {
+    await expect(resolveSecretEnv("gh", { X: "Bearer {secret:T}" }, never)).rejects.toThrow("X: a {secret:} placeholder must be the whole value");
   });
 });

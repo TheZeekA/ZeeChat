@@ -58,8 +58,9 @@ struct KeyValue {
 
 /// The only Credential Manager names the terminal may write or delete.
 pub(crate) const CLI_SECRET_PREFIX: &str = "zeechat-cli-mcp:";
-/// Largest value `set_cli_secret` stores, in bytes.
-pub(crate) const MAX_CLI_SECRET_BYTES: usize = 4096;
+/// Largest value `set_cli_secret` stores, in UTF-16 code units: keyring stores UTF-16 and a
+/// Windows credential blob is at most 2560 bytes.
+pub(crate) const MAX_CLI_SECRET_CHARS: usize = 1280;
 
 fn check_cli_secret_key(key: &str) -> AppResult<()> {
     match key.strip_prefix(CLI_SECRET_PREFIX) {
@@ -71,8 +72,8 @@ fn check_cli_secret_key(key: &str) -> AppResult<()> {
 }
 
 fn check_cli_secret_value(value: &str) -> AppResult<()> {
-    if value.len() > MAX_CLI_SECRET_BYTES {
-        return Err(AppError::parse("a secret can be at most 4 KB"));
+    if value.encode_utf16().count() > MAX_CLI_SECRET_CHARS {
+        return Err(AppError::parse("Too long to store in Windows Credential Manager (max 1280 characters)."));
     }
     Ok(())
 }
@@ -247,8 +248,11 @@ mod tests {
     }
 
     #[test]
-    fn cli_secret_values_are_capped_at_4_kb() {
-        assert!(check_cli_secret_value(&"a".repeat(4096)).is_ok());
-        assert!(check_cli_secret_value(&"a".repeat(4097)).is_err());
+    fn cli_secret_values_are_capped_at_1280_utf16_units() {
+        assert!(check_cli_secret_value(&"a".repeat(1280)).is_ok());
+        // An astral character is two UTF-16 units: 640 of them fit, 641 do not.
+        assert!(check_cli_secret_value(&"\u{1F600}".repeat(640)).is_ok());
+        assert!(check_cli_secret_value(&"\u{1F600}".repeat(641)).is_err());
+        assert!(check_cli_secret_value(&"a".repeat(1281)).is_err());
     }
 }

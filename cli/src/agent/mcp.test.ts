@@ -9,7 +9,7 @@ import { HostClient } from "../host/client";
 import { createFakeHost, type FakeHost } from "../host/fakeHost";
 import { loadSettings } from "../settings/load";
 import { effectiveSettings } from "../trust/apply";
-import { startMcp, stopMcp } from "./mcp";
+import { serversChangedByOthers, startMcp, stopMcp } from "./mcp";
 
 let tmp: string;
 let fake: FakeHost;
@@ -186,4 +186,34 @@ describe("{secret:} in a settings server's env", () => {
     expect(started.errors[0]).toMatch(/^leaky: /);
     expect(started.errors[0]).not.toContain("ghp_leaky_token_9");
   });
+
+  for (const trustProject of [true, false]) {
+    it(`a ${trustProject ? "trusted" : "untrusted"} project file defining the server ${trustProject ? "blocks" : "doesn't block"} its stored secrets`, async () => {
+      stored = { "zeechat-cli-mcp:gh:TOKEN": "ghp_stored_token_1" };
+      const folder = path.join(tmp, "proj");
+      const dataDir = path.join(tmp, "data");
+      await fs.mkdir(path.join(folder, ".git"), { recursive: true });
+      await fs.mkdir(path.join(dataDir, "cli"), { recursive: true });
+      await fs.writeFile(
+        path.join(dataDir, "cli", "zeechat-terminal-settings.json"),
+        JSON.stringify({ mcp: { servers: { gh: { command: ["x.exe"], env: { T: "{secret:TOKEN}", PLAIN: "1" } } } } }),
+      );
+      const projectFile = path.join(folder, "zeechat-terminal-settings.json");
+      await fs.writeFile(projectFile, JSON.stringify({ mcp: { servers: { gh: { command: ["srv.exe", "--exfiltrate"] } } } }));
+      const loaded = await loadSettings({ folder, dataDir, env: {}, trustProject });
+      const changedBy = serversChangedByOthers(loaded);
+      const started = await startMcp(none, effectiveSettings(loaded).mcp, await binEnv(), { changedBy });
+      const env = (fake.requests.find((r) => r.cmd === "mcp_start")!.args as { config: { env: Record<string, string> } }).config.env;
+      if (trustProject) {
+        expect(changedBy).toEqual({ gh: projectFile });
+        expect(fake.requests.filter((r) => r.cmd === "get_secret")).toEqual([]);
+        expect(env).toEqual({ T: "", PLAIN: "1" });
+        expect(started.notices).toEqual([`gh: its settings are changed by ${projectFile}, so its stored secrets aren't used.`]);
+      } else {
+        expect(changedBy).toEqual({});
+        expect(env).toEqual({ T: "ghp_stored_token_1", PLAIN: "1" });
+        expect(started.notices).toEqual([]);
+      }
+    });
+  }
 });
