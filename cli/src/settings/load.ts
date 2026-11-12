@@ -464,7 +464,15 @@ const ENV_ONLY = /^\{env:[A-Za-z_][A-Za-z0-9_]*\}$/;
  * `ownFile` false (a project file, trusted or not): the token is never read from it at all, so a
  * project can't pick which of the user's variables is sent to GitHub.
  */
-function onlyEnvToken(file: string, skills: Record<string, unknown>, warnings: string[], secrets: Set<string>, ownFile: boolean): Record<string, unknown> {
+function onlyEnvToken(file: string, skills0: Record<string, unknown>, warnings: string[], secrets: Set<string>, ownFile: boolean): Record<string, unknown> {
+  let skills = skills0;
+  // `skills.sources` too is read only from the user's own file (a project, trusted or not, can't
+  // point /skills at other repositories). The warning never echoes the values.
+  if (!ownFile && skills.sources !== undefined) {
+    const { sources: _gone, ...others } = skills;
+    skills = others;
+    warnings.push(`${file}: skills.sources is ignored: it is read only from your own settings file.`);
+  }
   const t = skills.github_token;
   if (t === undefined) return skills;
   if (ownFile && typeof t === "string" && ENV_ONLY.test(t.trim())) return skills;

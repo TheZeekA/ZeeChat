@@ -169,7 +169,7 @@ describe("SkillsView: Installed", () => {
     expect(b.setEnabled).toHaveBeenCalledWith("alpha", false);
     expect(lastFrame()).toMatch(/alpha\s+off/);
     expect(lastFrame()).toContain(`Turned off "alpha". ${SKILL_CHANGE_NOTICE}`);
-    expect(onNotice).toHaveBeenCalledWith(SKILL_CHANGE_NOTICE);
+    expect(onNotice).toHaveBeenCalledWith(`Turned off "alpha". ${SKILL_CHANGE_NOTICE}`);
     await keys(stdin, DOWN, " ");
     await tick(20);
     expect(b.setEnabled).toHaveBeenLastCalledWith("proj", false);
@@ -238,6 +238,8 @@ describe("SkillsView: Installed", () => {
     expect(f).toContain("notes.md: changed locally — will be replaced");
     expect(f).toContain("mine.txt: added locally — will be removed");
     expect(f).toContain("y/n (default n)");
+    // An update brings in new upstream content: the install warning (exact text) too.
+    expect(f).toContain(COMMUNITY_SKILL_WARNING);
     // Enter is the default: no.
     await keys(stdin, ENTER);
     expect(inst.applyUpdate).not.toHaveBeenCalled();
@@ -249,7 +251,7 @@ describe("SkillsView: Installed", () => {
     expect(inst.applyUpdate).toHaveBeenCalledWith(plan, expect.any(Function));
     f = lastFrame() ?? "";
     expect(f).toContain(`Updated "beta". ${SKILL_CHANGE_NOTICE}`);
-    expect(onNotice).toHaveBeenCalledWith(SKILL_CHANGE_NOTICE);
+    expect(onNotice).toHaveBeenCalledWith(`Updated "beta". ${SKILL_CHANGE_NOTICE}`);
   });
 
   it("u: up to date says so; not from GitHub or a project skill is refused", async () => {
@@ -290,7 +292,7 @@ describe("SkillsView: Installed", () => {
     await tick(20);
     expect(inst.remove).toHaveBeenCalledWith("beta");
     expect(lastFrame()).toContain(`Removed "beta". ${SKILL_CHANGE_NOTICE}`);
-    expect(onNotice).toHaveBeenCalledWith(SKILL_CHANGE_NOTICE);
+    expect(onNotice).toHaveBeenCalledWith(`Removed "beta". ${SKILL_CHANGE_NOTICE}`);
   });
 });
 
@@ -427,7 +429,7 @@ describe("SkillsView: Browse", () => {
     d.resolve({ name: "debugging", record: record(), warnings: [] });
     await tick(20);
     expect(lastFrame()).toContain(`Installed "debugging" (community). ${SKILL_CHANGE_NOTICE}`);
-    expect(onNotice).toHaveBeenCalledWith(SKILL_CHANGE_NOTICE);
+    expect(onNotice).toHaveBeenCalledWith(`Installed "debugging". ${SKILL_CHANGE_NOTICE}`);
   });
 
   it("install errors (rate limit, refusals) are shown as their messages; no notice", async () => {
@@ -485,7 +487,65 @@ describe("SkillsView: Browse", () => {
     r.unmount();
     d.resolve({ name: "debugging", record: record(), warnings: [] });
     await tick(20);
-    expect(onNotice).toHaveBeenCalledWith(SKILL_CHANGE_NOTICE);
+    expect(onNotice).toHaveBeenCalledWith(`Installed "debugging". ${SKILL_CHANGE_NOTICE}`);
+  });
+
+  it("Esc while installing, then the install fails: the failure reaches the transcript (cleaned), no change notice", async () => {
+    const d = deferred<InstallResult>();
+    const { b } = backend({ entries: [entry("debugging")], inst: { install: vi.fn(() => d.promise) } });
+    const onNotice = vi.fn();
+    const r = show(b, { onClose: () => r.unmount(), onNotice });
+    await tick(30);
+    await keys(r.stdin, TAB, DOWN, ENTER);
+    await tick(20);
+    await keys(r.stdin, "i", RIGHT, ENTER, ESC);
+    d.reject(new Error("Refused: the skill contains a symbolic link (\"x‮\x07\")."));
+    await tick(20);
+    expect(onNotice).toHaveBeenCalledTimes(1);
+    expect(onNotice).toHaveBeenCalledWith('Couldn\'t install "debugging": Refused: the skill contains a symbolic link ("x ").', "error");
+  });
+
+  it("a preview that fails shows the reason and offers no install", async () => {
+    const { b, inst } = backend({ entries: [entry("debugging")], inst: { preview: vi.fn(async () => Promise.reject(new Error("Refused: SKILL.md is larger than 256 KB."))) } });
+    const { lastFrame, stdin } = show(b);
+    await tick(30);
+    await keys(stdin, TAB, DOWN, ENTER);
+    await tick(20);
+    expect(lastFrame()).toContain("Refused: SKILL.md is larger than 256 KB.");
+    expect(lastFrame()).not.toContain("i install");
+    await keys(stdin, "i");
+    expect(lastFrame()).not.toContain(COMMUNITY_SKILL_WARNING);
+    expect(inst.install).not.toHaveBeenCalled();
+  });
+
+  it("while a change is running, i on a detail says so on that screen (no warning opened)", async () => {
+    const d = deferred<void>();
+    const { b, inst } = backend({ user: ["alpha"], entries: [entry("debugging")], setEnabled: () => d.promise });
+    const { lastFrame, stdin } = show(b);
+    await tick(30);
+    await keys(stdin, " ", TAB, DOWN, ENTER);
+    await tick(20);
+    await keys(stdin, "i");
+    expect(lastFrame()).toContain("Still working on the last change");
+    expect(lastFrame()).not.toContain(COMMUNITY_SKILL_WARNING);
+    expect(inst.install).not.toHaveBeenCalled();
+    d.resolve();
+    await tick(20);
+    await keys(stdin, "i");
+    expect(lastFrame()).toContain(COMMUNITY_SKILL_WARNING);
+  });
+
+  it("the search box drops zero-width, bidi and control characters", async () => {
+    const { b } = backend({ entries: [entry("debugging")] });
+    const { lastFrame, frames, stdin } = show(b);
+    await tick(30);
+    await keys(stdin, TAB, "de​b‮u");
+    expect(lastFrame()).toContain("Search: debu");
+    expect(lastFrame()).toContain("debugging");
+    for (const f of frames) {
+      expect(f).not.toContain("‮");
+      expect(f).not.toContain("​");
+    }
   });
 });
 
@@ -493,6 +553,7 @@ describe("SkillsView: hostile text", () => {
   const evil = "\x1b[2J\x1b]8;;https://evil\x07X\u202Egnp.exe\u0007";
   it("cleans every string from the index, SKILL.md, file paths and warnings before drawing", async () => {
     const e = entry("evil", {
+      name: `ev${evil}il`,
       description: `desc ${evil}`,
       source: `obra/sup${evil}`,
       folder: `fold${evil}`,
@@ -508,9 +569,23 @@ describe("SkillsView: hostile text", () => {
       warnings: [`skills: skipped "${evil}"`],
       inst: { preview: vi.fn(async () => p) },
     });
+    // The Installed tab with hostile names, titles and descriptions (as if a loader let them through).
+    b.load = () => ({
+      skills: [
+        { name: `mi${evil}ne`, title: `ti${evil}tle`, description: `de${evil}sc`, scope: "user", dir: "C:\\u\\x", enabled: true },
+        { name: `pr${evil}oj`, description: `pd${evil}`, scope: "project", dir: "C:\\p\\x", enabled: false },
+      ],
+      notOffered: [{ name: `no${evil}t`, scope: "project", dir: "C:\\p\\y", reason: "untrusted" }],
+      warnings: [`skills: skipped "${evil}"`],
+    });
     const { lastFrame, frames, stdin } = show(b, { maxRows: 30 });
     await tick(30);
-    await keys(stdin, TAB, DOWN, ENTER);
+    const installedFrame = lastFrame() ?? "";
+    expect(installedFrame).toContain("mi [2J ]8;;https://evil Xgn");
+    expect(installedFrame).toContain("ti [2J ]8;;https://evil Xgnp.exe tle");
+    await keys(stdin, TAB);
+    expect(lastFrame()).toContain("ev [2J ]8;;https://evil Xgnp.");
+    await keys(stdin, DOWN, ENTER);
     await tick(20);
     // The ESC goes; what is left is plain text.
     expect(lastFrame()).toContain("[31mred[0m line");

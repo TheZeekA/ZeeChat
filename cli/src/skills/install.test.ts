@@ -742,6 +742,19 @@ describe("preview", () => {
     expect(err2.message).toMatch(/didn't match/);
     expectNothingInstalled();
   });
+
+  it("an oversized SKILL.md gets a size-specific message (by the tree's size, or a body larger than listed)", async () => {
+    const big: FakeCommit = { files: { "skills/pdf/SKILL.md": skillMd("pdf", `x: ${"a".repeat(256 * 1024)}\n`) } };
+    const gh = fakeGitHub([acme({ [C1]: big })]);
+    const err = await installer(gh).preview(entry()).catch((e) => e);
+    expect(err).toBeInstanceOf(SkillInstallError);
+    expect(err.message).toBe("Refused: SKILL.md is larger than 256 KB.");
+    expect(gh.raws()).toEqual([]);
+    const gh2 = fakeGitHub([acme({ [C1]: v1() })]);
+    gh2.setOverride((url, req) => (url.endsWith("/pdf/SKILL.md") && url.startsWith("https://raw.") ? { status: 200, headers: {}, body: new Uint8Array(req.maxBytes), truncated: true } : undefined));
+    const err2 = await installer(gh2).preview(entry()).catch((e) => e);
+    expect(err2.message).toBe("SKILL.md is larger than GitHub's file list said.");
+  });
 });
 
 describe("the token", () => {
