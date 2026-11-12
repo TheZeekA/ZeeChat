@@ -59,6 +59,15 @@ export class SkillInstallError extends Error {
   }
 }
 
+/** skills.json couldn't be written (the file is as it was). */
+class RecordSaveError extends SkillInstallError {
+  constructor(readonly code: string) {
+    super(`skills.json couldn't be saved (${code}); nothing was changed.`);
+  }
+}
+
+const errCode = (e: unknown) => (e instanceof RecordSaveError ? e.code : ((e as NodeJS.ErrnoException)?.code ?? "error"));
+
 /** What to install: one folder of a repository at one commit. */
 export interface InstallTarget {
   owner: string;
@@ -292,9 +301,19 @@ interface RecordState {
   /** The raw `skills` object (entries kept as they are, even ones ZeeChat can't read). */
   raw: Obj;
   skills: Record<string, InstalledRecord>;
-  /** The file exists but can't be read: kept as .bad before it is replaced. */
+  /** The file isn't JSON (or not a JSON object): kept as .bad before it is replaced. */
   corrupt?: string;
+  /** The file can't be read, is too large or is of another version: changes are refused (it is never replaced). */
+  blocked?: string;
 }
+
+/** A branch or tag name ZeeChat accepts: plain characters, no empty, `.` or `..` part. */
+export function validRef(ref: unknown): ref is string {
+  return typeof ref === "string" && /^[A-Za-z0-9._/-]{1,255}$/.test(ref) && ref.split("/").every((s) => s !== "" && s !== "." && s !== "..");
+}
+
+/** An object without a prototype (so names like `constructor` or `__proto__` are plain keys). */
+const dict = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
 
 function recordFrom(v: unknown): InstalledRecord | undefined {
   if (!isObj(v)) return undefined;
@@ -304,7 +323,9 @@ function recordFrom(v: unknown): InstalledRecord | undefined {
   if (more.length || !owner || !repo || !OWNER.test(owner) || !REPO.test(repo)) return undefined;
   if (p !== "" && relPathProblem(p)) return undefined;
   if (!SHA.test(commit) || (badge !== "official" && badge !== "community") || !url.startsWith("https://github.com/")) return undefined;
-  const out: Record<string, string> = {};
+  // A ref that isn't valid makes the entry unreadable (an update must not quietly follow another branch).
+  if (ref !== undefined && !validRef(ref)) return undefined;
+  const out = dict<string>();
   for (const [k, h] of Object.entries(files)) {
     if (relPathProblem(k) || typeof h !== "string" || !SHA256.test(h)) return undefined;
     out[k] = h;
@@ -316,7 +337,7 @@ function recordFrom(v: unknown): InstalledRecord | undefined {
     badge,
     ...(typeof licence === "string" && licence ? { licence: cleanText(licence, LICENCE_MAX) } : {}),
     url,
-    ...(typeof ref === "string" && /^[A-Za-z0-9._/-]{1,255}$/.test(ref) ? { ref } : {}),
+    ...(validRef(ref) ? { ref } : {}),
     installedAt,
     files: out,
   };
@@ -326,21 +347,22 @@ function readRecordFile(file: string): RecordState {
   let text: string;
   try {
     const st = fs.statSync(file);
-    if (!st.isFile()) return { raw: {}, skills: {}, corrupt: "it is not a file" };
-    if (st.size > RECORD_MAX_BYTES) return { raw: {}, skills: {}, corrupt: "it is too large" };
+    if (!st.isFile()) return { raw: {}, skills: dict(), blocked: "is not a file" };
+    if (st.size > RECORD_MAX_BYTES) return { raw: {}, skills: dict(), blocked: "is too large" };
     text = fs.readFileSync(file, "utf8");
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { raw: {}, skills: {} };
-    return { raw: {}, skills: {}, corrupt: `it can't be read (${(e as NodeJS.ErrnoException).code ?? "error"})` };
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { raw: {}, skills: dict() };
+    return { raw: {}, skills: dict(), blocked: `can't be read (${(e as NodeJS.ErrnoException).code ?? "error"})` };
   }
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch {
-    return { raw: {}, skills: {}, corrupt: "it isn't valid JSON" };
+    return { raw: {}, skills: dict(), corrupt: "it isn't valid JSON" };
   }
-  if (!isObj(data) || data.version !== RECORD_VERSION || !isObj(data.skills)) return { raw: {}, skills: {}, corrupt: "it isn't a version 1 skills record" };
-  const skills: Record<string, InstalledRecord> = {};
+  if (!isObj(data)) return { raw: {}, skills: dict(), corrupt: "it isn't a JSON object" };
+  if (data.version !== RECORD_VERSION || !isObj(data.skills)) return { raw: {}, skills: dict(), blocked: "isn't a version 1 skills record (made by a newer ZeeChat?)" };
+  const skills = dict<InstalledRecord>();
   for (const [name, v] of Object.entries(data.skills)) {
     if (skillNameProblem(name)) continue;
     const r = recordFrom(v);
@@ -380,7 +402,14 @@ export class SkillInstaller {
 
   /** Why skills.json can't be read, when it can't (it is kept as .bad on the next change). */
   recordProblem(): string | undefined {
-    return readRecordFile(this.recordFile).corrupt;
+    const s = readRecordFile(this.recordFile);
+    return s.corrupt ?? (s.blocked ? `skills.json ${s.blocked}` : undefined);
+  }
+
+  /** Refuses a change while skills.json can't be read safely (never replaced: it may be valid). */
+  private assertWritable(): void {
+    const s = readRecordFile(this.recordFile);
+    if (s.blocked) throw new SkillInstallError(`skills.json ${s.blocked}; nothing was changed. Fix or move the file, then try again.`);
   }
 
   /** Resolves a GitHub link to a pinned install target (one to three API calls). */
@@ -456,7 +485,7 @@ export class SkillInstaller {
     const tries = Math.min(MAX_REF_TRIES, p.rest.length);
     for (let k = 1; k <= tries; k++) {
       const ref = p.rest.slice(0, k).join("/");
-      if (!/^[A-Za-z0-9._/-]{1,255}$/.test(ref)) throw new SkillInstallError("That link's branch or tag name isn't one ZeeChat accepts.");
+      if (!validRef(ref)) throw new SkillInstallError("That link's branch or tag name isn't one ZeeChat accepts.");
       const commit = await this.commitOf(api, ref, false);
       if (commit) return make(commit, p.rest.slice(k).join("/"), ref);
     }
@@ -477,7 +506,7 @@ export class SkillInstaller {
 
   private async defaultBranch(api: string): Promise<string> {
     const repo = await this.getJson(api, 1024 * 1024, "the repository");
-    if (!isObj(repo) || typeof repo.default_branch !== "string" || !/^[A-Za-z0-9._/-]{1,255}$/.test(repo.default_branch)) throw new SkillInstallError("GitHub sent a repository ZeeChat can't read.");
+    if (!isObj(repo) || !validRef(repo.default_branch)) throw new SkillInstallError("GitHub sent a repository ZeeChat can't read.");
     return repo.default_branch;
   }
 
@@ -540,7 +569,7 @@ export class SkillInstaller {
     const dir = path.join(this.skillsDir, workName(this.now(), "staging"));
     await fsp.mkdir(dir);
     try {
-      const hashes: Record<string, string> = {};
+      const hashes = dict<string>();
       let received = 0;
       let done = 0;
       let licence: string | undefined;
@@ -548,9 +577,15 @@ export class SkillInstaller {
       const one = async (f: TreeFile) => {
         const room = SKILL_MAX_BYTES - received;
         const url = `https://raw.githubusercontent.com/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/${target.commit}/${encodePath(target.path ? `${target.path}/${f.path}` : f.path)}`;
-        const r = await this.gh.get(url, { maxBytes: Math.max(room, 0), accept: "application/octet-stream" });
+        // One byte more than expected is enough to tell a file that is larger than the list said.
+        const maxBytes = Math.max(0, Math.min(room, f.size + 1));
+        const r = await this.gh.get(url, { maxBytes, accept: "application/octet-stream" });
         if (r.status !== 200) throw new SkillInstallError(`GitHub answered ${r.status} for ${shown(f.path)}; nothing was installed.`);
-        if (r.truncated) throw new SkillInstallError("Refused: the skill is larger than 5 MB in all; nothing was installed.");
+        if (r.truncated) {
+          throw new SkillInstallError(
+            maxBytes === room ? "Refused: the skill is larger than 5 MB in all; nothing was installed." : `${shown(f.path)} is larger than GitHub's file list said; nothing was installed.`,
+          );
+        }
         received += r.body.length;
         if (received > SKILL_MAX_BYTES) throw new SkillInstallError("Refused: the skill is larger than 5 MB in all; nothing was installed.");
         if (r.body.length !== f.size || gitBlobSha(r.body, f.sha.length === 64 ? "sha256" : "sha1") !== f.sha) throw new SkillInstallError(`${shown(f.path)} didn't match GitHub's file list; nothing was installed.`);
@@ -603,17 +638,42 @@ export class SkillInstaller {
       if (m[1] === "old") {
         if (age < OLD_STALE_MS && age > -STALE_MS) continue;
         const skill = m[3];
-        if (skill && !skillNameProblem(skill) && this.existing(skill) === undefined) {
+        if (!skill || skillNameProblem(skill)) {
+          await rmQuiet(full);
+          continue;
+        }
+        const live = this.existing(skill);
+        if (live === undefined) {
           try {
             await this.renameFn(full, path.join(this.skillsDir, skill));
             warnings.push(`Restored the skill "${skill}" after an update that didn't finish.`);
-            continue;
           } catch {
             // left for next time
+          }
+          continue;
+        }
+        // The skill is there. The backup goes only once the record agrees with the live folder; if
+        // instead the record matches the backup (an update whose record couldn't be saved), the
+        // backup is put back. Otherwise it is kept (the user may have edited either).
+        const rec = this.installed()[skill.toLowerCase()];
+        const liveDir = path.join(this.skillsDir, live);
+        if (!rec || folderMatches(liveDir, rec.files)) {
+          await rmQuiet(full);
+        } else if (folderMatches(full, rec.files)) {
+          const away = path.join(this.skillsDir, workName(now, "removing", live));
+          try {
+            await this.renameFn(liveDir, away);
+          } catch {
             continue;
           }
+          try {
+            await this.renameFn(full, liveDir);
+            warnings.push(`Restored the previous "${live}": its update couldn't be recorded.`);
+            await rmQuiet(away);
+          } catch {
+            await this.renameFn(away, liveDir).catch(() => {});
+          }
         }
-        await rmQuiet(full);
       } else if (age >= STALE_MS || age < -24 * STALE_MS) {
         await rmQuiet(full);
       }
@@ -624,6 +684,7 @@ export class SkillInstaller {
 
   private async writeRecord(change: (raw: Obj) => void, warnings: string[]): Promise<void> {
     const state = readRecordFile(this.recordFile);
+    if (state.blocked) throw new SkillInstallError(`skills.json ${state.blocked}; nothing was changed. Fix or move the file, then try again.`);
     if (state.corrupt) {
       const bad = `${this.recordFile}.bad`;
       try {
@@ -644,7 +705,7 @@ export class SkillInstaller {
       await this.renameFn(tmp, this.recordFile);
     } catch (e) {
       await rmQuiet(tmp);
-      throw new SkillInstallError(`skills.json couldn't be saved (${(e as NodeJS.ErrnoException).code ?? "error"}); nothing was changed.`);
+      throw new RecordSaveError(errCode(e));
     }
   }
 
@@ -672,6 +733,7 @@ export class SkillInstaller {
     const name = target.folder;
     const problem = skillNameProblem(name);
     if (problem) throw new SkillInstallError(`Refused: ${shown(name)} can't be a skill name (${problem}).`);
+    this.assertWritable();
     await this.recover(warnings);
     this.refuseExisting(name);
     const files = await this.list(target, progress);
@@ -693,8 +755,9 @@ export class SkillInstaller {
         raw[name] = record;
       }, warnings);
     } catch (e) {
-      await this.discard(final);
-      throw e;
+      if (await this.discard(final)) throw e;
+      // The complete folder stays rather than a half-deleted one.
+      throw new SkillInstallError(`"${name}" is in place, but skills.json couldn't be saved (${errCode(e)}) and the folder couldn't be taken back; it works as a hand-made skill (remove it in /skills, then install again to track updates).`);
     }
     return { name, record, warnings };
   }
@@ -706,16 +769,20 @@ export class SkillInstaller {
     throw new SkillInstallError(`A skill folder named "${there}" already exists; remove it first.`);
   }
 
-  /** Moves a folder out of the loader's sight, then deletes it (a leftover is cleaned later). */
-  private async discard(dir: string): Promise<void> {
+  /**
+   * Moves a folder out of the loader's sight, then deletes it (a leftover is cleaned later). False
+   * when it can't be moved: it is then left whole (never deleted in place, which could leave half a
+   * skill visible).
+   */
+  private async discard(dir: string): Promise<boolean> {
     const away = path.join(this.skillsDir, workName(this.now(), "removing"));
     try {
       await this.renameFn(dir, away);
     } catch {
-      await rmQuiet(dir);
-      return;
+      return false;
     }
     await rmQuiet(away);
+    return true;
   }
 
   private async planNow(name: string, progress: (p: InstallProgress) => void): Promise<UpdatePlan> {
@@ -727,8 +794,11 @@ export class SkillInstaller {
     const [owner, repo] = record.source.split("/");
     const api = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
     let commit: string | undefined;
-    if (record.ref) commit = await this.commitOf(api, record.ref, false);
-    if (!commit) commit = await this.commitOf(api, await this.defaultBranch(api), true);
+    if (record.ref) {
+      // The branch or tag it was installed from; never quietly another one.
+      commit = await this.commitOf(api, record.ref, false);
+      if (!commit) throw new SkillInstallError(`The branch or tag "${record.ref}" is gone from ${record.source}; remove "${realName}" and install it again from another link.`);
+    } else commit = await this.commitOf(api, await this.defaultBranch(api), true);
     const folder = record.path ? record.path.slice(record.path.lastIndexOf("/") + 1) : repo;
     const target: InstallTarget = {
       owner,
@@ -756,8 +826,8 @@ export class SkillInstaller {
       else if (body === null || sha256(body) !== hash) local.push({ path: rel, change: "edited" });
       else if (nf && gitBlobSha(body, nf.sha.length === 64 ? "sha256" : "sha1") !== nf.sha) changed.push(rel);
     }
-    for (const f of files) if (!(f.path in record.files)) added.push(f.path);
-    for (const rel of onDisk.keys()) if (!(rel in record.files)) local.push({ path: rel, change: "added" });
+    for (const f of files) if (!Object.hasOwn(record.files, f.path)) added.push(f.path);
+    for (const rel of onDisk.keys()) if (!Object.hasOwn(record.files, rel)) local.push({ path: rel, change: "added" });
     const sort = (a: string, b: string) => a.localeCompare(b);
     local.sort((a, b) => sort(a.path, b.path));
     return {
@@ -784,6 +854,7 @@ export class SkillInstaller {
     // The plan's listing is re-checked (it is pinned to the commit; checking is cheap).
     if (!Array.isArray(plan.files)) throw new SkillInstallError("That update plan isn't valid.");
     const files = checkTree(plan.files.map((f) => ({ path: f.path, type: "blob", mode: "100644", sha: f.sha, size: f.size })));
+    this.assertWritable();
     await this.recover(warnings);
     const staged = await this.stage(target, files, progress);
     progress({ phase: "saving", done: files.length, total: files.length });
@@ -809,22 +880,56 @@ export class SkillInstaller {
       );
     }
     const next = this.makeRecord(target, staged.hashes, staged.licence);
-    try {
-      await this.writeRecord((raw) => {
+    const save = () =>
+      this.writeRecord((raw) => {
         for (const k of Object.keys(raw)) if (k.toLowerCase() === name.toLowerCase()) delete raw[k];
         raw[actual ?? name] = next;
       }, warnings);
+    try {
+      await save();
     } catch (e) {
+      const code = errCode(e);
       // Put the old version back so the folder and the record agree.
       const away = path.join(this.skillsDir, workName(this.now(), "removing"));
+      let newLive = true;
       try {
         await this.renameFn(final, away);
-        if (moved) await this.renameFn(old, final);
+        newLive = false;
       } catch {
-        // recover() restores .old- next time
+        // the new version stays live (handled below)
       }
-      await rmQuiet(away);
-      throw e;
+      if (!newLive) {
+        let restored = !moved;
+        if (moved) {
+          try {
+            await this.renameFn(old, final);
+            restored = true;
+          } catch {
+            // try to put the new version back instead
+          }
+        }
+        if (restored) {
+          await rmQuiet(away);
+          throw new SkillInstallError(`skills.json couldn't be saved (${code}); "${name}" is unchanged.`);
+        }
+        try {
+          await this.renameFn(away, final);
+          newLive = true;
+        } catch {
+          // Neither is in place: the backup (.old-) is put back by the next change; `away` is spare.
+          await rmQuiet(away);
+          throw new SkillInstallError(`skills.json couldn't be saved (${code}) and "${name}" couldn't be put back yet; the previous version will be restored the next time skills change.`);
+        }
+      }
+      // The new version is live under the old record: record it after all, or leave the backup for recover().
+      try {
+        await save();
+      } catch {
+        throw new SkillInstallError(
+          `The update of "${name}" is in place but skills.json couldn't be saved (${code}); the previous version is kept and will be restored the next time skills change.`,
+        );
+      }
+      warnings.push(`skills.json was saved on a second try.`);
     }
     if (moved) await rmQuiet(old);
     return { name: actual ?? name, record: next, warnings };
@@ -833,6 +938,7 @@ export class SkillInstaller {
   private async removeNow(name: string): Promise<{ warnings: string[] }> {
     const warnings: string[] = [];
     if (skillNameProblem(name)) throw new SkillInstallError(`There is no skill named ${shown(name)}.`);
+    this.assertWritable();
     await this.recover(warnings);
     const actual = this.existing(name);
     const hadRecord = this.installed()[name.toLowerCase()] !== undefined;
@@ -855,9 +961,20 @@ export class SkillInstaller {
       await rmQuiet(away);
     }
     if (hadRecord) {
-      await this.writeRecord((raw) => {
-        for (const k of Object.keys(raw)) if (k.toLowerCase() === name.toLowerCase()) delete raw[k];
-      }, warnings);
+      const drop = () =>
+        this.writeRecord((raw) => {
+          for (const k of Object.keys(raw)) if (k.toLowerCase() === name.toLowerCase()) delete raw[k];
+        }, warnings);
+      try {
+        await drop();
+      } catch (e) {
+        if (actual === undefined) throw e; // nothing was removed: the record error is accurate
+        try {
+          await drop();
+        } catch {
+          throw new SkillInstallError(`"${actual}" was removed, but skills.json couldn't be updated (${errCode(e)}); it is still listed there until you remove "${actual}" again.`);
+        }
+      }
     }
     return { warnings };
   }
@@ -884,7 +1001,7 @@ function checkTarget(t: InstallTarget): InstallTarget {
     badge: badgeOf(t.owner, t.repo),
     ...(typeof t.licence === "string" && t.licence ? { licence: cleanText(t.licence, LICENCE_MAX) } : {}),
     url: folderUrl(t.owner, t.repo, t.commit, t.path),
-    ...(typeof t.ref === "string" && /^[A-Za-z0-9._/-]{1,255}$/.test(t.ref) ? { ref: t.ref } : {}),
+    ...(validRef(t.ref) ? { ref: t.ref } : {}),
   };
 }
 
@@ -934,6 +1051,17 @@ function scanLocal(dir: string): Map<string, Uint8Array | null> {
   };
   walk(dir, "");
   return out;
+}
+
+/** True when `dir` holds exactly the recorded files with the recorded sha256s. */
+function folderMatches(dir: string, files: Record<string, string>): boolean {
+  const onDisk = scanLocal(dir);
+  const want = Object.entries(files);
+  if (onDisk.size !== want.length) return false;
+  return want.every(([rel, hash]) => {
+    const body = onDisk.get(rel);
+    return body !== undefined && body !== null && sha256(body) === hash;
+  });
 }
 
 /** Runs `fn` over `items`, at most `limit` at a time; on the first failure starts no more, waits, rethrows it. */
