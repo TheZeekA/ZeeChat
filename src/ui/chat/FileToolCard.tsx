@@ -3,7 +3,9 @@ import { FileCode, FileImage, FileSpreadsheet, FileText, FolderOpen, Presentatio
 import type { Part } from "../../engine/types";
 import { workspace } from "../../engine/workspace";
 import { parseFileToolResult, type FileToolResult } from "../../engine/tools/workspaceFiles";
+import { useProjects } from "../../stores/projects";
 import { useUi } from "../../stores/ui";
+import { useWorkspace } from "../../stores/workspace";
 import { ToolCallCard } from "./ToolCallCard";
 
 type ToolCallPart = Extract<Part, { type: "tool_call" }>;
@@ -19,13 +21,18 @@ function iconFor(name: string) {
   return FileText;
 }
 
-/** The project's name for a file. Projects arrive later; then this can look it up by projectId. */
-function projectName(r: FileToolResult): string | null {
-  return r.project;
+/**
+ * The current name of the file's project: looked up by the file's projectId (the Workspace index)
+ * in the projects list, so a renamed project shows its new name. Falls back to the name recorded in
+ * the tool result when the file or project isn't loaded.
+ */
+function useProjectName(r: FileToolResult | undefined): string | null {
+  const projectId = useWorkspace((s) => (r ? s.files.find((f) => f.id === r.fileId)?.projectId : undefined));
+  const name = useProjects((s) => (projectId ? s.items.find((p) => p.id === projectId)?.name : undefined));
+  return name ?? r?.project ?? null;
 }
 
-function statusLabel(r: FileToolResult): string {
-  const project = projectName(r);
+function statusLabel(r: FileToolResult, project: string | null): string {
   switch (r.action) {
     case "created":
       return project ? `Saved to project ${project}` : "Created and saved to Workspace";
@@ -43,6 +50,7 @@ export function FileToolCard({ part }: { part: ToolCallPart }) {
   const [problem, setProblem] = useState<string | null>(null);
   const openWorkspace = useUi((s) => s.openWorkspace);
   const result = parseFileToolResult(part.result);
+  const project = useProjectName(result);
   if (!result) return <ToolCallCard part={part} />;
   const Icon = iconFor(result.name);
 
@@ -64,7 +72,7 @@ export function FileToolCard({ part }: { part: ToolCallPart }) {
           <button type="button" onClick={() => void open()} className="block max-w-full truncate text-left font-medium text-primary hover:underline">
             {result.name}
           </button>
-          <div className="truncate text-xs text-tertiary">{statusLabel(result)}</div>
+          <div className="truncate text-xs text-tertiary">{statusLabel(result, project)}</div>
           {problem && (
             <div role="alert" className="text-xs text-danger">
               {problem}

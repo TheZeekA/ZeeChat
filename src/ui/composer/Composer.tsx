@@ -11,6 +11,7 @@ import { useConversations } from "../../stores/conversations";
 import { useKnowledge } from "../../stores/knowledge";
 import { useProviders } from "../../stores/providers";
 import { useSettings } from "../../stores/settings";
+import { useUi } from "../../stores/ui";
 import { MenuItem, Popover } from "../common/Popover";
 import { Tooltip } from "../common/Tooltip";
 import { AttachmentChip } from "./AttachmentChip";
@@ -120,6 +121,8 @@ export function Composer({ prefill, autoFocus = true }: ComposerProps) {
     let cancelled = false;
     void getCurrentWebview()
       .onDragDropEvent((event) => {
+        // The event is window-wide: while another page shows (a project takes its own drops), ignore it.
+        if (useUi.getState().view !== "chat") return;
         const p = event.payload;
         if (p.type === "over" || p.type === "enter") setDragging(true);
         else if (p.type === "leave") setDragging(false);

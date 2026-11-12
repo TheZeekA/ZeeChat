@@ -32,6 +32,7 @@ import {
 import type { Conversation, Message, Part, ProviderConfig } from "../engine/types";
 import { useConversations } from "./conversations";
 import { useKnowledge } from "./knowledge";
+import { useProjects } from "./projects";
 import { secretKeyFor, useProviders } from "./providers";
 import { useSettings } from "./settings";
 
@@ -91,7 +92,8 @@ interface ChatState {
   /** Chat settings picked before the first message of a new chat; applied when it is created. */
   draft: ChatDraft;
   open(id: string): Promise<void>;
-  newChat(): void;
+  /** Starts a new (draft) chat; with `projectId` it is created in that project on first send. */
+  newChat(projectId?: string): void;
   /**
    * Sends a user message; with compare models set for the chat, every model answers it (siblings).
    * Returns false when nothing was sent (no text, already streaming, no provider, or the message
@@ -126,7 +128,7 @@ interface ChatState {
   setDraft(draft: ChatDraft): void;
 }
 
-export type ChatDraft = Pick<Conversation, "systemPrompt" | "params">;
+export type ChatDraft = Pick<Conversation, "systemPrompt" | "params" | "projectId">;
 
 /** One streaming reply. */
 interface Run {
@@ -631,10 +633,10 @@ export const useChat = create<ChatState>((set, get) => {
       }
     },
 
-    newChat() {
+    newChat(projectId) {
       if (get().streaming) get().stop();
       leaveSlot(null);
-      set({ activeId: null, ...view([], undefined), error: undefined, draft: {} });
+      set({ activeId: null, ...view([], undefined), error: undefined, draft: projectId ? { projectId } : {} });
     },
 
     async send(text, attachments, opts) {
@@ -656,6 +658,7 @@ export const useChat = create<ChatState>((set, get) => {
             conv = await useConversations.getState().create(target.cfg.id, target.modelId, get().draft);
             // Knowledge bases picked for the new chat (and attachments indexed into it) are attached now.
             await useKnowledge.getState().adoptDraft(conv.id);
+            if (conv.projectId) void useProjects.getState().touch(conv.projectId);
           } catch (e) {
             set({ error: toAppError(e).message });
             return false;

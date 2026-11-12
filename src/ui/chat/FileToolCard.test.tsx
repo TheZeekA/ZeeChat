@@ -5,6 +5,8 @@ vi.mock("../../engine/workspace", () => ({ workspace: { open: vi.fn() } }));
 
 import { workspace } from "../../engine/workspace";
 import { useUi } from "../../stores/ui";
+import { useProjects } from "../../stores/projects";
+import { useWorkspace } from "../../stores/workspace";
 import type { Part } from "../../engine/types";
 import { FileToolCard } from "./FileToolCard";
 
@@ -23,6 +25,15 @@ test("shows the file name as a button and the created label", () => {
   render(<FileToolCard part={part()} />);
   expect(screen.getByRole("button", { name: "Report.pdf" })).toBeInTheDocument();
   expect(screen.getByText("Created and saved to Workspace")).toBeInTheDocument();
+});
+
+test("a renamed project shows its current name, looked up by the file's projectId", () => {
+  useWorkspace.setState({ files: [{ id: "f1", projectId: "p1", relPath: "The Report/Report.pdf", name: "Report.pdf", format: "pdf", size: 1, mtime: 1, extModified: false, hasSource: false, origin: "agent", createdAt: 1, updatedAt: 1 }] });
+  useProjects.setState({ items: [{ id: "p1", name: "Q3 Report", folder: "Q3 Report", createdAt: 1, updatedAt: 1, folderMissing: false }], loaded: true });
+  render(<FileToolCard part={part({ relPath: "The Report/Report.pdf", project: "The Report" })} />);
+  expect(screen.getByText("Saved to project Q3 Report")).toBeInTheDocument();
+  useWorkspace.setState({ files: [] });
+  useProjects.setState({ items: [] });
 });
 
 test("a project file names its project", () => {
