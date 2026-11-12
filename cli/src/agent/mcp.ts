@@ -10,7 +10,9 @@ import { markMcpServerExited, startMcpServer, stopMcpServer } from "../../../src
 import type { Tool } from "../../../src/engine/tools/types";
 import type { McpServerConfig } from "../../../src/engine/types";
 import type { LoadedConfig } from "../config/load";
-import { resolveSecretEnv } from "../mcp/secrets";
+import { resolveSecretEnv, secretVars, stripSecretEnv } from "../mcp/secrets";
+import type { LoadedSettings } from "../settings/load";
+import { safeSettings } from "../trust/risky";
 import { maskSecrets } from "../settings/mask";
 import type { ZSettings } from "../settings/schema";
 import { findProgram } from "../tools/programs";
@@ -60,7 +62,7 @@ function desktopServers(config: LoadedConfig, extra: McpSettings): McpServerConf
  * (the user's file only), resolved by `startMcp` from Credential Manager. The engine has no
  * start timeout, so `timeout` is accepted and not used.
  */
-function settingsServers(extra: McpSettings): McpServerConfig[] {
+function settingsServers(extra: McpSettings, changedBy: Record<string, string> = {}): (McpServerConfig & { secretsBlockedBy?: string })[] {
   return Object.entries(extra?.servers ?? {})
     .filter(([, s]) => s.enabled !== false)
     .map(([name, s]) => ({
@@ -70,7 +72,26 @@ function settingsServers(extra: McpSettings): McpServerConfig[] {
       args: s.command.slice(1),
       env: { ...(s.env ?? {}) },
       enabled: true,
+      ...(Object.hasOwn(changedBy, name) ? { secretsBlockedBy: changedBy[name] } : {}),
     }));
+}
+
+/**
+ * Settings servers that a source other than the user's own file (a project file as applied, or
+ * the command line) defines at all, by name → that source's path. Settings deep-merge, so such a
+ * source could change the command, arguments or env of a server whose env names `{secret:}`
+ * values: those servers start without their stored secrets.
+ */
+export function serversChangedByOthers(loaded: LoadedSettings): Record<string, string> {
+  const own = loaded.sources.find((s) => s.scope === "global")?.path;
+  const same = (a: string, b: string | undefined) => b !== undefined && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  const out: Record<string, string> = {};
+  for (const s of loaded.sources) {
+    if (s.scope === "global" || same(s.path, own)) continue;
+    const applied = s.trusted ? s.settings : safeSettings(s.settings);
+    for (const name of Object.keys(applied.mcp?.servers ?? {})) if (!Object.hasOwn(out, name)) out[name] = s.path;
+  }
+  return out;
 }
 
 /** Whether `startMcp` has anything to start. */
@@ -100,13 +121,22 @@ export function resolveMcpCommand(command: string, serverEnv: Record<string, str
  * up) and returned. A server that fails is reported as "<name>: <reason>" (callers mask secrets;
  * a settings server's resolved `{secret:}` values are masked here too). `onSecrets` gets those
  * values before the server starts, so callers can add them to every mask set first.
+ * `changedBy` (from `serversChangedByOthers`): those servers' `{secret:}` values are left empty
+ * and a notice says why.
  */
 export async function startMcp(
   config: LoadedConfig,
   extra?: McpSettings,
   processEnv: NodeJS.ProcessEnv = process.env,
-  opts: { onSecrets?: (values: string[]) => void } = {},
-): Promise<{ tools: Tool[]; errors: string[]; servers: string[] }> {
+  opts: { onSecrets?: (values: string[]) => void; changedBy?: Record<string, string> } = {},
+): Promise<{ tools: Tool[]; errors: string[]; servers: string[]; notices: string[] }> {
+  const notices: string[] = [];
+  const settingsEnv = async (s: ReturnType<typeof settingsServers>[number]) => {
+    const env = s.env ?? {};
+    if (s.secretsBlockedBy === undefined) return resolveSecretEnv(s.name, env);
+    if (secretVars(env).length > 0) notices.push(`${s.name}: its settings are changed by ${s.secretsBlockedBy}, so its stored secrets aren't used.`);
+    return { env: stripSecretEnv(env) };
+  };
   await listenForExits();
   const start = async (s: McpServerConfig, env: () => Promise<{ env: Record<string, string>; values?: string[] }>) => {
     let values: string[] = [];
@@ -126,9 +156,10 @@ export async function startMcp(
   };
   const results = await Promise.all([
     ...desktopServers(config, extra).map((s) => start(s, async () => ({ env: await loadEnv(s) }))),
-    ...settingsServers(extra).map((s) => start(s, () => resolveSecretEnv(s.name, s.env ?? {}))),
+    ...settingsServers(extra, opts.changedBy).map(({ secretsBlockedBy, ...s }) => start(s, () => settingsEnv({ ...s, secretsBlockedBy }))),
   ]);
   return {
+    notices,
     tools: results.flatMap((r) => r.tools ?? []),
     errors: results.flatMap((r) => (r.error ? [r.error] : [])),
     /** The servers that started, by name (the welcome view lists them). */

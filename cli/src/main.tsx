@@ -11,7 +11,7 @@ import path from "node:path";
 import { render, type Instance } from "ink";
 import { ready as yogaReady } from "yoga-layout";
 import { contextLimitFor } from "../../src/engine/params";
-import { hasMcpServers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
+import { hasMcpServers, serversChangedByOthers, startMcp, stopMcp, type McpSettings } from "./agent/mcp";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE, type Args } from "./args";
 import { checkDefaultAgent, loadAgents } from "./agents/registry";
@@ -603,8 +603,10 @@ async function main(argv: string[]): Promise<number> {
     seenSecrets.add(values);
     for (const s of sessions) s.addSecrets(values);
   };
-  const mcpStart = hasMcpServers(config, settings.mcp) ? startMcp(config, settings.mcp, process.env, { onSecrets: onMcpSecrets }) : undefined;
-  const laterNotices = mcpStart?.then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)));
+  const mcpStart = hasMcpServers(config, settings.mcp)
+    ? startMcp(config, settings.mcp, process.env, { onSecrets: onMcpSecrets, changedBy: serversChangedByOthers(loadedSettings) })
+    : undefined;
+  const laterNotices = mcpStart?.then((r) => [...r.notices.map(masked), ...r.errors.map((e) => masked(`An MCP server didn't start: ${e}`))]);
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
 
   // ---- /theme ----
