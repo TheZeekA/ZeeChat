@@ -445,6 +445,22 @@ export class McpControl {
     this.emit();
   }
 
+  /**
+   * Replaces a settings server's command in the user's file (env and everything else kept; "Update
+   * to <version>"). Takes effect at its next (re)start.
+   */
+  async setCommand(name: string, command: string[]): Promise<void> {
+    const e = this.settingsOnly(name);
+    if (!Array.isArray(command) || command.length === 0 || !command.every((c) => typeof c === "string") || command[0].trim() === "") {
+      throw new Error(`${e.name}: the command must be a program followed by its arguments.`);
+    }
+    await this.ownServer(e);
+    await setUserSetting(this.file(), ["mcp", "servers", e.name, "command"], command);
+    e.server = { ...e.server, command: command[0], args: command.slice(1) };
+    e.commandText = command.join(" ");
+    this.emit();
+  }
+
   /** Removes a settings server from the user's file, then stops it. */
   async remove(name: string): Promise<void> {
     const e = this.settingsOnly(name);

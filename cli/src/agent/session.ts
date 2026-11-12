@@ -465,14 +465,14 @@ export class AgentSession {
    * own calls, and returns the tool's result: the output, or the denial text (a custom command's
    * `` !`command` ``). stop() ends it, and its prompt, like a turn.
    */
-  async runShell(command: string): Promise<string> {
+  async runShell(command: string, opts: { timeoutMs?: number } = {}): Promise<string> {
     const shell = this.baseTools.find((t) => t.definition.name === "shell");
     if (!shell) return "Error: the shell tool isn't available";
     await this.running;
     const abort = new AbortController();
     this.abort = abort;
     try {
-      return await shell.run({ command }, { settings: this.opts.config.settings, signal: abort.signal });
+      return await shell.run({ command, ...(opts.timeoutMs !== undefined ? { timeout_ms: opts.timeoutMs } : {}) }, { settings: this.opts.config.settings, signal: abort.signal });
     } catch (e) {
       return `Error: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
