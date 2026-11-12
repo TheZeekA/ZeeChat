@@ -577,9 +577,13 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-/// Every regular file under `dir`, as `/`-joined rel paths prefixed with `prefix`.
-fn walk_files(dir: &Path, prefix: &str, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+/// Every regular file under `dir`, as `/`-joined rel paths prefixed with `prefix`. Directories that
+/// exist but cannot be listed go in `unreadable`: what is inside them is unknown, not gone.
+fn walk_files(dir: &Path, prefix: &str, out: &mut Vec<String>, unreadable: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        unreadable.push(prefix.to_string());
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let Ok(meta) = entry.path().symlink_metadata() else { continue };
@@ -588,11 +592,22 @@ fn walk_files(dir: &Path, prefix: &str, out: &mut Vec<String>) {
         }
         let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         if meta.is_dir() {
-            walk_files(&entry.path(), &rel, out);
+            walk_files(&entry.path(), &rel, out, unreadable);
         } else if meta.is_file() {
             out.push(rel);
         }
     }
+}
+
+/// True only when the disk positively says the file is not there (NotFound) and it is not inside a
+/// folder we failed to list. Any other error (locked, access denied) means "unknown": keep the row.
+fn is_gone(root: &Path, rel: &str, unreadable: &[String]) -> bool {
+    let lower = rel.to_lowercase();
+    if unreadable.iter().any(|u| lower.starts_with(&format!("{}/", u.to_lowercase()))) {
+        return false;
+    }
+    let full = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
+    matches!(full.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Reconciles the index with the disk: new files are indexed (origin `user`), top-level folders
@@ -604,6 +619,7 @@ pub fn rescan(root: &Path, db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFi
     std::fs::create_dir_all(root)?;
     // (rel_path, project_id) for every file found in scope
     let mut found: Vec<(String, Option<String>)> = Vec::new();
+    let mut unreadable: Vec<String> = Vec::new(); // folders whose contents could not be listed
 
     let mut top: Vec<(String, bool)> = Vec::new(); // (name, is_dir)
     for entry in std::fs::read_dir(root)?.flatten() {
@@ -640,7 +656,7 @@ pub fn rescan(root: &Path, db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFi
             }
         }
         let mut files = Vec::new();
-        walk_files(&root.join(&name), &name, &mut files);
+        walk_files(&root.join(&name), &name, &mut files, &mut unreadable);
         found.extend(files.into_iter().map(|rel| (rel, Some(project_id.clone()))));
     }
 
@@ -666,8 +682,9 @@ pub fn rescan(root: &Path, db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFi
 
     for (rel, project_id) in found {
         let full = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
-        let Ok((size, mtime)) = disk_stats(&full) else { continue };
+        // seen first: a file that cannot be stat'd right now is unknown, not gone
         seen.insert(rel.to_lowercase());
+        let Ok((size, mtime)) = disk_stats(&full) else { continue };
         match by_rel.remove(&rel.to_lowercase()) {
             None => {
                 let name = file_name(&rel);
@@ -700,8 +717,13 @@ pub fn rescan(root: &Path, db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFi
         }
     }
 
-    // anything still unmatched in scope has no file on disk any more
-    let gone: Vec<String> = by_rel.into_values().filter(|row| !seen.contains(&row.1.to_lowercase())).map(|row| row.0).collect();
+    // Unmatched rows lose their row only if the disk confirms the file is gone. The walk and the
+    // index read are not atomic (a concurrent write may land between them), so re-check each one.
+    let gone: Vec<String> = by_rel
+        .into_values()
+        .filter(|row| !seen.contains(&row.1.to_lowercase()) && is_gone(root, &row.1, &unreadable))
+        .map(|row| row.0)
+        .collect();
     if !gone.is_empty() {
         db.tx(|c| {
             for id in &gone {
@@ -784,21 +806,32 @@ pub async fn workspace_open(app: tauri::AppHandle, id: String) -> AppResult<()> 
     app.opener().open_path(full.to_string_lossy(), None::<&str>).map_err(|e| AppError::io(e.to_string()))
 }
 
+/// What to reveal: a file (selected in its folder), a project folder (which must exist), or the
+/// Workspace root (recreated if deleted). The bool is true for a file.
+fn reveal_target(root: &Path, db: &Db, id: Option<&str>, project_id: Option<&str>) -> AppResult<(PathBuf, bool)> {
+    match (id, project_id) {
+        (Some(id), _) => Ok((existing_by_id(root, db, id)?.1, true)),
+        (None, Some(pid)) => {
+            let folder = project_folder(db, pid)?;
+            check_segment(&folder, &folder)?;
+            let dir = root.join(folder);
+            if !dir.is_dir() {
+                return Err(AppError::io("project folder is missing"));
+            }
+            Ok((dir, false))
+        }
+        (None, None) => {
+            std::fs::create_dir_all(root)?;
+            Ok((root.to_path_buf(), false))
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn workspace_reveal(app: tauri::AppHandle, id: Option<String>, project_id: Option<String>) -> AppResult<()> {
     use tauri_plugin_opener::OpenerExt;
-    let (full, is_file) = blocking(app.clone(), move |root, db| match (id, project_id) {
-        (Some(id), _) => Ok((existing_by_id(root, db, &id)?.1, true)),
-        (None, Some(pid)) => {
-            let folder = project_folder(db, &pid)?;
-            check_segment(&folder, &folder)?;
-            let dir = root.join(folder);
-            std::fs::create_dir_all(&dir)?;
-            Ok((dir, false))
-        }
-        (None, None) => Ok((root.to_path_buf(), false)),
-    })
-    .await?;
+    let (full, is_file) =
+        blocking(app.clone(), move |root, db| reveal_target(root, db, id.as_deref(), project_id.as_deref())).await?;
     let opener = app.opener();
     if is_file {
         opener.reveal_item_in_dir(&full)
@@ -1184,6 +1217,67 @@ mod tests {
         assert!(rename_file(&root, &db, &p.id, "y").unwrap_err().to_string().contains("already exists"));
         assert!(rename_file(&root, &db, &p.id, "  ").is_err());
         assert!(root.join("Proj").join("z.md").is_file());
+    }
+
+    #[test]
+    fn rescan_keeps_rows_whose_file_exists_but_was_not_walked() {
+        // Simulates a write landing between the walk and the index read: the walk skips this name
+        // (lock-file filter), yet the file is on disk, so its row must survive with its metadata.
+        let (_d, root, db) = setup();
+        let f = write_file(&root, &db, &Scope::General, "~$late.docx", b"x", WriteMode::Create, Some("src".into()), None)
+            .unwrap();
+        rescan(&root, &db, None).unwrap();
+        let kept = list_files(&db, None).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].id.as_str(), kept[0].origin.as_str(), kept[0].has_source), (f.id.as_str(), "agent", true));
+        // once the file is really gone the row goes
+        std::fs::remove_file(root.join("~$late.docx")).unwrap();
+        rescan(&root, &db, None).unwrap();
+        assert!(list_files(&db, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn is_gone_treats_unknown_as_present() {
+        let (_d, root, _db) = setup();
+        std::fs::create_dir_all(root.join("Proj")).unwrap();
+        std::fs::write(root.join("Proj").join("a.md"), b"x").unwrap();
+        assert!(!is_gone(&root, "Proj/a.md", &[]));
+        assert!(is_gone(&root, "Proj/b.md", &[]));
+        // inside a folder that could not be listed, nothing is declared gone
+        assert!(!is_gone(&root, "Proj/b.md", &["Proj".to_string()]));
+        assert!(!is_gone(&root, "proj/deep/c.md", &["Proj".to_string()]));
+        assert!(is_gone(&root, "Other/c.md", &["Proj".to_string()]));
+    }
+
+    #[test]
+    fn rescan_keeps_rows_in_a_folder_it_cannot_list() {
+        let (_d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        write_file(&root, &db, &Scope::Project { id: "p1".into() }, "a.md", b"x", WriteMode::Create, None, None).unwrap();
+        // walk_files reports a directory it cannot list instead of treating it as empty
+        let mut files = Vec::new();
+        let mut unreadable = Vec::new();
+        walk_files(&root.join("nope"), "nope", &mut files, &mut unreadable);
+        assert_eq!((files.len(), unreadable), (0, vec!["nope".to_string()]));
+        // ...and a disappeared folder still cleans its rows up
+        std::fs::remove_dir_all(root.join("Proj")).unwrap();
+        rescan(&root, &db, None).unwrap();
+        assert!(list_files(&db, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reveal_target_reports_missing_project_folder_without_creating_it() {
+        let (_d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        assert_eq!(reveal_target(&root, &db, None, Some("p1")).unwrap(), (root.join("Proj"), false));
+        std::fs::remove_dir(root.join("Proj")).unwrap();
+        let err = reveal_target(&root, &db, None, Some("p1")).unwrap_err();
+        assert_eq!(err.to_string(), "project folder is missing");
+        assert!(!root.join("Proj").exists());
+        // a deleted root is recreated
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(reveal_target(&root, &db, None, None).unwrap(), (root.clone(), false));
+        assert!(root.is_dir());
     }
 
     #[test]
