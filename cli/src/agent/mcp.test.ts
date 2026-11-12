@@ -82,7 +82,7 @@ describe("startMcp with settings servers", () => {
     const loaded = await loadSettings({ folder, dataDir, env: { PW_DEBUG: "pw:api" } });
     const extra = effectiveSettings(loaded).mcp;
 
-    const started = await startMcp(config(), extra, await binEnv());
+    const started = await startMcp(config(), extra, await binEnv(), { changedBy: {} });
     expect(started.errors).toEqual([]);
     expect(started.servers).toContain("playwright");
     expect(started.servers).toHaveLength(2);
@@ -107,6 +107,7 @@ describe("startMcp with settings servers", () => {
       { settings: normalizeSettings({}), providers: [] },
       { servers: { broken: { command: ["x.exe"], env: { K: "secret-env-value-1" } } } },
       await binEnv(),
+      { changedBy: {} },
     );
     expect(started.tools).toEqual([]);
     expect(started.errors).toHaveLength(1);
@@ -124,7 +125,7 @@ describe("startMcp with settings servers", () => {
     try {
       // Only relative PATH entries (and the project folder itself): nothing is found, nothing starts.
       const env = { PATH: ".;proj", PATHEXT: ".COM;.EXE;.BAT;.CMD" };
-      const none = await startMcp(config(), { servers: { pw: { command: ["npx", "x"] }, rel: { command: [".\\srv.exe"] } } }, env);
+      const none = await startMcp(config(), { servers: { pw: { command: ["npx", "x"] }, rel: { command: [".\\srv.exe"] } } }, env, { changedBy: {} });
       expect(none.errors.sort()).toEqual([
         'Hidden: "hidden.exe" was not found (a program name is looked up only in the PATH\'s absolute folders, never the project folder; use a full path otherwise)',
         'Other: "other.exe" was not found (a program name is looked up only in the PATH\'s absolute folders, never the project folder; use a full path otherwise)',
@@ -134,7 +135,7 @@ describe("startMcp with settings servers", () => {
       ]);
       expect(fake.requests.filter((r) => r.cmd === "mcp_start")).toEqual([]);
       // With a real PATH folder, that absolute path is what the host is told to start.
-      const ok = await startMcp(config(), { servers: { pw: { command: ["npx", "x"] } } }, await binEnv());
+      const ok = await startMcp(config(), { servers: { pw: { command: ["npx", "x"] } } }, await binEnv(), { changedBy: {} });
       expect(ok.errors).toEqual([]);
       const commands = fake.requests.filter((r) => r.cmd === "mcp_start").map((r) => (r.args as { config: { command: string } }).config.command);
       expect(commands.length).toBeGreaterThan(0);
@@ -158,6 +159,7 @@ describe("{secret:} in a settings server's env", () => {
     stored = { "zeechat-cli-mcp:gh:TOKEN": "ghp_stored_token_1" };
     const order: string[] = [];
     const started = await startMcp(none, { servers: { gh: { command: ["x.exe"], env: { GITHUB_TOKEN: "{secret:TOKEN}", PLAIN: "1" } } } }, await binEnv(), {
+      changedBy: {},
       onSecrets: (values) => order.push(`secrets:${values.join(",")} before ${fake.requests.filter((r) => r.cmd === "mcp_start").length} starts`),
     });
     expect(started.errors).toEqual([]);
@@ -169,16 +171,24 @@ describe("{secret:} in a settings server's env", () => {
   });
 
   it("a missing secret: the server is not started, the reason says so", async () => {
-    const started = await startMcp(none, { servers: { gh: { command: ["x.exe"], env: { T: "{secret:NOPE}" } } } }, await binEnv());
+    const started = await startMcp(none, { servers: { gh: { command: ["x.exe"], env: { T: "{secret:NOPE}" } } } }, await binEnv(), { changedBy: {} });
     expect(started.errors).toEqual(["gh: Missing secret NOPE; set it in /mcp"]);
     expect(started.servers).toEqual([]);
     expect(fake.requests.filter((r) => r.cmd === "mcp_start")).toEqual([]);
+  });
+
+  it("fails closed: changedBy undefined reads no secret", async () => {
+    stored = { "zeechat-cli-mcp:gh:TOKEN": "ghp_stored_token_1" };
+    const started = await startMcp(none, { servers: { gh: { command: ["x.exe"], env: { T: "{secret:TOKEN}" } } } }, await binEnv(), { changedBy: undefined });
+    expect(fake.requests.filter((r) => r.cmd === "get_secret")).toEqual([]);
+    expect(started.notices.join("\n")).toContain("stored secrets aren't used");
   });
 
   it("a start error echoing the resolved value is masked", async () => {
     stored = { "zeechat-cli-mcp:leaky:TOKEN": "ghp_leaky_token_9" };
     const seen: string[] = [];
     const started = await startMcp(none, { servers: { leaky: { command: ["x.exe"], env: { T: "{secret:TOKEN}" } } } }, await binEnv(), {
+      changedBy: {},
       onSecrets: (v) => seen.push(...v),
     });
     expect(seen).toEqual(["ghp_leaky_token_9"]);
