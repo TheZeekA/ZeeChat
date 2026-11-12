@@ -110,7 +110,7 @@ test("Delete confirms, then trashes and removes the row", async () => {
 
 test("Go to chat only shows for files made in a chat", async () => {
   const open = vi.fn().mockResolvedValue(undefined);
-  useChat.setState({ open } as never);
+  const spy = vi.spyOn(useChat.getState(), "open").mockImplementation(open);
   render(<WorkspaceView />);
   await screen.findByText("report.pdf");
   fireEvent.click(screen.getByRole("button", { name: "Options for report.pdf" }));
@@ -119,6 +119,42 @@ test("Go to chat only shows for files made in a chat", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Options for budget.xlsx" }));
   fireEvent.click(screen.getByRole("menuitem", { name: /go to chat/i }));
   expect(open).toHaveBeenCalledWith("c9");
+  spy.mockRestore();
+});
+
+test("clicking the size cell opens the file; the menu button does not", async () => {
+  render(<WorkspaceView />);
+  await screen.findByText("report.pdf");
+  fireEvent.click(screen.getAllByText("2 KB")[0]);
+  expect(workspace.open).toHaveBeenCalledWith("a");
+  vi.mocked(workspace.open).mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Options for report.pdf" }));
+  expect(workspace.open).not.toHaveBeenCalled();
+});
+
+async function startRename() {
+  vi.mocked(workspace.rename).mockResolvedValue(file("c", "ideas.md", 1000));
+  render(<WorkspaceView />);
+  await screen.findByText("notes.md");
+  fireEvent.click(screen.getByRole("button", { name: "Options for notes.md" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /rename/i }));
+  const input = screen.getByLabelText("File name");
+  fireEvent.change(input, { target: { value: "ideas.md" } });
+  return input;
+}
+
+test("Enter then blur renames exactly once", async () => {
+  const input = await startRename();
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.blur(input);
+  expect(workspace.rename).toHaveBeenCalledTimes(1);
+});
+
+test("Escape then blur does not rename", async () => {
+  const input = await startRename();
+  fireEvent.keyDown(input, { key: "Escape" });
+  fireEvent.blur(input);
+  expect(workspace.rename).not.toHaveBeenCalled();
 });
 
 test("rename commits through the store", async () => {
