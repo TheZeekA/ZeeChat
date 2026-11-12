@@ -38,6 +38,7 @@ import { SessionPicker } from "./SessionPicker";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { McpView, type McpManager, type McpUpdater } from "./McpView";
 import { McpBrowse, type McpBrowseProps, type McpInstallerLike } from "./McpBrowse";
+import { SkillsView, type SkillsBackend } from "./SkillsView";
 import { PermissionsView } from "./PermissionsView";
 import type { OpenPrompt, PromptBridge } from "./promptBridge";
 import { useGlyphs } from "./theme";
@@ -119,6 +120,8 @@ export interface AppProps {
     installer(runShell: (command: string) => Promise<string>): McpInstallerLike;
     updates?: McpUpdater;
   };
+  /** `/skills`: installed skills and the public skills index. */
+  skills?: SkillsBackend;
   /** `/auto`: the project's auto-approve mode (the gate's), offered only in a trusted folder. */
   autoApprove?: { on(): boolean; trusted(): boolean; set(on: boolean): Promise<void> };
   /** The slash commands: built-ins and custom ones (default: the built-ins). */
@@ -299,6 +302,8 @@ export function App(props: AppProps) {
   const [mcpOpen, setMcpOpen] = useState(false);
   /** `/mcp` → `b`: the registry browser (over `/mcp`; kept, hidden, while a permission prompt asks). */
   const [mcpBrowse, setMcpBrowse] = useState(false);
+  /** `/skills` open (kept, hidden, while a permission prompt asks). */
+  const [skillsOpen, setSkillsOpen] = useState(false);
   /** `/git` open: its rows (undefined while read) and, after `i`, the .gitignore offer. */
   const [gitView, setGitView] = useState<{ info?: GitPanelInfo; offer?: "gitignore" } | undefined>(undefined);
   /** `/sessions` open: the folder's sessions. */
@@ -849,6 +854,10 @@ export function App(props: AppProps) {
       if (props.mcp) setMcpOpen(true);
       else addNotice("MCP servers aren't available here.", "warn");
     },
+    openSkills: () => {
+      if (props.skills) setSkillsOpen(true);
+      else addNotice("Skills aren't available here.", "warn");
+    },
     copy: (arg) => {
       // The latest turn: every assistant message after the last thing the user said.
       let from = entries.length - 1;
@@ -1016,7 +1025,7 @@ export function App(props: AppProps) {
   };
 
   // ---- layout and scrolling ----
-  const overlay = picker || sessionList !== undefined || permsView !== undefined || gitView !== undefined || mcpOpen || mcpBrowse || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
+  const overlay = picker || sessionList !== undefined || permsView !== undefined || gitView !== undefined || mcpOpen || mcpBrowse || skillsOpen || themeFrom !== undefined || configLines !== undefined || trustAsk !== undefined;
   const bottomRows = prompt || overlay ? overlayRows : inputRows;
   // The working line has its own row under the transcript (own ticker); not while a prompt or overlay is open.
   const showStatus = busy && !prompt && !overlay;
@@ -1234,6 +1243,19 @@ export function App(props: AppProps) {
             }}
             onRows={setOverlayRows}
           />
+        )}
+        {skillsOpen && props.skills && !mcpOpen && !picker && !sessionList && !permsView && !gitView && (
+          <Box display={prompt ? "none" : "flex"}>
+            <SkillsView
+              backend={props.skills}
+              active={!prompt}
+              width={width}
+              maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 8))}
+              onNotice={(t) => addNotice(t)}
+              onClose={() => setSkillsOpen(false)}
+              {...(prompt ? {} : { onRows: setOverlayRows })}
+            />
+          </Box>
         )}
         {gitView && !mcpOpen && !prompt && !picker && !sessionList && !permsView && (
           <GitView

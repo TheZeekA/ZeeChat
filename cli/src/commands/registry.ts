@@ -32,6 +32,8 @@ export interface CommandCtx {
   openSessionPicker(): void;
   /** `/git`: the repository panel. */
   openGit?(): void;
+  /** `/skills`: installed skills and the public skills index. */
+  openSkills?(): void;
   /** `/mcp`: the MCP server screen. */
   openMcp?(): void;
   /** `/copy`: puts the last reply's code block (`arg`: its number), or all of the reply (`all`), on the clipboard. */
@@ -92,7 +94,7 @@ export interface CommandDef {
 /** Built-in names a custom command can never take: this phase's and the ones later phases add. */
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   "model", "agent", "new", "sessions", "undo", "redo", "plan", "build", "theme", "config", "permissions", "auto",
-  "mcp", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit", "clear", "git", "copy",
+  "mcp", "skills", "lsp", "plugins", "init", "compact", "export", "help", "guide", "exit", "quit", "clear", "git", "copy",
 ]);
 
 /** Other names for a built-in. */
@@ -126,6 +128,9 @@ export function builtinCommands(): CommandDef[] {
     ),
     b("mcp", "manage MCP servers: restart, start, stop, remove", (_a, ctx) =>
       ctx.openMcp ? ctx.openMcp() : ctx.notice("MCP servers aren't available here.", "warn"),
+    ),
+    b("skills", "browse, install and manage skills: turn on/off, update, remove", (_a, ctx) =>
+      ctx.openSkills ? ctx.openSkills() : ctx.notice("Skills aren't available here.", "warn"),
     ),
     b("copy", "copy the last code block (or click one); /copy 2 the second, /copy all the reply", (a, ctx) =>
       ctx.copy ? ctx.copy(a.trim()) : ctx.notice("Copying isn't available here.", "warn"),

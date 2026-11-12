@@ -583,6 +583,25 @@ describe("SkillIndex.ensure", () => {
     expect(gh.calls.filter((c) => c.url === "https://api.github.com/repos/acme/tools")).toHaveLength(1);
   });
 
+  it("entries() shows what a source has found so far while it is being read (partial results)", async () => {
+    const gh = fakeGitHub([anthropicsRepo(), acmeRepo(commitOf(2), 6)]);
+    const idx = make(gh);
+    const seen: number[] = [];
+    let duringAcme = -1;
+    const r = await idx.ensure((p) => {
+      seen.push(idx.entries().length);
+      if (p.source === "acme/tools" && p.phase === "reading" && p.done === 3) duringAcme = idx.entries().length;
+    });
+    expect(r.warnings).toEqual([]);
+    // anthropics (2 skills under skills/) done, plus the first 3 acme ones read so far.
+    expect(duringAcme).toBe(5);
+    expect(Math.max(...seen)).toBe(8);
+    // Growing while reading, never shrinking.
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
+    expect(idx.entries()).toHaveLength(8);
+    expect(idx.search("acme-5")[0]?.name).toBe("acme-5");
+  });
+
   it("a removed source's entries are dropped from the cache", async () => {
     await make(fakeGitHub([anthropicsRepo(), acmeRepo()])).ensure();
     clock += 25 * 60 * 60 * 1000;
