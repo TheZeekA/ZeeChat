@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { db, kb, secrets, toAppError } from "../engine/ipc";
 import { retrieve } from "../engine/rag";
+import { combineRetrievers, projectRetriever } from "../engine/projectContext";
 import { canContinue, getAdapter, isLocalProvider } from "../engine/providers";
 import { endReasoning, reasoningControlSupported } from "../engine/providers/openai";
 import { requestParams } from "../engine/params";
@@ -420,7 +421,7 @@ export const useChat = create<ChatState>((set, get) => {
           }
         : {}; // once per send: compared replies leave out what doesn't fit instead of summarising again
 
-      const retriever = await knowledgeRetriever(conv.id);
+      const retriever = combineRetrievers(conv.projectId ? projectRetriever(conv.projectId) : undefined, await knowledgeRetriever(conv.id));
       if (signal.aborted) return;
       final = await runTurn({
         adapter,
@@ -433,7 +434,7 @@ export const useChat = create<ChatState>((set, get) => {
         continueFrom: opts.continueFrom,
         noThink: opts.noThink,
         ...(opts.notices?.length ? { notices: opts.notices } : {}),
-        tools: enabledTools(settings, conv.params?.tools),
+        tools: enabledTools(settings, conv.params?.tools, { inProject: !!conv.projectId }),
         idSlot,
         signal,
         ...(opts.compareGroup ? { meta: { compareGroup: opts.compareGroup } } : {}),
