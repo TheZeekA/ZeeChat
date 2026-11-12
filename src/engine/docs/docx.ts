@@ -51,7 +51,7 @@ export async function renderDocx(md: string, title: string): Promise<Uint8Array>
     sections: [{ children }],
   });
 
-  return new Uint8Array(await d.Packer.toBuffer(doc));
+  return new Uint8Array(await d.Packer.toArrayBuffer(doc));
 }
 
 type Ctx = { orderedInstance: number };

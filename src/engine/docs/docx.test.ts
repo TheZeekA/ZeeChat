@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { unzipSync, strFromU8 } from "fflate";
 import { renderDocx } from "./docx";
 
@@ -31,5 +31,18 @@ describe("renderDocx", () => {
   it("handles empty input", async () => {
     const files = unzipSync(await renderDocx("", "Empty"));
     expect(strFromU8(files["word/document.xml"])).toContain("<w:p");
+  });
+
+  it("does not use Node's Buffer (the WebView has none)", async () => {
+    // In WebView2, JSZip refuses the "nodebuffer" output that Packer.toBuffer asks for.
+    const d = await import("docx");
+    const spy = vi.spyOn(d.Packer, "toBuffer").mockRejectedValue(new Error("nodebuffer is not supported by this platform"));
+    try {
+      const bytes = await renderDocx("# Kia ora", "Doc");
+      expect(bytes[0]).toBe(0x50);
+      expect(bytes[1]).toBe(0x4b);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
