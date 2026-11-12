@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { unzipSync, strFromU8 } from "fflate";
 import { renderPptx, type DeckSpec } from "./pptx";
 import { setRasterizer } from "./image";
+import { stubDom } from "./test-dom";
 
 const PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -32,6 +33,7 @@ describe("renderPptx", () => {
   });
 
   it("rasterises svg images to png", async () => {
+    stubDom();
     setRasterizer(async () => Uint8Array.from(atob(PNG.split(",")[1]), (c) => c.charCodeAt(0)));
     const svg =
       "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');

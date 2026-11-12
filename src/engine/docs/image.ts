@@ -1,12 +1,82 @@
 // SVG validation and SVG -> PNG rasterisation (webview canvas at runtime).
 
-/** Strips <script> blocks and on*= handlers; requires a root <svg. Returns the cleaned SVG. */
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const ELEMENTS = new Set(
+  ("svg g defs symbol use path rect circle ellipse line polyline polygon text tspan textPath title desc " +
+    "linearGradient radialGradient stop clipPath mask pattern marker image a style " +
+    "filter feBlend feColorMatrix feComposite feFlood feGaussianBlur feMerge feMergeNode feMorphology feOffset feDropShadow").split(" "),
+);
+
+const ATTRIBUTES = new Set(
+  ("id class style xmlns xmlns:xlink xml:space version viewBox preserveAspectRatio width height x y x1 y1 x2 y2 " +
+    "cx cy r rx ry fx fy d points transform dx dy rotate textLength lengthAdjust href xlink:href " +
+    "fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray " +
+    "stroke-dashoffset stroke-miterlimit opacity color display visibility overflow " +
+    "font-family font-size font-weight font-style font-variant letter-spacing word-spacing text-anchor text-decoration " +
+    "dominant-baseline alignment-baseline baseline-shift writing-mode direction " +
+    "clip-path clip-rule mask filter marker-start marker-mid marker-end markerWidth markerHeight markerUnits refX refY orient " +
+    "gradientUnits gradientTransform spreadMethod offset stop-color stop-opacity " +
+    "patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits " +
+    "in in2 result stdDeviation mode type values operator k1 k2 k3 k4 flood-color flood-opacity radius " +
+    "filterUnits primitiveUnits slope intercept amplitude exponent startOffset method spacing side").split(" "),
+);
+
+/** A reference is safe only if it points inside the document or at an embedded image. */
+const safeRef = (v: string) => /^\s*#/.test(v) || /^\s*data:image\//i.test(v);
+
+/** Drops @import rules, and any url() that is not #fragment or data:image/. */
+function cleanCss(css: string): string {
+  return css
+    .replace(/@import\b[^;{}]*(;|$)/gi, "")
+    .replace(/url\(\s*(['"]?)\s*(?!#|data:image\/)[^)]*\)/gi, "none")
+    .replace(/(javascript|vbscript)\s*:/gi, "")
+    .replace(/expression\s*\(/gi, "(");
+}
+
+function cleanElement(el: Element): void {
+  for (const attr of Array.from(el.attributes)) {
+    const name = attr.name;
+    if (!ATTRIBUTES.has(name)) {
+      el.removeAttribute(name);
+    } else if (name === "href" || name === "xlink:href") {
+      if (!safeRef(attr.value)) el.removeAttribute(name);
+    } else if (!name.startsWith("xmlns")) {
+      const value = cleanCss(attr.value);
+      if (/(javascript|vbscript)\s*:/i.test(attr.value)) el.removeAttribute(name);
+      else if (value !== attr.value) el.setAttribute(name, value);
+    }
+  }
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === 1) {
+      const c = child as Element;
+      if (c.namespaceURI !== SVG_NS || !ELEMENTS.has(c.localName)) c.remove();
+      else cleanElement(c);
+    } else if (child.nodeType === 3 || child.nodeType === 4) {
+      if (el.localName === "style") child.textContent = cleanCss(child.textContent ?? "");
+    } else {
+      child.remove(); // comments, processing instructions
+    }
+  }
+}
+
+/**
+ * Parses the SVG and rebuilds it from an element/attribute allowlist: no scripts, event handlers,
+ * foreignObject, animation or external references (only #fragment and data:image/ survive).
+ * Returns the serialised SVG; throws if it is not well-formed SVG. Needs DOMParser (webview / jsdom).
+ */
 export function validateSvg(svg: string): string {
-  if (!/<svg[\s>/]/i.test(svg)) throw new Error("not an SVG: expected a root <svg> element");
-  return svg
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
-    .replace(/<script\b[^>]*\/>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  if (!/<svg[\s>/:]/i.test(svg)) throw new Error("not an SVG: expected a root <svg> element");
+  if (/<!(DOCTYPE|ENTITY)/i.test(svg)) throw new Error("SVG must not contain a DOCTYPE or entities");
+  // Models often omit the namespace, which makes the parser produce non-SVG elements.
+  const src = /<svg\b[^>]*\sxmlns\s*=/i.test(svg) ? svg : svg.replace(/<svg\b/i, `<svg xmlns="${SVG_NS}"`);
+  const doc = new DOMParser().parseFromString(src, "image/svg+xml");
+  const root = doc.documentElement;
+  if (!root || doc.getElementsByTagName("parsererror").length || root.localName !== "svg" || root.namespaceURI !== SVG_NS) {
+    throw new Error("not a valid SVG document");
+  }
+  cleanElement(root);
+  return new XMLSerializer().serializeToString(root);
 }
 
 export type Rasterizer = (svg: string, scale: number) => Promise<Uint8Array>;
