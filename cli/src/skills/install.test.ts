@@ -967,3 +967,72 @@ describe("refs", () => {
     expect(gh.calls.map((c) => c.url)).toEqual(["https://api.github.com/repos/acme/tools/commits/release/1"]);
   });
 });
+
+// ---- fix round 2: backups never bring back a removed or partial skill ----
+
+describe("backups after a double fault", () => {
+  const final = () => path.join(skillsDir, "pdf");
+  const olds = () => fs.readdirSync(skillsDir).filter((n) => n.startsWith(".old-"));
+  const failRecordAndMoveAway = async (a: string, b: string) =>
+    b === recordFile || (a === final() && base(b).startsWith(".removing-")) ? busy() : fs.promises.rename(a, b);
+  async function doubleFault() {
+    const repo = acme({ [C1]: v1() });
+    const gh = fakeGitHub([repo]);
+    await installer(gh).install(entry());
+    repo.commits[C2] = v2();
+    repo.refs.main = C2;
+    const inst = installer(gh, { rename: failRecordAndMoveAway });
+    await expect(inst.applyUpdate(await inst.planUpdate("pdf"))).rejects.toThrow(/previous version is kept/);
+    expect(olds()).toHaveLength(1);
+    return gh;
+  }
+  const later = (gh: ReturnType<typeof fakeGitHub>) => {
+    clock += 2 * 60 * 1000;
+    return installer(gh).install(entry({ path: "skills/other", folder: "other" }));
+  };
+
+  it("removing the skill also removes its backup, so it never comes back", async () => {
+    const gh = await doubleFault();
+    await installer(gh).remove("pdf");
+    expect(fs.readdirSync(skillsDir)).toEqual([]);
+    expect(installer(gh).installed()).toEqual({});
+    await later(gh);
+    expect(fs.readdirSync(skillsDir)).toEqual(["other"]);
+  });
+
+  it("a backup with no record isn't restored (deleted instead)", async () => {
+    const gh = await doubleFault();
+    // The skill went some other way (folder and record) while its backup stayed.
+    fs.rmSync(final(), { recursive: true });
+    fs.writeFileSync(recordFile, JSON.stringify({ version: 1, skills: {} }));
+    await later(gh);
+    expect(fs.readdirSync(skillsDir)).toEqual(["other"]);
+  });
+
+  it("a partly deleted backup isn't restored (deleted instead)", async () => {
+    const gh = fakeGitHub([acme({ [C1]: v1() })]);
+    await installer(gh).install(entry());
+    const old = path.join(skillsDir, `.old-${(clock - 5 * 60 * 1000).toString(36)}-abcdef01-pdf`);
+    fs.renameSync(final(), old);
+    fs.rmSync(path.join(old, "scripts"), { recursive: true });
+    const r = await later(gh);
+    expect(r.warnings.join()).not.toMatch(/Restored/);
+    expect(fs.readdirSync(skillsDir)).toEqual(["other"]);
+    expect(loadSkillsSync({ userDir: skillsDir }).skills.map((s) => s.name)).toEqual(["other"]);
+  });
+
+  it("an update of a recorded skill whose folder was missing doesn't claim a previous version is kept", async () => {
+    const repo = acme({ [C1]: v1() });
+    const gh = fakeGitHub([repo]);
+    await installer(gh).install(entry());
+    fs.rmSync(final(), { recursive: true });
+    repo.commits[C2] = v2();
+    repo.refs.main = C2;
+    const inst = installer(gh, { rename: failRecordAndMoveAway });
+    const err = await inst.applyUpdate(await inst.planUpdate("pdf")).catch((e) => e);
+    expect(err.message).toMatch(/is in place but skills.json couldn't be saved \(EBUSY\); it still lists the earlier version/);
+    expect(err.message).not.toMatch(/previous version is kept/);
+    expect(fs.readFileSync(path.join(final(), "new.md"), "utf8")).toBe("new\n");
+    expect(olds()).toEqual([]);
+  });
+});
