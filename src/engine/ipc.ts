@@ -1,7 +1,7 @@
 // Typed wrappers over the Rust commands. Every failure is rethrown as AppError { kind, message }.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { Conversation, Message, Notebook, ProviderConfig, SearchHit } from "./types";
+import type { Conversation, Message, ProviderConfig, SearchHit } from "./types";
 import type { GpuInfo } from "./vram";
 
 export type AppErrorKind = "network" | "auth" | "db" | "io" | "parse" | "cancelled" | "unknown";
@@ -238,17 +238,6 @@ export const kb = {
   getChunks: (ids: number[]) => call<KbChunk[]>("kb_get_chunks", { ids }),
   conversationList: (conversationId: string) => call<string[]>("kb_conversation_list", { conversationId }),
   conversationSet: (conversationId: string, kbIds: string[]) => call<void>("kb_conversation_set", { conversationId, kbIds }),
-};
-
-// ---- notebooks (src-tauri/src/notebooks.rs) ----------------------------------------------
-
-export const notebooks = {
-  /** Most recently edited first. */
-  list: () => call<Notebook[]>("notebook_list"),
-  get: (id: string) => call<Notebook>("notebook_get", { id }),
-  create: (notebook: Notebook) => call<void>("notebook_create", { notebook }),
-  update: (notebook: Notebook) => call<void>("notebook_update", { notebook }),
-  delete: (id: string) => call<void>("notebook_delete", { id }),
 };
 
 export const system = {

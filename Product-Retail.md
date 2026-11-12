@@ -167,15 +167,6 @@ See **how sure the model was about every word**. Uncertain words light up, so yo
 
 ---
 
-<p align="center">
-  <img src="docs/marketing/feature-notebook.png" alt="Notebook: a writing pad for raw completion" width="100%">
-</p>
-
-### ✍️ Notebook for writers and tinkerers
-A plain-text pad with no chat template. The model just keeps writing from your cursor. It's ideal for fiction, base models and prompt experiments, with full sampler control and one-click undo.
-
----
-
 ### 🔧 And much more under the hood
 
 | Feature | What it gives you |

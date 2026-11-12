@@ -2,8 +2,8 @@ import { create } from "zustand";
 
 export type SettingsTab = "general" | "providers" | "models" | "tools" | "mcp" | "knowledge" | "voice" | "data" | "about";
 
-/** Main area: the chat, or the open notebook (raw completion mode). */
-export type MainView = "chat" | "notebook";
+/** What the main area shows. */
+export type MainView = "chat";
 
 interface UiState {
   sidebarOpen: boolean;

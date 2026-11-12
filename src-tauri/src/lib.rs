@@ -9,7 +9,6 @@ pub mod http;
 pub mod kb;
 pub mod logs;
 pub mod mcp;
-pub mod notebooks;
 pub mod search;
 pub mod secrets;
 
@@ -183,11 +182,6 @@ pub fn run() {
             kb::kb_conversation_list,
             kb::kb_conversation_set,
             gpu::gpu_info,
-            notebooks::notebook_list,
-            notebooks::notebook_get,
-            notebooks::notebook_create,
-            notebooks::notebook_update,
-            notebooks::notebook_delete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

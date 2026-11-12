@@ -174,7 +174,7 @@ CREATE TABLE conversation_kbs (
 );
 "#;
 
-/// v5: notebooks (raw-completion documents; see notebooks.rs). `params` is GenParams JSON.
+/// v5: notebooks (raw-completion documents; the Rust module was removed; Task 2 drops this table). `params` is GenParams JSON.
 const SCHEMA_V5: &str = r#"
 CREATE TABLE notebooks (
   id TEXT PRIMARY KEY,
@@ -1099,7 +1099,8 @@ mod tests {
         let db = Db::init(conn).unwrap();
         assert_eq!(user_version(&db), 5);
         assert_eq!(db.get_conversation("a").unwrap().title, "A");
-        assert!(db.list_notebooks().unwrap().is_empty());
+        let notebooks: i64 = db.0.lock().unwrap().query_row("SELECT COUNT(*) FROM notebooks", [], |r| r.get(0)).unwrap();
+        assert_eq!(notebooks, 0);
     }
 
     fn child(id: &str, conv: &str, parent: Option<&str>, at: i64) -> Message {

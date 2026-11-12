@@ -190,7 +190,7 @@ async function ollama(req, res) {
       return json(res, 200, { model: body.model, response: "", done: true, done_reason: keep === 0 ? "unload" : "load" });
     }
     res.writeHead(200, { "content-type": "application/x-ndjson" });
-    for (const tok of tokenize(" Once upon a time, the notebook continued the text nicely.")) {
+    for (const tok of tokenize(" Once upon a time, it continued the text nicely.")) {
       res.write(JSON.stringify({ model: body.model, response: tok, done: false }) + "\n");
       await sleep(30);
     }
@@ -304,7 +304,7 @@ async function llama(req, res, pre) {
     const legacy = p !== "/completion";
     res.writeHead(200, { "content-type": "text/event-stream" });
     let n = 0;
-    for (const tok of tokenize(" and then llama.cpp continued the notebook text.")) {
+    for (const tok of tokenize(" and then llama.cpp continued the text.")) {
       sseWrite(res, legacy ? { choices: [{ index: 0, text: tok, finish_reason: null }] } : { content: tok, stop: false });
       n++;
       await sleep(30);

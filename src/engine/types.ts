@@ -352,18 +352,6 @@ export interface VoiceSettings {
   autoRead: boolean;
 }
 
-/** A raw-completion document (Notebook mode). Mirrors src-tauri/src/notebooks.rs. */
-export interface Notebook {
-  id: string;
-  title: string;
-  content: string;
-  providerId: string | null;
-  modelId: string | null;
-  params?: GenParams;
-  createdAt: number;
-  updatedAt: number;
-}
-
 export interface KnowledgeSettings {
   /** Excerpts given to the model per turn (after reranking). */
   topK: number;

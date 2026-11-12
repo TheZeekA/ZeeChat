@@ -13,7 +13,6 @@ import {
 import { __resetReasoningControl, buildOpenAIBody, detectFlavor, endReasoning, openaiAdapter, reasoningControlSupported } from "./providers/openai";
 import { __resetTokenizeCache, canTokenize, exactCounter, primeTokenCounts } from "./tokenize";
 import { __resetSlots, prepareSlot, saveSlot, slotCacheEnabled } from "./slots";
-import { completionBackend, completionRequest } from "./notebook";
 import { canThink, contextLimitFor, supportedParams, thinkLevelsFor } from "./params";
 import { shouldPreload, warmUp } from "./models/warmup";
 import { thinksUnasked } from "./title";
@@ -211,13 +210,6 @@ describe("chat requests", () => {
     expect(thinksUnasked(swap)).toBe(true);
     const cfg = { ...swap, models: [{ id: "qwen38-gsq", contextLength: 65536 }] };
     expect(contextLimitFor(cfg, "qwen38-gsq", DEFAULT_SETTINGS)).toBe(65536);
-  });
-
-  it("notebook raw completion goes to /completion with the model (llama-swap routes by it)", () => {
-    expect(completionBackend(swap)).toBe("llamacpp");
-    const r = completionRequest(swap, { model: "qwen38-gsq", prompt: "Once", params: { maxTokens: 10 } })!;
-    expect(r.url).toBe(`${ROOT}/completion`);
-    expect(r.body).toMatchObject({ model: "qwen38-gsq", prompt: "Once", n_predict: 10, cache_prompt: true });
   });
 });
 
