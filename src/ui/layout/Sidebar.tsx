@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, FolderOpen, PanelLeft, Search, Settings, SquarePen } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderOpen, PanelLeft, Plus, Search, Settings } from "lucide-react";
 import { groupConversations } from "../../lib/dates";
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
@@ -21,6 +21,9 @@ export function Sidebar({ onExport }: SidebarProps) {
   const ui = useUi();
   // A chat row is highlighted only while the chat itself shows (not the Workspace or a project page).
   const shownChatId = ui.view === "chat" ? activeId : null;
+  // "New" is highlighted on an empty new chat (a new chat inside a project highlights that project instead).
+  const draftInProject = useChat((s) => !!s.draft.projectId);
+  const newChatShown = ui.view === "chat" && !activeId && !draftInProject;
   // Project chats live on their project's page, never in the history.
   const general = useMemo(() => items.filter((c) => !c.projectId), [items]);
   const groups = useMemo(() => groupConversations(general.filter((c) => !c.archived)), [general]);
@@ -37,39 +40,36 @@ export function Sidebar({ onExport }: SidebarProps) {
       aria-hidden={!ui.sidebarOpen}
     >
       <div className="flex w-[260px] flex-col h-full">
-        <div className="flex items-center justify-between px-2 pt-2.5 pb-1">
+        <div className="flex items-center px-2 pt-2.5 pb-1">
           <Tooltip label="Close sidebar" side="bottom">
             <Button variant="icon" aria-label="Close sidebar" onClick={ui.toggleSidebar}>
               <PanelLeft className="h-5 w-5" />
             </Button>
           </Tooltip>
-          <div className="flex items-center">
-            <Tooltip label="Search chats  Ctrl+K" side="bottom">
-              <Button variant="icon" aria-label="Search chats" onClick={() => ui.setSearchOpen(true)}>
-                <Search className="h-5 w-5" />
-              </Button>
-            </Tooltip>
-            <Tooltip label="New chat  Ctrl+N" side="bottom">
-              <Button variant="icon" aria-label="New chat" onClick={() => useChat.getState().newChat()}>
-                <SquarePen className="h-5 w-5" />
-              </Button>
-            </Tooltip>
-          </div>
         </div>
 
-        <div className="px-2 pt-1">
-          <button
-            type="button"
-            aria-current={ui.view === "workspace" ? "page" : undefined}
+        <div className="flex flex-col gap-0.5 px-2 pt-1" role="group" aria-label="Main navigation">
+          <NavItem
+            icon={<Plus />}
+            label="New"
+            ariaLabel="New chat"
+            shortcut="Ctrl+N"
+            current={newChatShown}
+            onClick={() => useChat.getState().newChat()}
+          />
+          <NavItem
+            icon={<Search />}
+            label="Search"
+            ariaLabel="Search chats"
+            shortcut="Ctrl+K"
+            onClick={() => ui.setSearchOpen(true)}
+          />
+          <NavItem
+            icon={<FolderOpen />}
+            label="Workspace"
+            current={ui.view === "workspace"}
             onClick={() => ui.openWorkspace()}
-            className={cn(
-              "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-primary transition-colors",
-              ui.view === "workspace" ? "bg-active" : "hover:bg-hover",
-            )}
-          >
-            <FolderOpen className="h-4 w-4" />
-            Workspace
-          </button>
+          />
         </div>
 
         <ProjectsSection />
@@ -124,5 +124,36 @@ export function Sidebar({ onExport }: SidebarProps) {
         </div>
       </div>
     </aside>
+  );
+}
+
+interface NavItemProps {
+  icon: React.ReactNode;
+  label: string;
+  /** Accessible name when it differs from the visible label (e.g. "New" → "New chat"). */
+  ariaLabel?: string;
+  /** Keyboard shortcut shown at the right edge on hover. */
+  shortcut?: string;
+  current?: boolean;
+  onClick(): void;
+}
+
+/** One row of the top navigation (New, Search, Workspace): icon + label, full width. */
+function NavItem({ icon, label, ariaLabel, shortcut, current, onClick }: NavItemProps) {
+  return (
+    <button
+      type="button"
+      aria-label={ariaLabel}
+      aria-current={current ? "page" : undefined}
+      onClick={onClick}
+      className={cn(
+        "group flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-[15px] text-primary transition-colors",
+        current ? "bg-active" : "hover:bg-hover",
+      )}
+    >
+      <span className="flex h-5 w-5 shrink-0 items-center justify-center [&>svg]:h-[18px] [&>svg]:w-[18px]">{icon}</span>
+      <span className="flex-1 truncate">{label}</span>
+      {shortcut && <span className="text-xs text-tertiary opacity-0 transition-opacity group-hover:opacity-100">{shortcut}</span>}
+    </button>
   );
 }
