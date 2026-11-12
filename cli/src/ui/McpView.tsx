@@ -1,8 +1,9 @@
 // `/mcp`: the MCP servers of this session, one row each (name, where it comes from, state, tool
 // count). Up/Down choose, Enter shows the details, `r` restarts, `s` starts or stops, `d` removes a
 // server from your settings file (after a y/n), `/` filters by name, `b` browses the registry (when
-// offered), `u` in a pinned server's details updates it to the registry's newer version, Esc closes. Desktop servers are managed in the desktop app. A server starts and stops
-// at once, but its tools reach the agent only from the next /new.
+// offered), `u` in a pinned server's details updates it to the registry's newer version, Esc
+// closes. Desktop servers are managed in the desktop app. A server starts and stops at once, but
+// its tools reach the agent only from the next /new.
 
 import { Box } from "ink";
 import { useEffect, useRef, useState } from "react";
@@ -23,8 +24,8 @@ export interface McpManager {
 
 /** "Update to <version>" for pinned settings servers (McpUpdates). */
 export interface McpUpdater {
-  /** The registry's newer version, or undefined. */
-  check(name: string): Promise<string | undefined>;
+  /** The registry's newer version (and whether it needs a reinstall for new settings), or undefined. */
+  check(name: string): Promise<{ version: string; needsReinstall?: boolean } | undefined>;
   apply(name: string, version: string): Promise<unknown>;
 }
 
@@ -68,7 +69,7 @@ export function McpView({ control, browse, updates, onClose, onNotice, width = 8
   const at = found >= 0 ? found : 0;
   const cur = shown[at];
   /** The newer registry version for the server whose details are open. */
-  const [update, setUpdate] = useState<{ name: string; version: string } | undefined>(undefined);
+  const [update, setUpdate] = useState<{ name: string; version: string; needsReinstall?: boolean } | undefined>(undefined);
   const detailName = detail && cur?.origin === "settings" ? cur.name : undefined;
   useEffect(() => {
     setUpdate(undefined);
@@ -76,7 +77,7 @@ export function McpView({ control, browse, updates, onClose, onNotice, width = 8
     let live = true;
     updates.check(detailName).then(
       (v) => {
-        if (live && v) setUpdate({ name: detailName, version: v });
+        if (live && v) setUpdate({ name: detailName, ...v });
       },
       () => {},
     );
@@ -158,7 +159,7 @@ export function McpView({ control, browse, updates, onClose, onNotice, width = 8
       const c = k.text.toLowerCase();
       if (k.text === "/") setFiltering(true);
       else if (c === "b" && browse) browse();
-      else if (c === "u" && offer && updates) {
+      else if (c === "u" && offer && !offer.needsReinstall && updates) {
         const o = offer;
         act("Updating", () => updates.apply(o.name, o.version), `Updated ${clean(o.name)} to ${clean(o.version)}.`, o.name);
         setUpdate(undefined);
@@ -187,7 +188,9 @@ export function McpView({ control, browse, updates, onClose, onNotice, width = 8
     lines.push([seg("  state    "), seg(cur.state, { ...(role ? { role } : { dim: true }), bold: true, marker: true })]);
     lines.push([seg(`  tools    ${cur.tools}`)]);
     lines.push([seg(truncate(`  command  ${clean(cur.command).replace(/\n/g, " ")}`, room, g.ellipsis))]);
-    if (offer) lines.push([seg(truncate(`  u        Update to ${clean(offer.version)}`, room, g.ellipsis), { role: "accent" })]);
+    if (offer?.needsReinstall) {
+      lines.push([seg(truncate(`  update   ${clean(offer.version)} needs reinstall: it asks for new settings (remove this one, then b browse to install it)`, room, g.ellipsis), { role: "warning" })]);
+    } else if (offer) lines.push([seg(truncate(`  u        Update to ${clean(offer.version)}`, room, g.ellipsis), { role: "accent" })]);
     if (cur.reason) {
       for (const r of clean(cur.reason).split("\n").slice(0, 6)) lines.push([seg(truncate(`  ${r}`, room, g.ellipsis), { role: cur.state === "failed" ? "error" : "warning" })]);
     }

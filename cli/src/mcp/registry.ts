@@ -189,10 +189,28 @@ export function parseEntry(v: unknown): RegistryEntry | undefined {
   return entry;
 }
 
-/** Compares dotted versions numerically where both parts are numbers (`1.10.0` > `1.9.2`). */
+/**
+ * Compares versions semver-style: the release part numerically (`1.10.0` > `1.9.2`), then a
+ * `-prerelease` ranks below the plain release (`1.0.0-beta` < `1.0.0`); `+build` is ignored.
+ */
 export function compareVersions(a: string, b: string): number {
-  const pa = a.split(/[.+-]/);
-  const pb = b.split(/[.+-]/);
+  const split = (v: string) => {
+    const noBuild = v.split("+")[0];
+    const i = noBuild.indexOf("-");
+    return i < 0 ? { rel: noBuild, pre: undefined } : { rel: noBuild.slice(0, i), pre: noBuild.slice(i + 1) };
+  };
+  const x = split(a);
+  const y = split(b);
+  const c = compareParts(x.rel, y.rel);
+  if (c !== 0) return c;
+  if (x.pre === undefined) return y.pre === undefined ? 0 : 1;
+  if (y.pre === undefined) return -1;
+  return compareParts(x.pre, y.pre);
+}
+
+function compareParts(a: string, b: string): number {
+  const pa = a.split(".");
+  const pb = b.split(".");
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
     const x = pa[i];
     const y = pb[i];

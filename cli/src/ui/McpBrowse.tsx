@@ -7,7 +7,7 @@
 
 import { Box } from "ink";
 import { useEffect, useRef, useState } from "react";
-import { installWarning, planInstall, RUNNER_SOURCE, WINGET, type InstallField, type InstallPlan, type InstallResult, type PlanResult, type Runner } from "../mcp/install";
+import { installPreview, installWarning, planInstall, RUNNER_SOURCE, WINGET, type InstallField, type InstallPlan, type InstallResult, type PlanResult, type Runner } from "../mcp/install";
 import { cleanText, MIN_SEARCH, type RegistryEntry, type RegistryPage } from "../mcp/registry";
 import { MAX_SECRET_CHARS } from "../mcp/secrets";
 import { useKeys, type Key } from "./keys";
@@ -29,6 +29,8 @@ export interface McpBrowseProps {
   installer: McpInstallerLike;
   /** Keys are taken only while active (a permission prompt over it takes them). */
   active?: boolean;
+  /** A reply is running: the shell tool waits for it before winget runs. */
+  replyRunning?: boolean;
   onClose(): void;
   onNotice?(text: string): void;
   width?: number;
@@ -47,7 +49,7 @@ type Screen =
 
 const MAX_TYPED = 1024;
 
-export function McpBrowse({ registry, installer, active = true, onClose, onNotice, width = 80, maxRows = 10, onRows }: McpBrowseProps) {
+export function McpBrowse({ registry, installer, active = true, replyRunning = false, onClose, onNotice, width = 80, maxRows = 10, onRows }: McpBrowseProps) {
   const g = useGlyphs();
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState<string | undefined>(undefined);
@@ -284,7 +286,7 @@ export function McpBrowse({ registry, installer, active = true, onClose, onNotic
     lines.push([statusMark("warn", g), seg(truncate(`${s.plan.runner} wasn't found: ${s.plan.title} needs ${w.label}.`, room - 2, g.ellipsis), { role: "warning" })]);
     if (installer.canInstallRunner) wrapped(`w runs "${w.command}" through the shell tool, which asks first. Afterwards ZeeChat looks for ${s.plan.runner} again.`, 3, { dim: true });
     else wrapped(`Install ${w.label} (${w.command}), then open a new terminal.`, 3, { dim: true });
-    if (s.busy) dimLine(`  Installing ${w.label}…`);
+    if (s.busy) dimLine(replyRunning ? "  Waiting for the reply to finish…" : `  Installing ${w.label}…`);
     if (s.note) wrapped(s.note, 3, { role: "warning" });
   } else if (s.kind === "warn") {
     head("Left/Right choose · Enter confirm · Esc back");
@@ -292,6 +294,10 @@ export function McpBrowse({ registry, installer, active = true, onClose, onNotic
     const rows = wrapLine([seg(installWarning(RUNNER_SOURCE[s.plan.runner]), { role: "warning" })], room - 2);
     for (const r of rows) lines.push([seg("  "), ...r]);
     lines.push([seg(truncate(`  ${s.plan.repository ?? "No repository link given."}`, room, g.ellipsis), { dim: !s.plan.repository })]);
+    const preview = installPreview(s.plan);
+    wrapped(`command  ${preview.command}`, 3);
+    for (const e of preview.env.slice(0, 8)) lines.push([seg(truncate(`  env      ${e}`, room, g.ellipsis))]);
+    if (preview.env.length > 8) dimLine(`  env      … and ${preview.env.length - 8} more`);
     lines.push([
       seg("  "),
       seg(" Cancel ", s.install ? { dim: true } : { inverse: true, bold: true }),

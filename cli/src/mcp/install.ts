@@ -57,10 +57,17 @@ export function argProblem(v: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Env names that would change where npx/uvx download the package from (or what runs it), which
+ * would make the warning's "downloaded from npm/PyPI" untrue: refused, whatever their case.
+ */
+export const redirectsDownload = (name: string): boolean =>
+  /^(?:npm_config_|uv_|pip_|python)/i.test(name) || /^(?:node_options|node_path|path|pathext|comspec|systemroot)$/i.test(name);
+
 /** Why a value can't be written as an env value, or undefined when it can. */
 export function envProblem(v: string): string | undefined {
   if (v.length > MAX_ENV_VALUE) return `longer than ${MAX_ENV_VALUE} characters`;
-  if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(v)) return "contains control characters";
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(v)) return "contains control characters";
   if (SUBSTITUTED.test(v)) return "contains {env:, {file: or {secret: text";
   return undefined;
 }
@@ -177,6 +184,7 @@ export function planInstall(entry: RegistryEntry): PlanResult {
     if (!SECRET_VAR.test(name) || name.length > 100) return no(`Environment variable "${cleanText(name, 40)}" has an invalid name.`);
     if (seen.has(name.toLowerCase())) return no(`Environment variable ${name} is listed twice.`);
     seen.add(name.toLowerCase());
+    if (redirectsDownload(name)) return no(`It sets ${name}, which changes where the package comes from.`);
     if ([v.value, v.default].some((x) => x !== undefined && SUBSTITUTED.test(x))) return no(`${name} contains {env:, {file: or {secret: text.`);
     const secret = !!v.isSecret || Object.values(v.variables ?? {}).some((x) => x.isSecret);
     const fixed = !secret && v.value !== undefined ? (PLACEHOLDER.test(v.value) ? fillVariables(v.value, v.variables) : v.value) : undefined;
@@ -215,6 +223,27 @@ export function planInstall(entry: RegistryEntry): PlanResult {
 /** The command a plan writes for the program at `program` (npx/uvx by full path). */
 export const pinnedCommand = (plan: Pick<InstallPlan, "runner" | "pinned">, program: string): string[] =>
   plan.runner === "npx" ? [program, "-y", plan.pinned] : [program, plan.pinned];
+
+/**
+ * What the warning shows before Install: the whole command (asked-for values as `<label>`,
+ * optional ones in brackets) and every env variable with its fixed value, cleaned.
+ */
+export function installPreview(plan: InstallPlan): { command: string; env: string[] } {
+  const label = new Map(plan.fields.map((f) => [f.key, f]));
+  const parts = [plan.runner, ...(plan.runner === "npx" ? ["-y"] : []), plan.pinned];
+  for (const a of plan.args) {
+    if ("fixed" in a) parts.push(...a.fixed.map((x) => cleanText(x, 200)));
+    else {
+      const f = label.get(a.field)!;
+      const text = `${a.flag ? `${a.flag} ` : ""}<${f.label}>`;
+      parts.push(f.required ? text : `[${text}]`);
+    }
+  }
+  const env = plan.env.map((e) =>
+    "fixed" in e ? `${e.name}=${cleanText(e.fixed, 200)}` : `${e.name}=${e.secret ? "<secret, asked next>" : "<asked next>"}`,
+  );
+  return { command: parts.join(" "), env };
+}
 
 export interface BuiltServer {
   command: string[];
@@ -291,29 +320,57 @@ export function safeServerName(registryName: string, taken: (name: string) => bo
 
 export type PathReader = () => Promise<{ user?: string; machine?: string }>;
 
-const REG_KEYS = { user: "HKCU\\Environment", machine: "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment" };
+const PATH_MARK = "<<zeechat-path>>";
+/**
+ * Prints the user and machine Path as UTF-8 (reg.exe prints in the OEM code page, which mangles
+ * non-ASCII folders). .NET reads them from the registry with `%VAR%` already expanded.
+ */
+const PATH_SCRIPT =
+  "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" +
+  "[Environment]::GetEnvironmentVariable('Path','User');" +
+  `'${PATH_MARK}';` +
+  "[Environment]::GetEnvironmentVariable('Path','Machine')";
 
-/** `Path` from `reg query` output (REG_SZ or REG_EXPAND_SZ, `%VAR%` left as written). */
-export function parseRegPath(out: string): string | undefined {
-  const m = /^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.*?)\s*$/im.exec(out);
-  return m ? m[1] : undefined;
+/** The user and machine Path from PATH_SCRIPT's output. */
+export function parsePathOutput(out: string): { user?: string; machine?: string } {
+  const i = out.indexOf(PATH_MARK);
+  if (i < 0) return {};
+  const user = out.slice(0, i).trim();
+  const machine = out.slice(i + PATH_MARK.length).trim();
+  return { ...(user ? { user } : {}), ...(machine ? { machine } : {}) };
 }
 
 /** The user and machine PATH as stored in the registry (what a new terminal would get). */
-export const readRegistryPath: PathReader = async () => {
-  const query = (key: string) =>
-    new Promise<string | undefined>((resolve) => {
-      execFile(system32("reg.exe"), ["query", key, "/v", "Path"], { windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 }, (err, stdout) =>
-        resolve(err ? undefined : parseRegPath(String(stdout))),
-      );
-    });
-  const [user, machine] = await Promise.all([query(REG_KEYS.user), query(REG_KEYS.machine)]);
-  return { ...(user ? { user } : {}), ...(machine ? { machine } : {}) };
-};
+export const readRegistryPath: PathReader = () =>
+  new Promise((resolve) => {
+    execFile(
+      system32("WindowsPowerShell\\v1.0\\powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", PATH_SCRIPT],
+      { windowsHide: true, timeout: 15_000, maxBuffer: 1024 * 1024, encoding: "utf8" },
+      (err, stdout) => resolve(err ? {} : parsePathOutput(String(stdout))),
+    );
+  });
+
+/** `%NAME%` in each PATH entry expanded from `env`; an entry with an unknown variable is dropped. */
+function expandEntries(p: string, env: NodeJS.ProcessEnv): string {
+  return p
+    .split(";")
+    .flatMap((d) => {
+      let ok = true;
+      const out = d.replace(/%([^%;]+)%/g, (_m, n: string) => {
+        const k = Object.keys(env).find((x) => x.toLowerCase() === n.toLowerCase());
+        const v = k ? env[k] : undefined;
+        if (!v) ok = false;
+        return v ?? "";
+      });
+      return ok && out.trim() ? [out] : [];
+    })
+    .join(";");
+}
 
 /** `env` with PATH replaced by the registry's machine + user PATH (when it could be read). */
 export function withFreshPath(env: NodeJS.ProcessEnv, p: { user?: string; machine?: string }): NodeJS.ProcessEnv {
-  const joined = [p.machine, p.user].filter((x): x is string => !!x).join(";");
+  const joined = expandEntries([p.machine, p.user].filter((x): x is string => !!x).join(";"), env);
   if (!joined) return env;
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) if (k.toLowerCase() !== "path") out[k] = v;
@@ -328,9 +385,16 @@ export interface McpWriter {
   list(): McpStatus[];
   add(name: string, server: { command: string[]; env?: Record<string, string> }): Promise<void>;
   start(name: string): Promise<McpStatus>;
+  /** Names a new server can't take (set up already, or set by another settings file). */
+  nameTaken?(name: string): boolean;
 }
 
 export interface InstallerDeps {
+  /**
+   * Gets the PATH re-read after a winget install found the program: for servers started from now
+   * on (McpControl.setPath) and this session's own lookups. Never written to settings.
+   */
+  onPath?(path: string): void;
   control: McpWriter;
   setSecret(server: string, name: string, value: string): Promise<void>;
   deleteSecret(server: string, name: string): Promise<void>;
@@ -386,7 +450,10 @@ export class McpInstaller {
       // keep the old PATH
     }
     const found = this.findRunner(runner);
-    if (found) return { path: found, message: `${w.label} is installed.` };
+    if (found) {
+      if (this.env.PATH) this.deps.onPath?.(this.env.PATH);
+      return { path: found, message: `${w.label} is installed.` };
+    }
     const first = cleanText((this.deps.mask ?? ((t: string) => t))(result.split(/\r?\n/)[0] ?? ""), 160);
     return { message: `${runner} still isn't found (${first}). If ${w.label} did install, open a new terminal and run zeechat again.` };
   }
@@ -394,7 +461,7 @@ export class McpInstaller {
   /** A free settings name for the plan. */
   nameFor(plan: InstallPlan): string {
     const names = new Set(this.deps.control.list().map((s) => s.name.toLowerCase()));
-    return safeServerName(plan.registryName, (n) => names.has(n));
+    return safeServerName(plan.registryName, (n) => names.has(n) || !!this.deps.control.nameTaken?.(n));
   }
 
   /** Stores secrets, writes the settings entry, starts it. */
@@ -477,6 +544,29 @@ export class InstallRecord {
   }
 }
 
+/**
+ * Whether a newer version's plan needs settings the current entry lacks: a fixed or required env
+ * variable it doesn't set, a fixed argument it doesn't pass, or more required arguments than it has.
+ */
+export function needsNewSettings(plan: InstallPlan, args: readonly string[], envNames: readonly string[]): boolean {
+  const have = new Set(envNames.map((n) => n.toLowerCase()));
+  const required = new Set(plan.fields.filter((f) => f.required).map((f) => f.key));
+  for (const e of plan.env) if (("fixed" in e || required.has(e.field)) && !have.has(e.name.toLowerCase())) return true;
+  const left = [...args];
+  let minimum = 0;
+  for (const a of plan.args) {
+    if ("fixed" in a) {
+      minimum += a.fixed.length;
+      for (const t of a.fixed) {
+        const i = left.indexOf(t);
+        if (i < 0) return true;
+        left.splice(i, 1);
+      }
+    } else if (required.has(a.field)) minimum += a.flag ? 2 : 1;
+  }
+  return args.length < minimum;
+}
+
 export interface UpdateDeps {
   registry: Pick<RegistryClient, "latest" | "search">;
   /** The user's own settings file. */
@@ -494,17 +584,21 @@ export class McpUpdates {
     return Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined;
   }
 
-  /** The registry's newer version for this server, or undefined. */
-  async check(name: string): Promise<string | undefined> {
+  /**
+   * The registry's newer version for this server, or undefined. `needsReinstall`: the newer
+   * version asks for arguments or variables this entry doesn't have, so only the pin can't be
+   * changed (install it again from the browser instead).
+   */
+  async check(name: string): Promise<{ version: string; needsReinstall: boolean } | undefined> {
     const cmd = await this.command(name);
     const pin = cmd && pinnedPackage(cmd);
-    if (!pin) return undefined;
+    if (!cmd || !pin) return undefined;
     const type = pin.runner === "npx" ? "npm" : "pypi";
     const matches = (e: RegistryEntry) => {
       const plan = planInstall(e);
-      return plan.ok && plan.plan.runner === pin.runner && plan.plan.identifier === pin.identifier ? plan.plan.version : undefined;
+      return plan.ok && plan.plan.runner === pin.runner && plan.plan.identifier === pin.identifier ? plan.plan : undefined;
     };
-    let latest: string | undefined;
+    let latest: InstallPlan | undefined;
     const registryName = (await this.deps.record?.read())?.[name];
     if (registryName) {
       const e = await this.deps.registry.latest(registryName);
@@ -520,7 +614,9 @@ export class McpUpdates {
         }
       }
     }
-    return latest && compareVersions(latest, pin.version) > 0 ? latest : undefined;
+    if (!latest || compareVersions(latest.version, pin.version) <= 0) return undefined;
+    const env = await readUserSetting(this.deps.userFile, ["mcp", "servers", name, "env"]);
+    return { version: latest.version, needsReinstall: needsNewSettings(latest, cmd.slice(pin.index + 1), env && typeof env === "object" ? Object.keys(env) : []) };
   }
 
   /** Rewrites the pin (env and everything else kept), then restarts it unless it is off. */

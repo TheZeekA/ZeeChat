@@ -11,7 +11,10 @@ import {
   installWarning,
   McpInstaller,
   McpUpdates,
-  parseRegPath,
+  parsePathOutput,
+  installPreview,
+  needsNewSettings,
+  envProblem,
   pinnedPackage,
   planInstall,
   safeServerName,
@@ -80,6 +83,16 @@ describe("planInstall (Review Focus 2: odd registry data)", () => {
     expect(reason(byName(odd, "io.example/http-only"))).toMatch(/only stdio/);
   });
 
+  it("env names that change where the package comes from are refused, any case", () => {
+    expect(reason(byName(odd, "io.example/redirect"))).toBe("It sets Npm_Config_Registry, which changes where the package comes from.");
+    const withEnv = (name: string) =>
+      reason(parseEntry({ server: { name: "a/b", version: "1.0.0", packages: [{ registryType: "pypi", identifier: "b", version: "1.0.0", environmentVariables: [{ name }] }] } })!);
+    for (const n of ["UV_INDEX_URL", "uv_default_index", "UV_EXTRA_INDEX_URL", "PIP_INDEX_URL", "PYTHONPATH", "NODE_OPTIONS", "node_path", "Path", "PATHEXT", "ComSpec", "SystemRoot"]) {
+      expect(withEnv(n)).toMatch(/changes where the package comes from/);
+    }
+    expect(withEnv("GITHUB_TOKEN")).toBeUndefined();
+  });
+
   it("an enormous description with control characters is cleaned and capped for the title", () => {
     const e = parseEntry({ server: { name: "a/b", title: `T\u001b]8;;x\u0007${"y".repeat(10_000)}`, version: "1.0.0", packages: [{ registryType: "npm", identifier: "b", version: "1.0.0" }] } })!;
     const p = plan(e);
@@ -139,12 +152,13 @@ describe("safeServerName", () => {
 });
 
 describe("PATH from the registry", () => {
-  it("parses reg query output and replaces PATH (machine first, then user)", () => {
-    const out = "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;C:\\x\r\n\r\n";
-    expect(parseRegPath(out)).toBe("%USERPROFILE%\\bin;C:\\x");
-    expect(parseRegPath("ERROR: not found")).toBeUndefined();
-    const env = withFreshPath({ Path: "old", USERPROFILE: "C:\\u" }, { user: "U", machine: "M" });
-    expect(env).toEqual({ PATH: "M;U", USERPROFILE: "C:\\u" });
+  it("parses the UTF-8 output (non-ASCII folders kept) and replaces PATH (machine first, then user)", () => {
+    const out = "C:\\Users\\Zoë\\bin;C:\\x\r\n<<zeechat-path>>\r\nC:\\Windows\\system32\r\n";
+    expect(parsePathOutput(out)).toEqual({ user: "C:\\Users\\Zoë\\bin;C:\\x", machine: "C:\\Windows\\system32" });
+    expect(parsePathOutput("error")).toEqual({});
+    expect(parsePathOutput("\r\n<<zeechat-path>>\r\nM\r\n")).toEqual({ machine: "M" });
+    const env = withFreshPath({ Path: "old", USERPROFILE: "C:\\u" }, { user: "%USERPROFILE%\\bin;%NOPE%\\x;U", machine: "M" });
+    expect(env).toEqual({ PATH: "M;C:\\u\\bin;U", USERPROFILE: "C:\\u" });
     expect(withFreshPath({ PATH: "old" }, {})).toEqual({ PATH: "old" });
   });
 });
@@ -248,12 +262,27 @@ describe("McpInstaller", () => {
       await fs.writeFile(path.join(newBin, "npx.cmd"), "");
       return "Exit code: 0\nSuccessfully installed";
     });
-    const inst = new McpInstaller({ control: writer(), env: env(), setSecret: async () => {}, deleteSecret: async () => {}, runShell, readPath: async () => ({ machine: newBin, user: bin }) });
+    const onPath = vi.fn();
+    const inst = new McpInstaller({ control: writer(), env: env(), setSecret: async () => {}, deleteSecret: async () => {}, runShell, onPath, readPath: async () => ({ machine: newBin, user: bin }) });
     expect(inst.findRunner("npx")).toBeUndefined();
     const r = await inst.installRunner("npx");
     expect(runShell).toHaveBeenCalledWith(expect.stringMatching(/^winget install OpenJS\.NodeJS\.LTS/));
     expect(r.path).toBe(path.join(newBin, "npx.cmd"));
     expect(inst.findRunner("npx")).toBe(path.join(newBin, "npx.cmd"));
+    expect(onPath).toHaveBeenCalledWith(`${newBin};${bin}`);
+  });
+
+  it("not found after winget: the PATH isn't handed on", async () => {
+    const onPath = vi.fn();
+    const inst = new McpInstaller({ control: writer(), env: env(), setSecret: async () => {}, deleteSecret: async () => {}, runShell: async () => "Exit code: 1", onPath, readPath: async () => ({ machine: bin }) });
+    await inst.installRunner("npx");
+    expect(onPath).not.toHaveBeenCalled();
+  });
+
+  it("nameFor skips names another settings file sets", () => {
+    const control = { ...writer(), nameTaken: (n: string) => n === "bar-mcp" };
+    const inst = new McpInstaller({ control, env: env(), setSecret: async () => {}, deleteSecret: async () => {} });
+    expect(inst.nameFor({ registryName: "io.github.foo/bar-mcp" } as InstallPlan)).toBe("bar-mcp-2");
   });
 
   it("still missing after winget (or declined): says to open a new terminal", async () => {
@@ -299,7 +328,7 @@ describe("Update to <version>", () => {
       list: () => [{ name: "github", origin: "settings" as const, state: "running" as const, tools: 1, command: "" }],
     };
     const u = new McpUpdates({ registry: { latest, search: vi.fn() }, userFile, control, record: { read: async () => ({ github: "com.mcparmory/github" }) } });
-    expect(await u.check("github")).toBe("1.0.6");
+    expect(await u.check("github")).toEqual({ version: "1.0.6", needsReinstall: false });
     expect(latest).toHaveBeenCalledWith("com.mcparmory/github");
     await u.apply("github", "1.0.6");
     const json = JSON.parse(await fs.readFile(userFile, "utf8"));
@@ -314,5 +343,38 @@ describe("Update to <version>", () => {
     const u = new McpUpdates({ registry: { latest: vi.fn(), search }, userFile, control });
     expect(await u.check("kit")).toBeUndefined();
     expect(search).toHaveBeenCalledWith("kit");
+  });
+
+  it("a newer version that asks for settings the entry lacks needs a reinstall", async () => {
+    await fs.writeFile(userFile, '{ "mcp": { "servers": { "kit": { "command": ["npx", "-y", "@ai-native-design-framework/kit@0.1.0", "mcp"] } } } }');
+    const search = vi.fn(async () => ({ entries: real }));
+    const u = new McpUpdates({ registry: { latest: vi.fn(), search }, userFile, control: { setCommand: vi.fn(), restart: vi.fn(), list: () => [] } });
+    // 0.2.1 needs the required positional bundle_path, which this entry doesn't pass.
+    expect(await u.check("kit")).toEqual({ version: "0.2.1", needsReinstall: true });
+  });
+
+  it("needsNewSettings: missing fixed arg, missing required env, too few args", () => {
+    const p = plan(odd.find((e) => e.server.name.startsWith("io.github.example/My"))!);
+    const args = ["serve", "--mode", "read", "C:\\w"];
+    expect(needsNewSettings(p, args, ["QUOTED_API_KEY", "QUOTED_FIXED"])).toBe(false);
+    expect(needsNewSettings(p, args, ["QUOTED_FIXED"])).toBe(true);
+    expect(needsNewSettings(p, ["--mode", "read", "C:\\w"], ["QUOTED_API_KEY", "QUOTED_FIXED"])).toBe(true);
+    expect(needsNewSettings(p, ["serve", "C:\\w"], ["QUOTED_API_KEY", "QUOTED_FIXED"])).toBe(true);
+  });
+});
+
+describe("round 1 review", () => {
+  it("installPreview shows the whole command and every env value before Install", () => {
+    const p = plan(odd.find((e) => e.server.name.startsWith("io.github.example/My"))!);
+    expect(installPreview(p)).toEqual({
+      command: "npx -y @example/quoted-mcp@2.1.0 serve --mode <--mode> <root_dir> [--log <--log>]",
+      env: ["QUOTED_API_KEY=<secret, asked next>", "QUOTED_REGION=<asked next>", "QUOTED_FIXED=on", "QUOTED_OPTIONAL_TOKEN=<secret, asked next>"],
+    });
+  });
+
+  it("envProblem refuses bidi and other format characters", () => {
+    expect(envProblem("a\u202Eb")).toBeDefined();
+    expect(envProblem("a\u200Bb")).toBeDefined();
+    expect(envProblem("plain value")).toBeUndefined();
   });
 });

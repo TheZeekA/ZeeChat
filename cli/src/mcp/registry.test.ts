@@ -88,6 +88,11 @@ describe("reading registry data", () => {
     expect(latestOnly([e("1.9.0"), e("1.10.0"), e("1.2.0")]).map((x) => x.server.version)).toEqual(["1.10.0"]);
     expect(compareVersions("1.10.0", "1.9.9")).toBe(1);
     expect(compareVersions("2.0.0", "2.0.0")).toBe(0);
+    expect(compareVersions("1.0.0-beta.1", "1.0.0")).toBe(-1);
+    expect(compareVersions("1.0.0", "1.0.0-rc.2")).toBe(1);
+    expect(compareVersions("1.0.0-beta.10", "1.0.0-beta.9")).toBe(1);
+    expect(compareVersions("1.0.1-alpha", "1.0.0")).toBe(1);
+    expect(compareVersions("1.0.0+build.5", "1.0.0")).toBe(0);
   });
 
   it("cleanText drops control and format characters, joins lines and caps", () => {
