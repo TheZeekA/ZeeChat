@@ -344,6 +344,11 @@ export function safeSettings(project: ZSettings): ZSettings {
   }
   delete s.providers;
   delete s.disabled_providers;
+  // A project can't point /skills at other repositories or bring its own GitHub token.
+  if (s.skills) {
+    delete s.skills.sources;
+    delete s.skills.github_token;
+  }
   if (s.commands) {
     for (const c of Object.values(s.commands)) delete c.agent;
   }

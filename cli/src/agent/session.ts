@@ -39,6 +39,8 @@ import { denialText, type Decision, type PermissionGate } from "../permissions/t
 import type { ZSettings } from "../settings/schema";
 import { outputCaps, type OutputCaps } from "../tools/common";
 import { createFileTools } from "../tools/files";
+import { loadSkillsSync, skillsPromptSection, type LoadedSkills, type SkillSourceOptions } from "../skills/load";
+import { createSkillTool } from "../skills/tool";
 import { createShellTool, type ShellInfo } from "../tools/shell";
 import { bufferTokens, DEFAULT_KEEP_TOKENS, splitForCompaction } from "./compact";
 import { buildAgentSystemPrompt, type AgentEnv } from "./systemPrompt";
@@ -97,6 +99,8 @@ export interface AgentSessionOptions {
   secrets?: Iterable<string>;
   /** Project instructions loaded by the caller (`loadInstructions`); added to the system prompt. */
   instructions?: { text: string; files: string[]; warnings?: string[] };
+  /** Where skills are read from; absent: no skills. The list is taken when the session starts. */
+  skills?: SkillSourceOptions;
   /** Every agent (`loadAgents`); default: the built-ins, build and plan. */
   agents?: AgentDef[];
   /** The agent to start in; default: a resumed session's, else settings `default_agent`, else build. */
@@ -141,7 +145,7 @@ function withoutOverflow(messages: Message[]): Message[] {
  * read-only list). An allow list, so a tool added later (or any MCP tool) is left out until it is
  * known to change nothing.
  */
-const PLAN_TOOLS = new Set(["read", "list", "glob", "grep", "shell", "fetch_url", "web_search", "get_current_datetime", "calculator"]);
+const PLAN_TOOLS = new Set(["skill", "read", "list", "glob", "grep", "shell", "fetch_url", "web_search", "get_current_datetime", "calculator"]);
 
 /** The read-only language-server tools plan keeps, by name (none exist yet; never by prefix). */
 const PLAN_LSP_TOOLS: ReadonlySet<string> = new Set<string>();
@@ -222,6 +226,12 @@ export class AgentSession {
   readonly instructionFiles: string[];
   /** Warnings from loading them (shown after /new; the first session's go in the start notices). */
   readonly instructionWarnings: string[];
+  /**
+   * The skills at session start (the prompt lists them, so it stays stable; changes apply from /new)
+   * and where they came from, so a child session can inherit both.
+   */
+  readonly skillList: LoadedSkills;
+  readonly skillSource: SkillSourceOptions | undefined;
 
   private readonly opts: AgentSessionOptions;
   private readonly env: AgentEnv;
@@ -306,6 +316,8 @@ export class AgentSession {
     this.agentName = start?.name ?? "build";
     this.instructionFiles = [...(opts.instructions?.files ?? [])];
     this.instructionWarnings = [...(opts.instructions?.warnings ?? [])];
+    this.skillSource = opts.skills;
+    this.skillList = opts.skills ? loadSkillsSync(opts.skills) : { skills: [], notOffered: [], warnings: [] };
     // A fresh session (at start and on /new) starts without the last one's session approvals.
     opts.gate.resetSession?.();
     gateOwner.set(opts.gate, this);
@@ -336,6 +348,8 @@ export class AgentSession {
         ...(shellSettings?.timeout !== undefined ? { defaultTimeoutMs: shellSettings.timeout } : {}),
         ...(shellSettings?.env ? { env: shellSettings.env } : {}),
       }),
+      // Only when a skill is on at start: no tool (and no prompt section) otherwise.
+      ...(opts.skills && this.skillList.skills.some((s) => s.enabled) ? [createSkillTool(opts.skills, this.caps)] : []),
     ];
     this.file = path.join(sessionDir(opts.dataDir, opts.folder), `${this.id}.json`);
   }
@@ -411,7 +425,7 @@ export class AgentSession {
   private promptFor(agent: AgentDef): string {
     let p = this.prompts.get(agent.name);
     if (p === undefined) {
-      p = buildAgentSystemPrompt(this.env, this.opts.instructions?.text, agent.prompt);
+      p = buildAgentSystemPrompt(this.env, this.opts.instructions?.text, agent.prompt, skillsPromptSection(this.skillList.skills));
       this.prompts.set(agent.name, p);
     }
     return p;
