@@ -1,7 +1,7 @@
 // Typed wrappers over the Rust commands. Every failure is rethrown as AppError { kind, message }.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { Conversation, Message, Notebook, ProviderConfig, SearchHit } from "./types";
+import type { Conversation, Message, Project, ProviderConfig, SearchHit } from "./types";
 import type { GpuInfo } from "./vram";
 
 export type AppErrorKind = "network" | "auth" | "db" | "io" | "parse" | "cancelled" | "unknown";
@@ -27,7 +27,7 @@ export function toAppError(e: unknown): AppError {
   return new AppError("unknown", String(e));
 }
 
-async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+export async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
@@ -65,6 +65,19 @@ export const db = {
   upsertProvider: (provider: ProviderConfig) =>
     call<void>("upsert_provider", { provider: { ...provider, headers: provider.headers ?? {} } }),
   deleteProvider: (id: string) => call<void>("delete_provider", { id }),
+};
+
+/** Projects (src-tauri/src/projects.rs). Errors carry a message the user can read ("A project named X already exists"). */
+export const projects = {
+  /** Most recently used first, with `folderMissing` checked against the disk. */
+  list: () => call<Project[]>("project_list"),
+  create: (name: string) => call<Project>("project_create", { name }),
+  rename: (id: string, name: string) => call<Project>("project_rename", { id, name }),
+  /** Deletes its chats and sends its folder to the Recycle Bin. */
+  delete: (id: string) => call<void>("project_delete", { id }),
+  recreateFolder: (id: string) => call<Project>("project_recreate_folder", { id }),
+  /** Marks the project as just used (it moves to the top). */
+  touch: (id: string) => call<void>("project_touch", { id }),
 };
 
 export const secrets = {
@@ -238,17 +251,6 @@ export const kb = {
   getChunks: (ids: number[]) => call<KbChunk[]>("kb_get_chunks", { ids }),
   conversationList: (conversationId: string) => call<string[]>("kb_conversation_list", { conversationId }),
   conversationSet: (conversationId: string, kbIds: string[]) => call<void>("kb_conversation_set", { conversationId, kbIds }),
-};
-
-// ---- notebooks (src-tauri/src/notebooks.rs) ----------------------------------------------
-
-export const notebooks = {
-  /** Most recently edited first. */
-  list: () => call<Notebook[]>("notebook_list"),
-  get: (id: string) => call<Notebook>("notebook_get", { id }),
-  create: (notebook: Notebook) => call<void>("notebook_create", { notebook }),
-  update: (notebook: Notebook) => call<void>("notebook_update", { notebook }),
-  delete: (id: string) => call<void>("notebook_delete", { id }),
 };
 
 export const system = {

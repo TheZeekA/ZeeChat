@@ -6,6 +6,8 @@ export interface ToolContext {
   signal?: AbortSignal;
   /** Id of the tool call being run (set by runTurn). */
   callId?: string;
+  /** The chat the tool runs in (set by runTurn); file tools are confined to its project, if any. */
+  conversation?: { id: string; projectId?: string };
 }
 
 export interface McpToolInfo {

@@ -8,13 +8,15 @@ vi.mock("../ipc", () => ({
   fetch: { readable: vi.fn() },
 }));
 
+const FILE_TOOLS = ["create_file", "edit_file", "read_file", "list_files"];
+
 test("all built-in tools are enabled by default and honour settings switches", () => {
   const names = enabledTools(DEFAULT_SETTINGS).map((t) => t.definition.name);
-  expect(names).toEqual(["web_search", "fetch_url", "get_current_datetime", "calculator"]);
+  expect(names).toEqual(["web_search", "fetch_url", "get_current_datetime", "calculator", ...FILE_TOOLS]);
   const s = structuredClone(DEFAULT_SETTINGS);
   s.tools.webSearch.enabled = false;
   s.tools.calculator.enabled = false;
-  expect(enabledTools(s).map((t) => t.definition.name)).toEqual(["fetch_url", "get_current_datetime"]);
+  expect(enabledTools(s).map((t) => t.definition.name)).toEqual(["fetch_url", "get_current_datetime", ...FILE_TOOLS]);
 });
 
 test("every built-in tool has an object JSON schema", () => {
@@ -58,13 +60,13 @@ test("a chat's tool selection overrides the global defaults (built-ins and MCP s
   try {
     const names = (sel?: Parameters<typeof enabledTools>[1], s = DEFAULT_SETTINGS) => enabledTools(s, sel).map((t) => t.definition.name);
     expect(names()).toContain("mcp__fs__read");
-    expect(names({ webSearch: false, mcp: { fs: false } })).toEqual(["fetch_url", "get_current_datetime", "calculator"]);
+    expect(names({ webSearch: false, mcp: { fs: false } })).toEqual(["fetch_url", "get_current_datetime", "calculator", ...FILE_TOOLS]);
     const s = structuredClone(DEFAULT_SETTINGS);
     s.tools.calculator.enabled = false;
     s.tools.mcp = { fs: false };
-    expect(names(undefined, s)).toEqual(["web_search", "fetch_url", "get_current_datetime"]);
+    expect(names(undefined, s)).toEqual(["web_search", "fetch_url", "get_current_datetime", ...FILE_TOOLS]);
     // the chat turns on what the defaults leave off
-    expect(names({ calculator: true, mcp: { fs: true } }, s)).toEqual(["web_search", "fetch_url", "get_current_datetime", "calculator", "mcp__fs__read"]);
+    expect(names({ calculator: true, mcp: { fs: true } }, s)).toEqual(["web_search", "fetch_url", "get_current_datetime", "calculator", ...FILE_TOOLS, "mcp__fs__read"]);
   } finally {
     unregisterTool("mcp__fs__read");
   }

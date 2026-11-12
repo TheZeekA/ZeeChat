@@ -89,7 +89,7 @@ export function slotIndex(convId: string, total: number): number {
 const UNKNOWN = "(unknown)";
 
 /**
- * A request without `id_slot` (title, summary, compared reply, notebook) went to this server: it may have
+ * A request without `id_slot` (title, summary, compared reply) went to this server: it may have
  * landed on any slot and replaced its cache. The holders become unknown, so the next request of a chat
  * restores its saved cache, and an unknown slot is never saved under a chat's name.
  */

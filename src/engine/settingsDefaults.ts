@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS: Settings = {
     fetchUrl: { enabled: true },
     datetime: { enabled: true },
     calculator: { enabled: true },
+    workspace: { enabled: true },
   },
   generation: {
     streamReasoning: true,

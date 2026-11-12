@@ -9,9 +9,10 @@ pub mod http;
 pub mod kb;
 pub mod logs;
 pub mod mcp;
-pub mod notebooks;
+pub mod projects;
 pub mod search;
 pub mod secrets;
+pub mod workspace;
 
 use error::AppResult;
 use tauri::Manager;
@@ -183,11 +184,23 @@ pub fn run() {
             kb::kb_conversation_list,
             kb::kb_conversation_set,
             gpu::gpu_info,
-            notebooks::notebook_list,
-            notebooks::notebook_get,
-            notebooks::notebook_create,
-            notebooks::notebook_update,
-            notebooks::notebook_delete,
+            workspace::workspace_root_path,
+            workspace::workspace_write,
+            workspace::workspace_read,
+            workspace::workspace_read_bytes,
+            workspace::workspace_list,
+            workspace::workspace_rescan,
+            workspace::workspace_open,
+            workspace::workspace_reveal,
+            workspace::workspace_rename,
+            workspace::workspace_trash,
+            workspace::workspace_import,
+            projects::project_list,
+            projects::project_create,
+            projects::project_rename,
+            projects::project_delete,
+            projects::project_recreate_folder,
+            projects::project_touch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

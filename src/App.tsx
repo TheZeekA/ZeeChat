@@ -9,7 +9,8 @@ import { AppShell } from "./ui/layout/AppShell";
 import { SearchPalette } from "./ui/search/SearchPalette";
 import { SettingsModal } from "./ui/settings/SettingsModal";
 import { useShortcuts } from "./ui/useShortcuts";
-import { NotebookView } from "./ui/notebook/NotebookView";
+import { WorkspaceView } from "./ui/workspace/WorkspaceView";
+import { ProjectView } from "./ui/projects/ProjectView";
 import { useUi } from "./stores/ui";
 
 export default function App() {
@@ -25,11 +26,12 @@ export default function App() {
   };
   return (
     <AppShell onExport={onExport}>
-      {view === "notebook" ? (
-        <NotebookView />
-      ) : (
+      {/* Kept mounted (hidden) so the composer draft and scroll position survive a visit to the Workspace or a project. */}
+      <div className={view === "chat" ? "h-full" : "hidden"}>
         <ChatView composer={composer} onSuggestion={(text) => setPrefill({ text, nonce: Date.now() })} />
-      )}
+      </div>
+      {view === "workspace" && <WorkspaceView />}
+      {view === "project" && <ProjectView onExport={onExport} />}
       <SettingsModal />
       <ModelSettingsHost />
       <ChatSettingsDialog />
