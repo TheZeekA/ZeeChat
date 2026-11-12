@@ -455,6 +455,24 @@ function isAgentText(piece: SubstitutedPiece): boolean {
   return piece.kind === "file" && p.length === 3 && p[0] === "agents" && (p[2] === "prompt" || p[2] === "description");
 }
 
+/** `skills.github_token` as the file writes it: only a whole `{env:NAME}` (spec call 12). */
+const ENV_ONLY = /^\{env:[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+/**
+ * `skills` without a `github_token` that isn't exactly `{env:NAME}`: a token written into the file
+ * (or read from a `{file:}`) is ignored with a warning, and still masked in case it is echoed.
+ */
+function onlyEnvToken(file: string, skills: Record<string, unknown>, warnings: string[], secrets: Set<string>): Record<string, unknown> {
+  const t = skills.github_token;
+  if (typeof t !== "string" || ENV_ONLY.test(t.trim())) return skills;
+  const { github_token: _dropped, ...rest } = skills;
+  if (t.trim() !== "") {
+    if (t.length >= 4) secrets.add(t);
+    warnings.push(`${file}: skills.github_token is ignored: write {env:GITHUB_TOKEN} there and keep the token in that environment variable, not in the file.`);
+  }
+  return rest;
+}
+
 // --- files --------------------------------------------------------------------------------------
 
 async function readSource(
@@ -500,11 +518,12 @@ async function readSource(
   const substituted: Record<string, unknown> = {};
   const fileDigests: Record<string, string> = {};
   const root = project ? realOr(project.folder) : undefined;
-  for (const [k, v] of Object.entries(raw)) {
+  for (const [k, raw0] of Object.entries(raw)) {
     if (NOT_YET_SUBSTITUTED.has(k)) {
-      substituted[k] = v;
+      substituted[k] = raw0;
       continue;
     }
+    const v = k === "skills" && isPlainObject(raw0) ? onlyEnvToken(file, raw0, warnings, secrets) : raw0;
     // `{secret:}` only in the user's own file (a project, trusted or not, can't reach its secrets;
     // `own`: started inside the data folder, the "project" file is the user's own file).
     const r = substitute({ [k]: v }, baseDir, env, !project || project.own ? { secretPlaceholders: true } : project.trusted ? {} : { restrictTo: project.folder });
