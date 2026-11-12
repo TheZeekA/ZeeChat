@@ -1,6 +1,6 @@
 # ZeeChat in the terminal: the complete guide
 
-This guide covers `zeechat`, the coding agent that comes with ZeeChat for Windows. It explains how to start it, what you see on screen, every key and command, saved sessions, undo, agents and compaction, the settings file option by option, permissions, providers, custom commands, themes and MCP servers. It ends with troubleshooting and a one-page quick reference.
+This guide covers `zeechat`, the coding agent that comes with ZeeChat for Windows. It explains how to start it, what you see on screen, every key and command, saved sessions, undo, agents and compaction, the settings file option by option, permissions, providers, custom commands, themes, skills and MCP servers. It ends with troubleshooting and a one-page quick reference.
 
 Everything here describes the version in this repository. Features that are planned but not built yet are listed only in [Coming later](#16-coming-later).
 
@@ -28,7 +28,7 @@ The file is `zeechat-guide.html` in the `cli` folder of the ZeeChat install fold
 10. [Providers and models](#10-providers-and-models)
 11. [Custom commands](#11-custom-commands)
 12. [Themes](#12-themes)
-13. [MCP servers](#13-mcp-servers)
+13. [Skills and MCP servers](#13-skills-and-mcp-servers): including [`/skills`](#skills-skills) and [`/mcp`](#mcp-servers-mcp)
 14. [Security and privacy](#14-security-and-privacy)
 15. [Troubleshooting](#15-troubleshooting)
 16. [Coming later](#16-coming-later)
@@ -488,6 +488,8 @@ Type a command at the start of the message box and press Enter. Commands are not
 | `/copy` | Copies the last code block of the latest answer to the clipboard; `/copy 2` the second block, `/copy all` the whole answer. See [Copying code](#copying-code). |
 | `/git` | Shows this repository's state (branch, remotes, changes, last commit, who commits) with keys to commit, push, pull, connect a repository, set your name and email, check the connection and sign in again. See [Git panel](#git-panel-git). |
 | `/permissions` | Lists every permission rule in effect and where it comes from; removes rules saved with "Always allow". See [The /permissions view](#the-permissions-view). |
+| `/skills` | Opens the skills screen: your installed skills (turn on and off, update, remove) and a **Browse** tab to find and install more from GitHub. See [Skills](#skills-skills). |
+| `/mcp` | Lists the MCP servers (desktop and terminal), lets you restart, start, stop and remove the ones in your settings file, and `b` browses and installs servers from the official MCP Registry. See [MCP servers](#mcp-servers-mcp). |
 | `/auto`, `/auto on`, `/auto off` | Shows, turns on or turns off auto-approve for this project (trusted folders only): actions run without asking, except paths outside the folder and what your settings' `deny` and `ask` rules cover. Read [Auto-approve mode](#auto-approve-mode) and its risks first. |
 | `/theme` | Opens the theme picker. The screen previews each theme as you move; Enter keeps it and saves it in your settings file. |
 | `/config` | Shows the settings in effect and lets you open your settings files in your editor and reload them. See [/config](#the-config-view). |
@@ -531,7 +533,7 @@ The agent has these tools. It decides which to use; you see each use as a tool l
 | `write` | Creates a file (and any missing folders) or replaces a whole file. | **Yes**, with a diff (or the full new file). |
 | `shell` | Runs one command in the project folder (PowerShell by default). Each command is a fresh process; nothing carries over between commands. There is no keyboard input, so interactive programs fail or wait until the timeout. Default timeout 2 minutes; the agent may ask for up to 10 minutes. | **Yes**, showing the full command. |
 | Desktop tools | `web_search`, `fetch_url`, `get_current_datetime` and `calculator`, each only if it is switched on in the desktop app's settings. | No, unless a permission rule says so. |
-| MCP tools | Tools from MCP servers (see [MCP servers](#13-mcp-servers)). | **Yes**, every call. |
+| MCP tools | Tools from MCP servers (see [MCP servers](#mcp-servers-mcp)). | **Yes**, every call. |
 
 **Anything outside the project folder asks first**, even reading. "Outside" is decided on the real path, so a shortcut, symbolic link or junction that leads out of the folder counts as outside. Network paths (`\\server\share`) are asked about before anything touches them.
 
@@ -913,7 +915,7 @@ The editor is `%VISUAL%`, else `%EDITOR%`, else Notepad. After saving in the edi
 |---|---|
 | **Straight away** | permission rules, agents (the agent you are in takes on its reloaded rules and tools; if it is gone you are moved to `build` with a notice), custom commands, keys, the theme and the other `tui` settings (`mouse`, `scroll_speed`, `timestamps`, `show_thinking`, `diff_style`, `text_width`, `status_words`, `ascii`). |
 | **From the next `/new`** | providers and the model list, project instructions, `shell.env`, `shell.timeout`, `tool_output`. |
-| **Only after restarting `zeechat`** | `shell.program`, MCP servers (`mcp`). You get a notice when these changed. |
+| **Only after restarting `zeechat`** | `shell.program`, MCP servers (`mcp`) edited in a file, `skills.sources` and `skills.github_token`. You get a notice when these changed. (Changes made in `/mcp` and `/skills` apply as described in [Skills and MCP servers](#13-skills-and-mcp-servers).) |
 
 If a reload switches a folder from trusted to safe settings, MCP servers and the shell program that the trusted file started keep running until you restart; you get a notice saying so.
 
@@ -923,7 +925,7 @@ If a reload switches a folder from trusted to safe settings, MCP servers and the
 
 - **A syntax error** skips that whole file: `C:\…\zeechat-terminal-settings.json:12:5: expected comma`.
 - **An unknown setting** is ignored, with a suggestion when it looks like a typo: `…: "permisions" is not a setting. Did you mean "permissions"?`
-- **A wrong value** drops just that section: `…: tui.diff_style: must be one of "unified", "split"; "tui" ignored.`
+- **A wrong value** drops just that section: `…: tui.diff_style: must be one of "unified", "split"; "tui" ignored.` The line of the file it is on follows the message (`  6 | "diff_style": "wide"`), so you can find it; a value on a line whose key looks like a secret is shown as `••••`.
 - **One bad entry** in `providers`, `commands` or `mcp.servers` drops only that entry.
 - **A misspelled tool name** under `permissions` is ignored with a warning and a suggestion, so a typo never silently drops a deny rule: `…: permissions: "bash" is not a tool (shell, edit, write, read, mcp, fetch_url, web_search); its rules are ignored. Did you mean "shell"?` Tool names are not case-sensitive (`"Edit"` works).
 
@@ -952,6 +954,8 @@ Placeholders are filled in everywhere except under `lsp`, `formatter` and `plugi
 - Any `{env:…}`, and any `{file:…}` pointing outside the project, is listed on the trust screen.
 
 Every value that came from a placeholder (4 characters or longer) is treated as a secret and masked on screen.
+
+**`{secret:VAR}`** is a third placeholder, for a value kept in Windows Credential Manager (stored as `zeechat-cli-mcp:<server>:<VAR>`). It is valid **only** inside `mcp.servers.<name>.env` of your own settings file, and is replaced only when that server starts; the file holds the name, never the value. `/mcp` browse creates these when you type a secret into the install form. It must be the **whole** value (`"{secret:TOKEN}"`, not `"Bearer {secret:TOKEN}"`). In a project file, or anywhere else, it becomes empty with a warning (`… is only allowed in mcp.servers.<name>.env of your own settings file (left empty)`). If the stored value is missing when the server starts, the server fails with `Missing secret VAR; …`.
 
 ### Settings reference
 
@@ -1130,7 +1134,7 @@ Details:
 
 #### `mcp`
 
-*Object.* MCP servers for the terminal only, and desktop servers to hide. See [MCP servers](#13-mcp-servers).
+*Object.* MCP servers for the terminal only, and desktop servers to hide. See [MCP servers](#mcp-servers-mcp).
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1139,6 +1143,8 @@ Details:
 | `servers.<name>.enabled` | true/false (default true) | `false` keeps the entry but doesn't start it. |
 | `servers.<name>.timeout` | duration | Accepted; **not used yet**. |
 | `disabled` | list of text | Desktop MCP servers to hide, by id or name (not case-sensitive). |
+
+`/mcp` writes this section for you in your own settings file (comments are kept).
 
 ```jsonc
 {
@@ -1152,6 +1158,20 @@ Details:
     "disabled": ["Filesystem"]
   }
 }
+```
+
+#### `skills`
+
+*Object.* Where `/skills` searches and which skills are off. See [Skills](#skills-skills).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sources` | list of text (at most 20) | Extra GitHub repositories to search, each `owner/repo` or `owner/repo/sub/folder`, added to the default sources. **Your own settings file only**; needs a restart. |
+| `github_token` | text, exactly `{env:NAME}` | A GitHub token for a higher request limit. **Your own settings file only**; needs a restart. Treated as a secret. |
+| `disabled` | list of text | Skills to turn off, by name (not case-sensitive). Space in `/skills` writes this. Applies at once to the `skill` tool and from the next `/new` to the prompt. |
+
+```jsonc
+{ "skills": { "sources": ["myorg/agent-skills"], "github_token": "{env:GITHUB_TOKEN}", "disabled": ["pdf"] } }
 ```
 
 #### `lsp`, `formatter`, `plugins`
@@ -1870,9 +1890,155 @@ Use the theme with `"theme": "my-theme"` or pick it in `/theme`. New theme files
 
 ---
 
-## 13. MCP servers
+## 13. Skills and MCP servers
 
-MCP servers give the agent extra tools (GitHub, databases, browsers and so on).
+Both extend what the agent can do. A **skill** is a folder of written instructions (and sometimes helper files) that the agent reads when a task matches. An **MCP server** is a program that gives the agent extra tools (GitHub, databases, browsers and so on). `/skills` and `/mcp` manage them without editing files.
+
+### Skills: `/skills`
+
+A skill is a folder with a `SKILL.md` file. Its front matter gives a `name` and a `description`; the rest is instructions. When a session starts, the agent is told the names and descriptions of the skills that are on (at most 40, in about 4 KB; the prompt says *and N more* when there are more). When a task matches, the agent calls its `skill` tool to read the full instructions and the list of the skill's other files, then follows them. Reading a skill is read-only. A skill can only *advise*: nothing runs when it is installed, and anything the skill tells the agent to run (a script, a command) goes through the usual [approval prompts](#approvals-permission-prompts).
+
+Where skills live:
+
+| Where | Folder | Notes |
+|---|---|---|
+| Yours | `<data dir>\cli\skills\<name>\SKILL.md` (`<data dir>` is `%APPDATA%\com.zeechat.app`) | Installed by `/skills`, or made by hand. |
+| A project's | `<project>\.zeechat\skills\<name>\SKILL.md` | Offered only when the folder is [trusted](#the-trust-screen). In an untrusted folder they are listed as *not offered: folder not trusted* and their files are never opened. A project skill with the same name as one of yours is *not offered: same name as your skill*. |
+
+The folder's name is the skill's name. Project skills can be turned on and off in `/skills` but not installed or removed there.
+
+#### The `/skills` screen
+
+Two tabs; **Tab** switches between them and **Esc** closes.
+
+**Installed** lists your skills and the project's, each marked *on* or *off* with where it came from (`official`, `community`, `local` for hand-made ones, `project`, or *not offered: …*). Problems found while loading (a skill that can't be read) are shown at the bottom.
+
+| Key | Does |
+|---|---|
+| Up / Down | Choose a skill. |
+| Space | Turn it on or off. Saved in your settings file as `skills.disabled`. |
+| `u` | Check for a newer version and show what would change (see below). |
+| `d` | Remove it (asks first; the default is no). Deletes the folder. |
+| Tab | Go to Browse. |
+
+**Browse** searches the skills indexed from GitHub. Typing searches (every word must match the name, description, tags or folder name); **Down** moves into the results.
+
+| Key | Does |
+|---|---|
+| Enter | Read the entry: description, source, licence, the whole `SKILL.md` (scroll with Up/Down/PgUp/PgDn) and the list of files with sizes. |
+| `i` (on the entry) | Install it. |
+| `l` | Install from a GitHub link, for example `https://github.com/owner/repo/tree/main/skills/name`. |
+| `/` | Back to the search box. |
+
+The first time Browse opens it reads the index, showing progress (*Reading skills from … 12/40*) and the skills found so far. The index is kept for 24 hours in `<data dir>\cli\skills-index.json`, so later visits are instant and offline; after 24 hours a refresh costs only two requests per source when nothing changed.
+
+Before an install ZeeChat shows a warning, with *Cancel* selected by default. For a skill from Anthropic's repository:
+
+> From Anthropic's skills repository. It changes how the AI works and can include scripts; the AI asks before running any of them.
+
+For every other source (and for any link outside `anthropics/skills`):
+
+> Community skill, not checked by ZeeChat or Anthropic. It changes how the AI works and can include scripts; the AI asks before running any of them.
+
+Only `anthropics/skills` is marked `official`; the mark is decided by ZeeChat from where the skill came from, not by what the skill says about itself. A link to `anthropics/skills` at anything other than its default branch (an exact or short commit, another branch, a tag, `pull/…/head`), and an update that follows such a link, is `official` only when GitHub says that commit is on the repository's default branch (or is its tip); GitHub also serves commits from forks under that address, so any other answer, or no answer, makes it `community`.
+
+**Updating.** `u` shows what changed: files added, removed and changed upstream, and any files **you** edited, deleted or added in the folder yourself (marked *changed locally, will be replaced*). The same warning as an install is shown, and `y` applies it; `n` or Enter cancels. An update replaces the whole folder, so keep your own changes elsewhere. A skill that wasn't installed from GitHub (hand-made or project) can't be updated here.
+
+**When changes apply.** Installing, updating or removing a skill applies from the next `/new` (the agent's skill list is fixed for a session so its prompt stays stable); you get the notice *Skill changes apply from the next /new.* Turning a skill **off** takes effect at once for the `skill` tool (it refuses a skill that was switched off), and drops it from the prompt from the next `/new`.
+
+#### Where skills come from
+
+These sources are searched by default; each indexes the `skills/` folder of its repository:
+
+| Source | Mark | Licence |
+|---|---|---|
+| `anthropics/skills` | official | Anthropic's repository. Many skills are Apache-2.0; the document skills (docx, pdf, pptx, xlsx) have their own terms, and the entry shows each skill's own `license` text. |
+| `obra/superpowers` | community | MIT |
+| `K-Dense-AI/claude-scientific-skills` | community | MIT (a skill may declare its own licence, which is then shown) |
+| `huggingface/skills` | community | Apache-2.0 |
+
+The licence on an entry is the skill's own `license` front matter when it has one, else the repository's. Read it before you use a skill in work that has licensing rules.
+
+To search other repositories, add them in **your own** settings file:
+
+```jsonc
+{
+  "skills": {
+    "sources": ["myorg/agent-skills", "someone/tools/skills"],
+    "github_token": "{env:GITHUB_TOKEN}",
+    "disabled": ["pdf"]
+  }
+}
+```
+
+- `skills.sources`: up to 20 entries, each `owner/repo` or `owner/repo/sub/folder` (only SKILL.md files under that folder are indexed). URLs, spaces and `..` are refused with a warning that names the entry. These are searched **in addition** to the defaults. Duplicates are dropped.
+- `skills.github_token`: a GitHub token that raises the request limit. It must be written exactly as `{env:NAME}`, so the token stays in an environment variable and never in a file. A token written out, or with `{file:}`, is ignored with a warning (the warning never shows the value). It is sent only to `api.github.com`.
+- `skills.disabled`: skill names to turn off (what Space writes). Names are not case-sensitive.
+- **`sources` and `github_token` are read only from your own settings file.** They are ignored in a project's settings file (trusted or not) and in a file given with `--config`, each with a warning, because a repository must not be able to point your skill search at its own server or choose your token. They are read when `zeechat` starts: change them and restart `zeechat` (`/config reload` doesn't rebuild the index).
+- `skills.disabled` from every settings file is **joined**: a project's file (trusted or not) can turn more skills off, but never turn back on one you turned off (an empty list there changes nothing). Space always writes your own file; when you turn on a skill that a project's file also lists, the screen says *Turned on "…" in your settings, but it is still turned off by &lt;file&gt;.*
+
+**GitHub's limit.** Without a token GitHub allows few requests per hour. When it is reached, Browse shows *GitHub's limit for anonymous use was reached; try again in N minutes, or set skills.github_token* (with a token: *GitHub's rate limit for your token was reached; try again in N minutes*). What was already indexed stays usable, and ZeeChat makes no further requests until the time given (at most an hour is believed). If GitHub answers 401 to your token, you see *GitHub refused skills.github_token (401); check the token*.
+
+#### What an install does, and doesn't
+
+- It downloads from GitHub at one exact commit (so the folder is what you were shown) and checks every file against GitHub's file list and hashes.
+- It refuses the whole skill if it has: more than **200 files**; more than **5 MB** in total; a `SKILL.md` over 256 KB or without a `name` in its front matter; symbolic links or submodules; or any file name Windows can't safely use (`..` or absolute paths, drive letters, names such as `CON` or `NUL`, characters like `*` or `?`, trailing dots or spaces, names that differ only in case). Nothing is left behind after a refusal.
+- It is written to a temporary folder first and then moved into place, so a failed install or update never leaves a half-skill.
+- **Nothing runs on install.** No script is executed, and the skill can't change settings.
+- It records where the skill came from in `<data dir>\cli\skills.json` (source, commit, and a hash of each file), which is how updates find local edits. If that file can't be read, `/skills` says so, changes nothing and leaves the file alone until you fix or move it. While it can't be read, backups left by an unfinished update (`.old-…` folders in the skills folder) are kept too.
+
+### MCP servers: `/mcp`
+
+`/mcp` lists every MCP server: those from the desktop app (marked *desktop*, read-only here) and those in your settings (marked *settings*). Each shows its state (running, starting, failed, off) and tool count; if one failed, the reason is shown under the list.
+
+| Key | Does |
+|---|---|
+| Up / Down, PgUp / PgDn | Choose a server. |
+| Enter | Details: state, tools, the command, and the failure reason. |
+| `r` | Restart it. |
+| `s` | Start it, or stop it when it is running. |
+| `d` | Remove it from your settings file (asks first). |
+| `/` | Filter by name. |
+| `b` | Browse and install from the registry (below). |
+| `u` | In a server's details, when one is offered: update to the newer version (after a warning; `y` updates, anything else cancels). |
+| Esc | Back, then close. |
+
+Desktop servers can't be changed here: *Manage in the desktop app*. Servers defined by a project's settings file can't be changed here either; edit that file. Restart, start, stop and remove act on the server at once and write to your own settings file (comments are kept). Removing a server also deletes the secrets stored for it; see [Secrets](#secrets-in-mcp-installs).
+
+**MCP changes reach the agent from the next `/new`.** The server starts or stops immediately, but the tool list a session offers the model is fixed when the session starts.
+
+#### Browsing the MCP Registry (`b`)
+
+`b` opens the official MCP Registry (registry.modelcontextprotocol.io). Type at least three characters to search; the list shows the latest version of each server. Enter opens the details; `i` installs, shown only when ZeeChat can install that entry.
+
+ZeeChat installs only servers published as an **npm** package (run with `npx`) or a **PyPI** package (run with `uvx`) that start as a program (stdio). Everything else is shown with the reason it can't be installed here: an online service (remote URL), a Docker image or `.mcpb` bundle, a package without an exact version, or an entry that asks for options ZeeChat won't pass on.
+
+An install goes through these steps:
+
+1. **The program check.** `npx` (Node.js) or `uvx` (uv) must be on your PATH. If it isn't, the screen offers `w` to install it with winget, running `winget install OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements` (for uv: `winget install astral-sh.uv ...` with the same flags). The command is shown in an ordinary approval prompt, so nothing runs until you allow it. Afterwards ZeeChat re-reads your PATH from Windows and puts any new folders in front of this session's PATH (the folders it already had are kept); if the program is still not found it asks you to open a new terminal.
+2. **The warning**, with *Cancel* selected by default, the command that will run (the values you will be asked for shown as `<label>`) and every environment variable it sets:
+
+   > Runs as a program on your PC with your permissions, downloaded from npm by its publisher. Not checked by ZeeChat. Only install servers you trust.
+
+   (*PyPI* instead of *npm* for a Python package.)
+3. **The form**, for the arguments and variables the server asks for: required ones must be filled in, choices are picked with Left/Right, optional ones may stay empty and are then left out.
+4. **The result.** The server is added to `mcp.servers` in your settings file and started. If it fails to start, the entry is kept and the reason is shown in `/mcp`.
+
+**Pinning.** The package is written with its exact version (`npx -y pkg@1.2.3`, `uvx pkg==1.2.3`) and the program by its full path, so a later publish can't change what runs when you restart. When the registry has a newer version, the server's details show `u  Update to <version>`. `u` asks first, since the new version is new code that runs with your settings and secrets: it shows *Update &lt;server&gt; from &lt;old&gt; to &lt;new&gt;?*, the same warning as an install, and the repository link; `y` updates, and `n`, Enter or Esc cancels. Updating changes only the version in the command, and your values (including secrets) and comments stay as they were. If the newer version needs settings the entry doesn't have, the details say `<version> needs reinstall` instead: remove the server and install it again from the registry.
+
+ZeeChat refuses an entry that sets environment variables which would change where the package is fetched from or how the download is checked (`npm_config_*`, `PIP_*`, `UV_*`, `PYTHON*`, `NODE_OPTIONS`, `NODE_PATH`, `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, the `*_PROXY` variables, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and similar), and refuses values that contain characters that could change the command.
+
+ZeeChat remembers which registry entry each install came from in `<data dir>\cli\mcp-registry.json`; that is how it finds updates. Without it the check searches by package name.
+
+#### Secrets in MCP installs
+
+A variable the registry marks secret, or one you fill in whose name sounds like a secret (it contains *key*, *token*, *secret*, *pass*, *password*, *auth*, *credential* and similar, such as `FOO_API_KEY`), is typed in a masked box and stored in **Windows Credential Manager** (as `zeechat-cli-mcp:<server>:<VAR>`), never in a file. Your settings file gets only a placeholder:
+
+```jsonc
+"env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "{secret:GITHUB_PERSONAL_ACCESS_TOKEN}" }
+```
+
+`{secret:VAR}` is looked up when the server starts. It works **only** as the whole value of a variable in `mcp.servers.<name>.env` in your own settings file; anywhere else (a project file, another setting) it becomes empty with a warning. A secret is limited to what Credential Manager can hold (1,280 characters). If storing it fails, nothing is installed. An install never stores a secret under the name of a server your settings file already has (that server's stored secrets are left alone and nothing is installed). Removing a server from `/mcp` also deletes its `zeechat-cli-mcp:<server>:<VAR>` entries from Credential Manager, after your settings file is written (if one can't be deleted, the server is still removed; delete the entry there yourself).
 
 ### The desktop app's servers
 
@@ -1906,8 +2072,8 @@ To hide a desktop server from the terminal only:
 ```
 
 - `command`: the program first, then its arguments, each as its own item.
-- The program is looked up only in the PATH's absolute folders (also using the server's own `PATH` from `env`, if it sets one), **never in the project folder**. `npx` finds `npx.cmd`. A relative path like `.\server.exe` isn't found; use a full path.
-- `env`: environment values for the server. Use `{env:…}` or `{file:…}` for tokens. These values are masked everywhere on screen.
+- The program is looked up only in the PATH's absolute folders (also using the server's own `PATH` from `env`, if it sets one), **never in the project folder**. `npx` finds `npx.cmd`. A relative path like `.\server.exe` isn't found; use a full path. Entries in a PATH may use `%VAR%` (for example `%USERPROFILE%\bin`); they are expanded for the lookup, and an entry with an unknown variable is skipped.
+- `env`: environment values for the server. Use `{env:…}` or `{file:…}` for tokens, or `{secret:VAR}` for a value kept in Windows Credential Manager (see [Secrets](#secrets-in-mcp-installs); `/mcp` browse sets these up for you). These values are masked everywhere on screen.
 - `enabled: false` keeps the entry without starting it.
 - `timeout` is accepted but not used yet.
 - In a project file, servers need trust. Untrusted, they don't start.
@@ -1918,7 +2084,7 @@ Only servers started as a program (stdio) can be added in the settings file.
 
 Every MCP tool call asks first (Allow once, Allow this session, Always allow in this project, Deny). Tool names look like `mcp__<server>__<tool>`; for settings servers `mcp__settings_<name>__<tool>`. Use these names in `permissions.mcp` rules (see [MCP patterns](#mcp-patterns)).
 
-MCP changes in a settings file apply only after restarting `zeechat`. All servers are stopped when you quit.
+Changes made in `/mcp` start or stop the server at once and reach the agent from the next `/new`. Changes you make to `mcp` by editing a settings file apply only after restarting `zeechat`. All servers are stopped when you quit.
 
 ---
 
@@ -1926,7 +2092,7 @@ MCP changes in a settings file apply only after restarting `zeechat`. All server
 
 ### What stays where
 
-- **The desktop app's data is only read.** The terminal reads the desktop app's settings, providers and MCP servers, and reads keys from Windows Credential Manager. It never writes to the desktop app's database or to Credential Manager.
+- **The desktop app's data is only read.** The terminal reads the desktop app's settings, providers and MCP servers, and reads keys from Windows Credential Manager. It never writes to the desktop app's database or to the desktop app's Credential Manager entries; the only entries it writes or deletes are its own `zeechat-cli-mcp:…` secrets (see [Secrets](#secrets-in-mcp-installs)).
 - **The terminal's own files** are in `%APPDATA%\com.zeechat.app\cli\`:
 
   | File or folder | What it holds |
@@ -1964,6 +2130,7 @@ MCP changes in a settings file apply only after restarting `zeechat`. All server
 
 - **Read each command and diff before allowing it.** "Always allow" and allow rules are convenient; keep them to commands you'd happily run yourself.
 - **Trust only projects you know.** Trusting a folder lets its settings start MCP servers, set the shell, send prompts to its providers, and allow commands.
+- **Skills and MCP servers come from other people.** A skill changes how the agent behaves and may come with scripts (the agent still asks before running anything); an MCP server is a program that runs with your permissions. Neither is checked by ZeeChat. Install only from publishers you trust, and read the warning and the licence first.
 - **Files you attach or the agent reads are sent to the model's provider.** Use `read` deny rules for files that must never leave your machine when you use a hosted model.
 
 ---
@@ -2025,7 +2192,22 @@ Store apps are started through small "app execution alias" files in `%LOCALAPPDA
 
 ### An MCP server didn't start
 
-The notice says why. `"npx" was not found` means Node.js isn't on the PATH (or not on the server's own `PATH` if its `env` sets one); install Node.js or use a full path in `command`. Check `/config` to see what `command` and `env` (masked) are in effect. A project's servers start only in a trusted folder.
+The notice says why. `"npx" was not found` means Node.js isn't on the PATH (or not on the server's own `PATH` if its `env` sets one); install Node.js or use a full path in `command`. Check `/config` to see what `command` and `env` (masked) are in effect. A project's servers start only in a trusted folder. Open `/mcp` to see every server's state and the full reason (`r` restarts it).
+
+- `Missing secret VAR; remove and reinstall the server in /mcp, or add the Windows credential zeechat-cli-mcp:<server>:VAR`: the value stored in Credential Manager for `{secret:VAR}` isn't there (it was deleted, or the settings file was copied to another PC). `/mcp` has no key to type a secret again: remove the server and install it again with `b`, or add that credential yourself.
+- After installing Node.js or uv with winget from `/mcp`: if ZeeChat says it still can't find the program, **open a new terminal** and start `zeechat` again (Windows only gives a new PATH to new windows). A server may also fail until then if its own start-up scripts look for `node` on the PATH.
+- `Couldn't store … in Windows Credential Manager`: nothing was installed; the value may be too long (the limit is 1,280 characters) or Credential Manager is unavailable.
+
+### Skills: GitHub's limit, a refused token, `skills.json`
+
+- *GitHub's limit for anonymous use was reached; try again in N minutes, or set skills.github_token*: wait, or create a GitHub token, put it in an environment variable and set `"skills": { "github_token": "{env:GITHUB_TOKEN}" }` in **your own** settings file, then restart `zeechat`. Skills already indexed still show and open.
+- *GitHub refused skills.github_token (401); check the token*: the token is expired or wrong. Fix it and restart `zeechat`.
+- `skills.github_token is ignored: write {env:GITHUB_TOKEN} there…`: the token must be exactly `{env:NAME}`, not the token itself.
+- `skills.sources is ignored: it is read only from your own settings file.`: move it from the project (or `--config`) file to your own settings file.
+- `skills.sources: skipped "…" (…)`: the entry isn't `owner/repo[/folder]`.
+- *skills.json … ; nothing was changed. Fix or move the file, then try again.*: `<data dir>\cli\skills.json`, where installs are recorded, can't be read (a newer version of ZeeChat wrote it, or it isn't a file). Nothing is installed, updated or removed until you fix or move it. A file that isn't valid JSON is renamed `skills.json.bad` and a new one is started.
+- A skill is installed but the agent doesn't use it: skill changes apply from the next `/new`; check it is *on* in `/skills`, and that a project skill's folder is trusted (*not offered: folder not trusted*).
+- *Refused: …* on install: the skill breaks one of the rules in [What an install does](#what-an-install-does-and-doesnt) (more than 200 files, more than 5 MB, a symbolic link, a name Windows can't use). Nothing was written.
 
 ### Colours are wrong or hard to read
 
@@ -2119,7 +2301,7 @@ These are planned but **not built yet**. The settings for some of them are alrea
 - **Language servers** for code intelligence (`lsp`, `/lsp`).
 - **Formatters** run after edits (`formatter`).
 - **Plugins** (`plugins`, `/plugins`).
-- `/mcp`; instruction files from web addresses; MCP server start timeouts.
+- Instruction files from web addresses; MCP server start timeouts; installing MCP servers that run as an online service or a Docker image.
 
 ---
 
@@ -2175,6 +2357,8 @@ These are planned but **not built yet**. The settings for some of them are alrea
 | `/copy [N|all]` | Copy the last code block, the Nth, or the whole answer |
 | `/git` | Repository state; `c` commit, `p` push, `l` pull, `r` connect, `u` name/email, `k` check, `s` sign in |
 | `/permissions` | Rules in effect; `d` removes saved ones |
+| `/skills` | Skills: Installed / Browse (Tab); Space on/off, `u` update, `d` remove, `l` install from a link |
+| `/mcp` | MCP servers; `r` restart, `s` start/stop, `d` remove, `/` filter, `b` browse the registry |
 | `/auto on`, `/auto off` | Auto-approve for this project (trusted folders) |
 | `/theme` | Pick a theme (saved) |
 | `/config` | Settings in effect; `e` `p` edit, `r` reload |

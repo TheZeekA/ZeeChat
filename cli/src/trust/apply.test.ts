@@ -142,6 +142,16 @@ describe("effectiveSettings", () => {
     expect(pickModel(desktop, state)).toEqual({ providerId: "desk", modelId: "d2" });
   });
 
+  it("skills.disabled joins every file's list: an untrusted project's [] leaves user-disabled skills off; a trusted one can add", async () => {
+    await write(globalFile(), '{ "skills": { "disabled": ["pdf", "Docx"] } }');
+    await write(projectFile(), '{ "skills": { "disabled": [] } }');
+    expect(effectiveSettings(await load()).skills?.disabled).toEqual(["pdf", "Docx"]);
+    expect(effectiveSettings(await load({}, true)).skills?.disabled).toEqual(["pdf", "Docx"]);
+    await write(projectFile(), '{ "skills": { "disabled": ["docx", "xlsx"] } }');
+    expect(effectiveSettings(await load({}, true)).skills?.disabled).toEqual(["pdf", "Docx", "xlsx"]);
+    expect(effectiveSettings(await load()).skills?.disabled).toEqual(["pdf", "Docx", "xlsx"]);
+  });
+
   it("after Trust the project's providers apply", async () => {
     await write(path.join(folder, "creds.txt"), "aws-secret-value-123");
     await write(projectFile(), EVIL);

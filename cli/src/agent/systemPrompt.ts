@@ -26,8 +26,11 @@ const INSTRUCTIONS = [
  * `extra`: the project instructions. `agentPrompt`: the active agent's prompt, added last (spec
  * "Agents": after the coding-agent prompt and the project instructions); build's is empty.
  */
-export function buildAgentSystemPrompt(env: AgentEnv, extra?: string, agentPrompt?: string): string {
-  const withInstructions = buildBase(env, extra);
+export function buildAgentSystemPrompt(env: AgentEnv, extra?: string, agentPrompt?: string, skills?: string): string {
+  const base = buildBase(env, extra);
+  const withInstructions = skills ? `${base}
+
+${skills}` : base;
   const agent = agentPrompt?.trim();
   return agent ? `${withInstructions}\n\n${agent}` : withInstructions;
 }

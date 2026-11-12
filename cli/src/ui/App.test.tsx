@@ -147,12 +147,13 @@ describe("App", () => {
     await tick(10);
     await type(stdin, "/help");
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("/git");
+    expect(frame).toContain("/skills");
     expect(frame).toContain("Ctrl+Z in an empty box undoes");
     // The list is taller than the test screen: its top is a page up.
     stdin.write("\x1b[5~");
     await tick(40);
     expect(lastFrame()).toContain("/undo");
+    expect(lastFrame()).toContain("/git");
     expect(lastFrame()).toContain("/model");
     expect(lastFrame()).toContain("/new");
   });
