@@ -471,3 +471,22 @@ describe("describeError", () => {
     ).toBe('f.json: "providers.OpenRouter.base_ur" is not a setting. Did you mean "providers.OpenRouter.base_url"?');
   });
 });
+
+describe("{secret:} placeholders", () => {
+  it("are kept in the user's file mcp env and are not themselves masked", async () => {
+    await write(globalFile, '{ "mcp": { "servers": { "gh": { "command": ["x.exe"], "env": { "T": "{secret:TOKEN}" } } } } }');
+    const r = await load();
+    expect(r.warnings).toEqual([]);
+    expect(merged(r).mcp?.servers?.gh.env).toEqual({ T: "{secret:TOKEN}" });
+    expect(r.secretValues.has("{secret:TOKEN}")).toBe(false);
+  });
+
+  it("are refused in a project file, trusted or not", async () => {
+    await write(projectFile, '{ "mcp": { "servers": { "gh": { "command": ["x.exe"], "env": { "T": "{secret:TOKEN}" } } } } }');
+    for (const trusted of [true, false]) {
+      const r = await load({}, trusted);
+      expect(r.sources[0].settings.mcp?.servers?.gh.env).toEqual({ T: "" });
+      expect(r.warnings).toEqual([`${projectFile}: mcp.servers.gh.env.T: {secret:TOKEN} is not allowed in a project settings file (left empty)`]);
+    }
+  });
+});
