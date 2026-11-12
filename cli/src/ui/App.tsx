@@ -1251,7 +1251,7 @@ export function App(props: AppProps) {
               active={!prompt}
               width={width}
               maxRows={Math.max(3, Math.min(12, rows - CHROME_ROWS - 8))}
-              onNotice={(t) => addNotice(t)}
+              onNotice={(t, tone) => addNotice(t, tone)}
               onClose={() => setSkillsOpen(false)}
               {...(prompt ? {} : { onRows: setOverlayRows })}
             />
