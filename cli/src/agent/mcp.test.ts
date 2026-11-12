@@ -14,6 +14,8 @@ import { startMcp, stopMcp } from "./mcp";
 let tmp: string;
 let fake: FakeHost;
 let client: HostClient;
+/** Credential Manager as the fake host sees it. */
+let stored: Record<string, string> = {};
 
 beforeEach(async () => {
   tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "zc-mcp-")));
@@ -21,10 +23,11 @@ beforeEach(async () => {
     if (req.cmd === "mcp_start") {
       const id = (req.args as { config: { id: string } }).config.id;
       if (id === "settings:broken") return h.fail(req.id, "mcp", "spawn failed with secret-env-value-1");
+      if (id === "settings:leaky") return h.fail(req.id, "mcp", "auth failed for ghp_leaky_token_9");
       return h.reply(req.id, [{ name: "lookup", description: "Look up", parameters: { type: "object", properties: {} } }]);
     }
     if (req.cmd === "mcp_stop") return h.reply(req.id, null);
-    if (req.cmd === "get_secret") return h.reply(req.id, null);
+    if (req.cmd === "get_secret") return h.reply(req.id, stored[String(req.args.key)] ?? null);
     h.fail(req.id, "unknown", req.cmd);
   });
   client = new HostClient(fake.proc);
@@ -142,5 +145,45 @@ describe("startMcp with settings servers", () => {
     } finally {
       process.chdir(cwd);
     }
+  });
+});
+
+describe("{secret:} in a settings server's env", () => {
+  const none = { settings: normalizeSettings({}), providers: [] } as LoadedConfig;
+  afterEach(() => {
+    stored = {};
+  });
+
+  it("is resolved from zeechat-cli-mcp:<server>:<VAR> at start, and the value reported for masking first", async () => {
+    stored = { "zeechat-cli-mcp:gh:TOKEN": "ghp_stored_token_1" };
+    const order: string[] = [];
+    const started = await startMcp(none, { servers: { gh: { command: ["x.exe"], env: { GITHUB_TOKEN: "{secret:TOKEN}", PLAIN: "1" } } } }, await binEnv(), {
+      onSecrets: (values) => order.push(`secrets:${values.join(",")} before ${fake.requests.filter((r) => r.cmd === "mcp_start").length} starts`),
+    });
+    expect(started.errors).toEqual([]);
+    const start = fake.requests.find((r) => r.cmd === "mcp_start")!;
+    order.push("start");
+    expect((start.args as { config: { env: Record<string, string> } }).config.env).toEqual({ GITHUB_TOKEN: "ghp_stored_token_1", PLAIN: "1" });
+    expect(order).toEqual(["secrets:ghp_stored_token_1 before 0 starts", "start"]);
+    expect(fake.requests.filter((r) => r.cmd === "get_secret").map((r) => r.args.key)).toEqual(["zeechat-cli-mcp:gh:TOKEN"]);
+  });
+
+  it("a missing secret: the server is not started, the reason says so", async () => {
+    const started = await startMcp(none, { servers: { gh: { command: ["x.exe"], env: { T: "{secret:NOPE}" } } } }, await binEnv());
+    expect(started.errors).toEqual(["gh: Missing secret NOPE; set it in /mcp"]);
+    expect(started.servers).toEqual([]);
+    expect(fake.requests.filter((r) => r.cmd === "mcp_start")).toEqual([]);
+  });
+
+  it("a start error echoing the resolved value is masked", async () => {
+    stored = { "zeechat-cli-mcp:leaky:TOKEN": "ghp_leaky_token_9" };
+    const seen: string[] = [];
+    const started = await startMcp(none, { servers: { leaky: { command: ["x.exe"], env: { T: "{secret:TOKEN}" } } } }, await binEnv(), {
+      onSecrets: (v) => seen.push(...v),
+    });
+    expect(seen).toEqual(["ghp_leaky_token_9"]);
+    expect(started.errors).toHaveLength(1);
+    expect(started.errors[0]).toMatch(/^leaky: /);
+    expect(started.errors[0]).not.toContain("ghp_leaky_token_9");
   });
 });

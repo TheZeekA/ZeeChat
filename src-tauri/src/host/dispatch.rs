@@ -4,6 +4,9 @@
 //! Deliberately absent (the terminal is read-only towards desktop data): `upsert_provider`,
 //! `delete_provider`, `set_settings`, `set_secret`, `delete_secret`, and every conversation,
 //! message, knowledge-base and notebook command. Unknown names are a `parse` error.
+//!
+//! The one write: `set_cli_secret` / `delete_cli_secret`, the terminal's own MCP secrets, refused
+//! for any key outside `zeechat-cli-mcp:` so the desktop's entries can't be touched.
 
 use super::protocol;
 use crate::db::Db;
@@ -47,6 +50,33 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + '
 struct Key {
     key: String,
 }
+#[derive(Deserialize)]
+struct KeyValue {
+    key: String,
+    value: String,
+}
+
+/// The only Credential Manager names the terminal may write or delete.
+pub(crate) const CLI_SECRET_PREFIX: &str = "zeechat-cli-mcp:";
+/// Largest value `set_cli_secret` stores, in bytes.
+pub(crate) const MAX_CLI_SECRET_BYTES: usize = 4096;
+
+fn check_cli_secret_key(key: &str) -> AppResult<()> {
+    match key.strip_prefix(CLI_SECRET_PREFIX) {
+        Some(rest) if !rest.is_empty() => Ok(()),
+        _ => Err(AppError::parse(format!(
+            "only {CLI_SECRET_PREFIX}<server>:<VAR> secrets can be changed from the terminal"
+        ))),
+    }
+}
+
+fn check_cli_secret_value(value: &str) -> AppResult<()> {
+    if value.len() > MAX_CLI_SECRET_BYTES {
+        return Err(AppError::parse("a secret can be at most 4 KB"));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Id {
     id: String,
@@ -114,6 +144,17 @@ pub(crate) async fn dispatch(ctx: &Arc<Ctx>, cmd: &str, a: Value) -> AppResult<V
         "get_secret" => {
             let Key { key } = args(cmd, a)?;
             to_value(blocking(move || crate::secrets::get(&key)).await?)
+        }
+        "set_cli_secret" => {
+            let KeyValue { key, value } = args(cmd, a)?;
+            check_cli_secret_key(&key)?;
+            check_cli_secret_value(&value)?;
+            to_value(blocking(move || crate::secrets::set(&key, &value)).await?)
+        }
+        "delete_cli_secret" => {
+            let Key { key } = args(cmd, a)?;
+            check_cli_secret_key(&key)?;
+            to_value(blocking(move || crate::secrets::delete(&key)).await?)
         }
         "stream_request" => {
             let StreamArgs { req, on_event } = args(cmd, a)?;
@@ -190,5 +231,24 @@ pub(crate) async fn dispatch(ctx: &Arc<Ctx>, cmd: &str, a: Value) -> AppResult<V
         }
         "app_data_dir" => Ok(Value::String(ctx.data_dir.to_string_lossy().to_string())),
         _ => Err(AppError::parse(format!("unknown command: {cmd}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_secret_keys_must_carry_the_terminal_prefix() {
+        assert!(check_cli_secret_key("zeechat-cli-mcp:github:TOKEN").is_ok());
+        for bad in ["mcp-env:abc", "provider:openai", "provider-headers:x", "", "zeechat-cli-mcp:", "ZEECHAT-CLI-MCP:x:Y", " zeechat-cli-mcp:x:Y"] {
+            assert!(check_cli_secret_key(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn cli_secret_values_are_capped_at_4_kb() {
+        assert!(check_cli_secret_value(&"a".repeat(4096)).is_ok());
+        assert!(check_cli_secret_value(&"a".repeat(4097)).is_err());
     }
 }
