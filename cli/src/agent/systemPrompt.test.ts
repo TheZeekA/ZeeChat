@@ -50,3 +50,10 @@ describe("buildAgentSystemPrompt with an agent prompt", () => {
     expect(buildAgentSystemPrompt(env, undefined, "Plan only.")).toBe(`${buildAgentSystemPrompt(env)}\n\nPlan only.`);
   });
 });
+
+describe("buildAgentSystemPrompt with skills", () => {
+  it("adds the section after the instructions and before the agent prompt; none without skills", () => {
+    expect(buildAgentSystemPrompt(env, "I", "A", undefined)).toBe(buildAgentSystemPrompt(env, "I", "A"));
+    expect(buildAgentSystemPrompt(env, "I", "A", "Skills:\n- x")).toBe(`${buildAgentSystemPrompt(env, "I")}\n\nSkills:\n- x\n\nA`);
+  });
+});
