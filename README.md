@@ -42,7 +42,7 @@ When a local model isn't enough, add an API key for **OpenAI, Anthropic (Claude)
 
 > **Local models come first; the cloud is an option.** ZeeChat works fully without an internet connection or an API key. Hosted providers are optional add-ons.
 
-Version 2.0 goes further than a chat window. It adds the tools people who run local models actually need: a context meter, model-card presets, a model manager with GPU fit estimates, knowledge bases, side-by-side comparison, token confidence, branching, a raw-completion notebook and voice.
+Version 2.0 goes further than a chat window. It adds the tools people who run local models actually need: a context meter, model-card presets, a model manager with GPU fit estimates, knowledge bases, side-by-side comparison, token confidence, branching and voice.
 
 ### Who it's for
 
@@ -159,14 +159,6 @@ Available settings: context length, keep-alive, thinking level, temperature, top
 **What it does.** Pick up to two extra models with **Compare** and every message is answered by all of them, shown in columns with their stats. Local models on the same server take turns (so they don't fight over VRAM); hosted ones run in parallel. **Keep this one** continues the chat with the reply you like.
 
 **Why it helps.** It's a quick way to choose a model for a task: your local 8B against a 27B, a new quant against the old one, or a local model against a frontier API, all on the same prompt.
-
-### Notebook (raw completion)
-
-<p align="center"><img src="docs/screenshots/notebook.png" alt="Notebook view: a story being continued by a model as plain text, with a generation settings panel and token speed in the footer" width="820"></p>
-
-**What it does.** A plain-text writing pad with no chat template. The model simply continues your text from the cursor (**Ctrl+Enter** or **Generate**), with full sampler control in a side panel and one-click **undo** of the last generation. Notebooks are saved in the sidebar alongside your chats. The **?** button explains how to get the most out of it.
-
-**Why it helps.** Base (non-instruct) models, fiction, and prompt-format experiments all work better as plain text continuation than as chat. You'd otherwise need a separate tool for this.
 
 ### Voice in and out
 
@@ -432,7 +424,6 @@ The terminal reads an optional settings file (JSON with comments) so you can set
 | Ctrl+, | Settings |
 | Esc | Stop generating |
 | Ctrl+Shift+C | Copy the last reply |
-| Ctrl+Enter (notebook) | Continue from the cursor |
 
 ---
 
