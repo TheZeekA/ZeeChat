@@ -175,7 +175,7 @@ describe("with the settings files", () => {
     expect(view).toContain('"••••"');
     expect(view).toContain("https://h/?key=••••");
     // An MCP server's start error (main masks it with the same set).
-    const started = await startMcp({ settings: normalizeSettings({}), providers: [] }, effectiveSettings(loaded).mcp, { PATH: "" });
+    const started = await startMcp({ settings: normalizeSettings({}), providers: [] }, effectiveSettings(loaded).mcp, { PATH: "" }, { changedBy: {} });
     expect(started.errors).toHaveLength(1);
     const shown = maskSecrets(`An MCP server didn't start: ${started.errors[0]} (gh-mcp --token ghp-token-value-4242)`, loaded.secretValues);
     expect(shown).not.toContain("ghp-token-value-4242");
