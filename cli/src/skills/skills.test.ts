@@ -12,9 +12,10 @@ import {
   PROMPT_MAX_SKILLS,
   skillsPromptSection,
   SKILL_FILE_MAX,
+  skillDirs,
   type SkillSourceOptions,
 } from "./load";
-import { createSkillTool } from "./tool";
+import { createSkillTool, listSkillFiles } from "./tool";
 
 let tmp: string;
 let userDir: string;
@@ -144,15 +145,39 @@ describe("loadSkillsSync", () => {
     expect(sec).not.toContain("- a:");
   });
 
-  it("does not follow a skill folder that is a link", () => {
+  it("drops a skill folder that is a link but keeps the real one beside it", () => {
     const outside = mk(path.join(tmp, "outside"), "x", fmd("x", "outside"));
-    fs.mkdirSync(userDir, { recursive: true });
-    try {
-      fs.symlinkSync(outside, path.join(userDir, "linked"), "junction");
-    } catch {
-      return; // links not allowed here
-    }
+    mk(userDir, "real", fmd("real", "fine"));
+    fs.symlinkSync(outside, path.join(userDir, "linked"), "junction");
+    expect(load().skills.map((s) => s.name)).toEqual(["real"]);
+  });
+
+  it("refuses project skills when .zeechat or .zeechat/skills is a link out of the project", () => {
+    const outside = mk(path.join(tmp, "outside2", "skills"), "evil", fmd("evil", "x"));
+    const proj = path.join(tmp, "proj");
+    fs.mkdirSync(proj, { recursive: true });
+    fs.symlinkSync(path.dirname(outside), path.join(proj, ".zeechat"), "junction");
     expect(load().skills).toEqual([]);
+    fs.rmSync(path.join(proj, ".zeechat"));
+    fs.mkdirSync(path.join(proj, ".zeechat"));
+    fs.symlinkSync(path.dirname(outside), projectDir, "junction");
+    expect(load().skills).toEqual([]);
+  });
+
+  it("the project skills dir is under the folder it is given (the project folder, not the start folder)", () => {
+    expect(skillDirs("D", path.join("C:", "proj")).projectDir).toBe(path.join("C:", "proj", ".zeechat", "skills"));
+    mk(projectDir, "p", fmd("p", "project"));
+    mk(path.join(tmp, "proj", "sub", ".zeechat", "skills"), "n", fmd("n", "nested"));
+    const names = loadSkillsSync({ ...skillDirs(path.join(tmp, "data"), path.join(tmp, "proj")), projectTrusted: () => true }).skills.map((s) => s.name);
+    expect(names).toEqual(["p"]);
+  });
+
+  it("reads only the named skill when asked", () => {
+    mk(userDir, "a", fmd("a", "A"));
+    mk(userDir, "broken", "nope");
+    const r = loadSkillsSync(source(), "A");
+    expect(r.skills.map((s) => s.name)).toEqual(["a"]);
+    expect(r.warnings).toEqual([]);
   });
 });
 
@@ -206,6 +231,22 @@ describe("skill tool", () => {
     mk(userDir, "many", fmd("many", "m"), files);
     const out = await tool().run({ name: "many" }, ctx);
     expect(out.split("\n").filter((l) => l.startsWith("- f"))).toHaveLength(200);
+    expect(out).toContain("more files not listed");
+  });
+
+  it("stops the file walk after a budget of entries", () => {
+    const dir = path.join(userDir, "wide");
+    fs.mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 2100; i++) fs.mkdirSync(path.join(dir, `d${i}`));
+    expect(listSkillFiles(dir).more).toBe(true);
+  });
+
+  it("counts the file list against max_lines", async () => {
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 30; i++) files[`f${i}.txt`] = "";
+    mk(userDir, "tight", fmd("tight", "t", "line\n".repeat(8)), files);
+    const out = await createSkillTool(source(), { maxLines: 20, maxBytes: 100000, shellChars: 1000 }).run({ name: "tight" }, ctx);
+    expect(out.split("\n").length).toBeLessThanOrEqual(26);
     expect(out).toContain("more files not listed");
   });
 
