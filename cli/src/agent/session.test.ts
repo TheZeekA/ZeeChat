@@ -230,7 +230,7 @@ describe("AgentSession", () => {
   });
 
   it("mcp tool asks before running", async () => {
-    const started = await startMcp(config());
+    const started = await startMcp(config(), undefined, process.env, { changedBy: {} });
     expect(started.errors).toEqual([]);
     expect(started.tools.map((t) => t.definition.name)).toEqual(["mcp__srv__lookup"]);
     expect(fake.requests.find((r) => r.cmd === "mcp_start")?.args).toMatchObject({ config: { id: "srv", env: { TOKEN: "env-secret" } } });
@@ -289,7 +289,7 @@ describe("AgentSession", () => {
     await client.stop();
     client = new HostClient(fake.proc);
     setHost(client);
-    const started = await startMcp(config());
+    const started = await startMcp(config(), undefined, process.env, { changedBy: {} });
     expect(started.tools).toEqual([]);
     expect(started.errors).toEqual(["Server: spawn failed"]);
   });
@@ -387,7 +387,7 @@ describe("AgentSession", () => {
     ];
     for (const c of cases) {
       it(`${c.kind}: the turn ends aborted, the tool does not run, the prompt closes`, async () => {
-        if (c.mcp) await startMcp(config());
+        if (c.mcp) await startMcp(config(), undefined, process.env, { changedBy: {} });
         const prompts: Array<{ kind: string; signal?: AbortSignal }> = [];
         const store = new PermissionStore(path.join(dataDir, "cli", "permissions.json"));
         await store.load();

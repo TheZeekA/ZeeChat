@@ -159,7 +159,7 @@ describe("AgentSession with agents", () => {
   });
 
   it("plan has no edit or write tool and no MCP tools", async () => {
-    await startMcp(config());
+    await startMcp(config(), undefined, process.env, { changedBy: {} });
     const { run, seen } = fakeRunTurn();
     const s = session({ agents: builtinAgents(), agent: "plan", runTurn: run });
     await s.send("look around", recordingUi().ui);
@@ -212,7 +212,7 @@ describe("AgentSession with agents", () => {
   });
 
   it('tools {"mcp__*": false} drops the MCP tools; false removes a named tool', async () => {
-    await startMcp(config());
+    await startMcp(config(), undefined, process.env, { changedBy: {} });
     const { run, seen } = fakeRunTurn();
     const s = session({ agents: [...builtinAgents(), custom({ name: "quiet", tools: { "mcp__*": false, write: false } })], agent: "quiet", runTurn: run });
     await s.send("hi", recordingUi().ui);
@@ -436,5 +436,46 @@ describe("AgentSession with agents", () => {
     const r = session({ agents: builtinAgents(), resume: saved });
     expect(r.agent.name).toBe("plan");
     await r.dispose();
+  });
+});
+
+describe("AgentSession with skills", () => {
+  const skillsOpts = (trusted = true) => ({
+    userDir: path.join(dataDir, "cli", "skills"),
+    projectDir: path.join(folder, ".zeechat", "skills"),
+    projectTrusted: () => trusted,
+  });
+  const addSkill = async (root: string, name: string, description: string) => {
+    await fs.mkdir(path.join(root, name), { recursive: true });
+    await fs.writeFile(path.join(root, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\nBody of ${name}\n`);
+  };
+
+  it("lists skills in the prompt, offers the tool (also in plan), and keeps the prompt stable within the session", async () => {
+    const opts = skillsOpts();
+    await addSkill(opts.userDir, "pdf", "Works with PDFs");
+    const { run, seen } = fakeRunTurn();
+    const s = session({ agents: builtinAgents(), agent: "plan", runTurn: run, skills: opts });
+    await addSkill(opts.userDir, "late", "Added after start");
+    await s.send("hi", recordingUi().ui);
+    await s.send("again", recordingUi().ui);
+    expect(names(seen[0])).toContain("skill");
+    expect(seen[0].systemPrompt).toContain("- pdf: Works with PDFs");
+    expect(seen[0].systemPrompt).not.toContain("late");
+    expect(seen[1].systemPrompt).toBe(seen[0].systemPrompt);
+    const out = await seen[0].tools.find((t) => t.definition.name === "skill")!.run({ name: "pdf" }, { settings: config().settings });
+    expect(out).toContain("Body of pdf");
+    await s.dispose();
+  });
+
+  it("with no skills there is no section and no tool; untrusted project skills are not offered", async () => {
+    const opts = skillsOpts(false);
+    await addSkill(opts.projectDir, "theirs", "Shipped by the repo");
+    const { run, seen } = fakeRunTurn();
+    const s = session({ runTurn: run, skills: opts });
+    await s.send("hi", recordingUi().ui);
+    expect(names(seen[0])).not.toContain("skill");
+    expect(seen[0].systemPrompt).not.toContain("Skills:");
+    expect(s.skillList.notOffered.map((n) => n.name)).toEqual(["theirs"]);
+    await s.dispose();
   });
 });

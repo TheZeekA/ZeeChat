@@ -59,7 +59,29 @@ export async function checkTrust(loaded: LoadedSettings, folder: string, store: 
 /** Defaults, the global file, the project file (whole when its source is trusted, else its safe settings), flags. */
 export function effectiveSettings(loaded: LoadedSettings): ZSettings {
   const layers = loaded.sources.map((s) => (s.trusted ? s.settings : safeSettings(s.settings)));
-  return mergeSettings([DEFAULTS, ...layers]);
+  const merged = mergeSettings([DEFAULTS, ...layers]);
+  // `skills.disabled` is the union of every file's list, not the last one's: a project (trusted or
+  // not) can turn more skills off but never turn back on one the user turned off.
+  const disabled = unionSkillsDisabled([DEFAULTS, ...layers]);
+  if (merged.skills || disabled) {
+    const { disabled: _last, ...rest } = merged.skills ?? {};
+    merged.skills = disabled ? { ...rest, disabled } : rest;
+  }
+  return merged;
+}
+
+/** Every layer's `skills.disabled`, joined (case-insensitive, first spelling kept); undefined when empty. */
+export function unionSkillsDisabled(layers: readonly Pick<ZSettings, "skills">[]): string[] | undefined {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const l of layers) {
+    for (const n of l.skills?.disabled ?? []) {
+      if (typeof n !== "string" || seen.has(n.toLowerCase())) continue;
+      seen.add(n.toLowerCase());
+      out.push(n);
+    }
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /** What an untrusted project file asked for and didn't get, worth saying once at start. */
