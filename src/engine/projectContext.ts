@@ -7,7 +7,7 @@ import { projects } from "./ipc";
 import type { Retrieval } from "./rag";
 import type { RunnerDeps } from "./runner";
 import type { WsFile } from "./types";
-import { workspace } from "./workspace";
+import { localDateTime, workspace } from "./workspace";
 
 /** Upper bound for the whole block in characters, whatever the context window. */
 export const PROJECT_BLOCK_MAX_CHARS = 30_000;
@@ -42,7 +42,7 @@ export async function buildProjectBlock(
   readText: (f: WsFile) => Promise<string>,
   budgetChars: number,
 ): Promise<string> {
-  const lines = files.slice(0, MAX_LISTED_FILES).map((f) => `${shownPath(f)} · ${f.format || "file"} · ${f.size} bytes · modified ${new Date(f.mtime).toISOString().slice(0, 10)}`);
+  const lines = files.slice(0, MAX_LISTED_FILES).map((f) => `${shownPath(f)} · ${f.format || "file"} · ${f.size} bytes · modified ${localDateTime(f.mtime).slice(0, 10)}`);
   const head = `<project name="${attr(project.name)}">`;
   const tail = ["Other files are listed only; use read_file to read them.", "</project>"].join("\n");
   const listing = () => {
