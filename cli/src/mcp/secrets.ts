@@ -21,8 +21,13 @@ const SECRET_TEXT = /\{secret:/i;
 export const cliSecretKey = (server: string, name: string) => `${CLI_SECRET_PREFIX}${server.toLowerCase()}:${name}`;
 
 export class MissingSecretError extends Error {
-  constructor(readonly variable: string) {
-    super(`Missing secret ${variable}; set it in /mcp`);
+  constructor(
+    readonly variable: string,
+    server?: string,
+  ) {
+    super(
+      `Missing secret ${variable}; remove and reinstall the server in /mcp, or add the Windows credential ${CLI_SECRET_PREFIX}${server === undefined ? "<server>" : server.toLowerCase()}:${variable}`,
+    );
     this.name = "MissingSecretError";
   }
 }
@@ -70,7 +75,7 @@ export async function resolveSecretEnv(
   const found = new Map<string, string>();
   for (const name of names) {
     const v = await get(cliSecretKey(server, name));
-    if (!v) throw new MissingSecretError(name);
+    if (!v) throw new MissingSecretError(name, server);
     found.set(name, v);
   }
   const out: Record<string, string> = {};

@@ -43,7 +43,7 @@ import { SETTINGS_FILE } from "./settings/schema";
 import { writeThemeSetting } from "./settings/writeTheme";
 import { setHost } from "./shim/core";
 import { detectShell } from "./tools/shell";
-import { approvalsTrustedFor, checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
+import { approvalsTrustedFor, checkTrust, effectiveSettings, gitTrustedFor, resolveSettings, unionSkillsDisabled, untrustedNotices, type ResolvedSettings, type TrustAnswer, type TrustCheck } from "./trust/apply";
 import { openInEditor } from "./trust/open";
 import { safeSettings } from "./trust/risky";
 import { TrustStore } from "./trust/store";
@@ -630,6 +630,7 @@ async function main(argv: string[]): Promise<number> {
     onSecrets: onMcpSecrets,
     changedBy: serversChangedByOthers(loadedSettings),
     userFile: globalSettingsPath(dataDir),
+    deleteSecret: deleteCliSecret,
     mask: masked,
   });
   const mcpStart = mcpControl.hasServers() ? mcpControl.startAll() : undefined;
@@ -643,11 +644,13 @@ async function main(argv: string[]): Promise<number> {
     installer: (runShell: (command: string) => Promise<string>) =>
       new McpInstaller({
         control,
+        userFile: globalSettingsPath(dataDir),
         setSecret: setCliSecret,
         deleteSecret: deleteCliSecret,
         runShell,
         // After a winget install: servers started from now on, and this session's own lookups
-        // (shell tool, program search), see the new PATH; the settings file never gets it.
+        // (shell tool, program search), see the new PATH (the session's PATH with only the new
+        // folders put in front, see withFreshPath); the settings file never gets it.
         onPath: (p) => {
           control.setPath(p);
           process.env.PATH = p;
@@ -808,17 +811,22 @@ async function main(argv: string[]): Promise<number> {
     disabled: () => settings.skills?.disabled,
     setEnabled: skillToggler({
       userFile: globalSettingsPath(dataDir),
-      overriddenBy: () => loadedSettings.sources.find((s) => s.scope !== "global" && s.settings.skills?.disabled !== undefined)?.path,
+      // A project file (or a flag) can only add names (the lists are joined): turning one on here
+      // says so when another file still lists it.
+      disabledElsewhere: (name) =>
+        loadedSettings.sources.find((s) => s.scope !== "global" && (s.settings.skills?.disabled ?? []).some((n) => String(n).toLowerCase() === name.toLowerCase()))?.path,
       onChange: (list) => {
-        const withList = <T extends { skills?: typeof settings.skills }>(o: T): T => {
+        const withList = <T extends { skills?: typeof settings.skills }>(o: T, l: string[] | undefined): T => {
           const { disabled: _old, ...rest } = o.skills ?? {};
-          const skills = list ? { ...rest, disabled: list } : rest;
+          const skills = l ? { ...rest, disabled: l } : rest;
           return { ...o, skills };
         };
-        settings = withList(settings);
-        // The user's own source too, so /config shows it and a later merge agrees.
+        // The user's own source first, so /config shows it and a later merge agrees.
         const own = loadedSettings.sources.find((s) => s.scope === "global");
-        if (own) own.settings = withList(own.settings);
+        if (own) own.settings = withList(own.settings, list);
+        // In effect: the union of your new list and every other file's.
+        const others = loadedSettings.sources.filter((s) => s.scope !== "global").map((s) => s.settings);
+        settings = withList(settings, unionSkillsDisabled([list ? { skills: { disabled: list } } : {}, ...others]));
       },
     }),
   };
