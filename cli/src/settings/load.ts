@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
+import { findNodeAtLocation, parse, parseTree, printParseErrorCode, type ParseError } from "jsonc-parser";
 import type { z } from "zod";
 import { findProjectSettings, globalSettingsPath, projectFolder } from "./discover";
 import { maskSecrets } from "./mask";
@@ -108,6 +108,38 @@ function lineCol(text: string, offset: number): { line: number; col: number } {
   const line = before.split("\n").length;
   const col = offset - (before.lastIndexOf("\n") + 1) + 1;
   return { line, col };
+}
+
+/** A settings file's text, to show the offending line under a warning. */
+type Located = { text: string; tree?: ReturnType<typeof parseTree> };
+
+/**
+ * `  6 | <the line, trimmed to 120 chars, control characters cleaned>` for 1-based `line`. A string
+ * value on a line whose key looks like a secret is hidden here (the loader's masking only knows the
+ * secrets of files that parsed).
+ */
+function lineExcerpt(text: string, line: number): string | undefined {
+  const raw = text.split("\n")[line - 1];
+  if (raw === undefined) return undefined;
+  let t = raw
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")
+    .replace(/("[^"]*(?:key|token|secret|password|authorization|bearer|cookie)[^"]*"\s*:\s*)"(?:[^"\\]|\\.)*"?/gi, '$1"••••"')
+    .trim();
+  if (t.length > 120) t = `${t.slice(0, 119)}…`;
+  return `${String(line).padStart(3, " ")} | ${t}`;
+}
+
+/** The line of the value at `path` (or of its nearest existing parent), as an excerpt. */
+function lineForPath(src: Located | undefined, path: readonly PropertyKey[]): string | undefined {
+  if (!src) return undefined;
+  src.tree ??= parseTree(src.text, [], { allowTrailingComma: true, disallowComments: false });
+  if (!src.tree) return undefined;
+  const segs = path.filter((p): p is string | number => typeof p !== "symbol");
+  for (let n = segs.length; n >= 1; n--) {
+    const node = findNodeAtLocation(src.tree, segs.slice(0, n));
+    if (node) return lineExcerpt(src.text, lineCol(src.text, node.offset).line);
+  }
+  return undefined;
 }
 
 function levenshtein(a: string, b: string): number {
@@ -225,7 +257,11 @@ type Parsed = { ok: true; data: unknown } | { ok: false };
  * Validates `value` (found at `at`) against `schema`. Unknown keys are dropped with a did-you-mean
  * and the rest kept; any other error drops the whole value with one warning naming `at`.
  */
-function validateValue(file: string, schema: AnySchema, value: unknown, at: (string | number)[], warnings: string[]): Parsed {
+function validateValue(file: string, schema: AnySchema, value: unknown, at: (string | number)[], warnings: string[], src?: Located): Parsed {
+  const withLine = (msg: string, path: readonly PropertyKey[]) => {
+    const l = lineForPath(src, path);
+    return l ? `${msg}\n${l}` : msg;
+  };
   for (let attempt = 0; attempt < 8; attempt++) {
     const r = (schema as z.ZodType).safeParse(value);
     if (r.success) return { ok: true, data: r.data };
@@ -234,7 +270,7 @@ function validateValue(file: string, schema: AnySchema, value: unknown, at: (str
     for (const i of unknown) warnings.push(describeError(file, i));
     const other = issues.find((i) => i.code !== "unrecognized_keys");
     if (other) {
-      warnings.push(describeError(file, other, dotted(at)));
+      warnings.push(withLine(describeError(file, other, dotted(at)), other.path));
       return { ok: false };
     }
     for (const i of unknown) value = withoutKeys(value, i.path.slice(at.length), i.keys);
@@ -243,10 +279,10 @@ function validateValue(file: string, schema: AnySchema, value: unknown, at: (str
 }
 
 /** A record of named entries, one entry at a time: a bad entry is dropped, the others kept. */
-function validateEntries(file: string, entry: AnySchema, obj: Record<string, unknown>, at: string[], warnings: string[]): Record<string, unknown> {
+function validateEntries(file: string, entry: AnySchema, obj: Record<string, unknown>, at: string[], warnings: string[], src?: Located): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [name, v] of Object.entries(obj)) {
-    const r = validateValue(file, entry, v, [...at, name], warnings);
+    const r = validateValue(file, entry, v, [...at, name], warnings, src);
     if (r.ok) out[name] = r.data;
   }
   return out;
@@ -313,7 +349,7 @@ export function permissionTools(file: string, perms: Record<string, unknown>, at
 }
 
 /** Validates each top-level key on its own (and each entry of a named record on its own). */
-function validate(file: string, obj: Record<string, unknown>, warnings: string[]): ZSettings {
+function validate(file: string, obj: Record<string, unknown>, warnings: string[], src?: Located): ZSettings {
   const out: Record<string, unknown> = {};
   const shape = SettingsShape as Record<string, AnySchema>;
   const entrySchemas = ENTRY_SCHEMAS as Record<string, AnySchema>;
@@ -324,18 +360,18 @@ function validate(file: string, obj: Record<string, unknown>, warnings: string[]
       continue;
     }
     if (Object.hasOwn(entrySchemas, key) && isPlainObject(value)) {
-      out[key] = validateEntries(file, entrySchemas[key], value, [key], warnings);
+      out[key] = validateEntries(file, entrySchemas[key], value, [key], warnings, src);
       continue;
     }
     if (key === "mcp" && isPlainObject(value) && isPlainObject(value.servers)) {
-      const servers = validateEntries(file, MCP_SERVER_SCHEMA, value.servers, ["mcp", "servers"], warnings);
+      const servers = validateEntries(file, MCP_SERVER_SCHEMA, value.servers, ["mcp", "servers"], warnings, src);
       const rest = { ...value };
       delete rest.servers;
-      const r = validateValue(file, schema, rest, [key], warnings);
+      const r = validateValue(file, schema, rest, [key], warnings, src);
       if (r.ok) out[key] = { ...(r.data as object), servers };
       continue;
     }
-    const r = validateValue(file, schema, value, [key], warnings);
+    const r = validateValue(file, schema, value, [key], warnings, src);
     if (r.ok && r.data !== undefined) out[key] = r.data;
   }
   if (isPlainObject(out.permissions)) out.permissions = permissionTools(file, out.permissions, "permissions", warnings);
@@ -427,7 +463,8 @@ async function readSource(
   if (errors.length > 0) {
     const e = errors[0];
     const { line, col } = lineCol(text, e.offset);
-    warnings.push(`${file}:${line}:${col}: ${PARSE_ERRORS[printParseErrorCode(e.error)] ?? "syntax error"}`);
+    const excerpt = lineExcerpt(text, line);
+    warnings.push(`${file}:${line}:${col}: ${PARSE_ERRORS[printParseErrorCode(e.error)] ?? "syntax error"}${excerpt ? `\n${excerpt}` : ""}`);
     return undefined;
   }
   if (raw === undefined && text.trim() === "") return { scope, path: file, raw: {}, settings: {}, trusted, fileDigests: {} };
@@ -462,7 +499,7 @@ async function readSource(
     }
   }
   collectSecrets(substituted, secrets);
-  return { scope, path: file, raw, settings: validate(file, substituted, warnings), trusted, fileDigests };
+  return { scope, path: file, raw, settings: validate(file, substituted, warnings, { text }), trusted, fileDigests };
 }
 
 export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
