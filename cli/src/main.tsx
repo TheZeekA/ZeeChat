@@ -604,7 +604,12 @@ async function main(argv: string[]): Promise<number> {
     for (const s of sessions) s.addSecrets(values);
   };
   const mcpStart = hasMcpServers(config, settings.mcp)
-    ? startMcp(config, settings.mcp, process.env, { onSecrets: onMcpSecrets, changedBy: serversChangedByOthers(loadedSettings) })
+    ? startMcp(config, settings.mcp, process.env, {
+        onSecrets: onMcpSecrets,
+        changedBy: serversChangedByOthers(loadedSettings),
+        userFile: globalSettingsPath(dataDir),
+        mask: masked,
+      })
     : undefined;
   const laterNotices = mcpStart?.then((r) => [...r.notices.map(masked), ...r.errors.map((e) => masked(`An MCP server didn't start: ${e}`))]);
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));

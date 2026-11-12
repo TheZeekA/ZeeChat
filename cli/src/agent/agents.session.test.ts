@@ -159,7 +159,7 @@ describe("AgentSession with agents", () => {
   });
 
   it("plan has no edit or write tool and no MCP tools", async () => {
-    await startMcp(config());
+    await startMcp(config(), undefined, process.env, { changedBy: {} });
     const { run, seen } = fakeRunTurn();
     const s = session({ agents: builtinAgents(), agent: "plan", runTurn: run });
     await s.send("look around", recordingUi().ui);
@@ -212,7 +212,7 @@ describe("AgentSession with agents", () => {
   });
 
   it('tools {"mcp__*": false} drops the MCP tools; false removes a named tool', async () => {
-    await startMcp(config());
+    await startMcp(config(), undefined, process.env, { changedBy: {} });
     const { run, seen } = fakeRunTurn();
     const s = session({ agents: [...builtinAgents(), custom({ name: "quiet", tools: { "mcp__*": false, write: false } })], agent: "quiet", runTurn: run });
     await s.send("hi", recordingUi().ui);
