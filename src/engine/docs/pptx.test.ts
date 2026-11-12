@@ -46,4 +46,43 @@ describe("renderPptx", () => {
     expect(Object.keys(files).some((n) => n.endsWith(".svg"))).toBe(false);
     setRasterizer(null);
   });
+
+  const tableXml = async (table: string[][]) => {
+    const files = unzipSync(await renderPptx({ title: "d", slides: [{ layout: "table", title: "t", table }] }, async () => ({ data: PNG })));
+    return Object.keys(files)
+      .filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+      .sort()
+      .map((n) => strFromU8(files[n]));
+  };
+  const rowsOf = (xml: string) => xml.split("<a:tr ").slice(1).map((tr) => tr.split("</a:tr>")[0]);
+
+  it("pads ragged table rows to the widest row", async () => {
+    const [xml] = await tableXml([["A", "B", "C"], ["1"], ["x", "y"]]);
+    expect(xml.match(/<a:gridCol /g)).toHaveLength(3);
+    const rows = rowsOf(xml);
+    expect(rows).toHaveLength(3);
+    for (const r of rows) expect(r.match(/<a:tc[ >]/g)).toHaveLength(3);
+  });
+
+  it("does not stretch table rows to fill the slide", async () => {
+    const [xml] = await tableXml([["A", "B"], ["1", "2"]]);
+    for (const h of [...xml.matchAll(/<a:tr h="(\d+)"/g)].map((m) => Number(m[1]))) {
+      expect(h).toBeLessThanOrEqual(0.6 * 914400);
+    }
+  });
+
+  it("continues a long table on further slides with the header repeated", async () => {
+    const table = [["Item", "Notes"], ...Array.from({ length: 40 }, (_, i) => [`row ${i + 1}`, "some words here"])];
+    const slides = await tableXml(table);
+    expect(slides.length).toBeGreaterThan(1);
+    const text = slides.join("").replace(/<[^>]+>/g, "");
+    expect(text).toMatch(/row 1(?![0-9])/);
+    expect(text).toContain("row 40");
+    for (const xml of slides) expect(xml).toContain(">Item<");
+  });
+
+  it("rejects an empty table or an empty row", async () => {
+    await expect(tableXml([])).rejects.toThrow(/table/);
+    await expect(tableXml([["A"], []])).rejects.toThrow(/row 2 is empty/);
+  });
 });
