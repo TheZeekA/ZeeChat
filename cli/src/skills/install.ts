@@ -644,6 +644,13 @@ export class SkillInstaller {
         }
         const live = this.existing(skill);
         if (live === undefined) {
+          // Put back only a complete backup of the recorded version: a removed skill (no record) or
+          // a partly deleted backup must never come back to life.
+          const rec = this.installed()[skill.toLowerCase()];
+          if (!rec || !folderMatches(full, rec.files)) {
+            await rmQuiet(full);
+            continue;
+          }
           try {
             await this.renameFn(full, path.join(this.skillsDir, skill));
             warnings.push(`Restored the skill "${skill}" after an update that didn't finish.`);
@@ -767,6 +774,20 @@ export class SkillInstaller {
     if (there === undefined) return;
     if (this.installed()[name.toLowerCase()]) throw new SkillInstallError(`"${there}" is already installed — use update.`);
     throw new SkillInstallError(`A skill folder named "${there}" already exists; remove it first.`);
+  }
+
+  /** Deletes every `.old-…-<name>` backup of a skill (any age). */
+  private async dropBackups(name: string): Promise<void> {
+    let names: string[];
+    try {
+      names = await fsp.readdir(this.skillsDir);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      const m = /^\.old-[0-9a-z]{1,12}-[0-9a-f]{8}-(.+)$/.exec(n);
+      if (m && m[1].toLowerCase() === name.toLowerCase()) await rmQuiet(path.join(this.skillsDir, n));
+    }
   }
 
   /**
@@ -926,7 +947,9 @@ export class SkillInstaller {
         await save();
       } catch {
         throw new SkillInstallError(
-          `The update of "${name}" is in place but skills.json couldn't be saved (${code}); the previous version is kept and will be restored the next time skills change.`,
+          moved
+            ? `The update of "${name}" is in place but skills.json couldn't be saved (${code}); the previous version is kept and will be restored the next time skills change.`
+            : `The update of "${name}" is in place but skills.json couldn't be saved (${code}); it still lists the earlier version, so /skills may show local changes until "${name}" is updated again.`,
         );
       }
       warnings.push(`skills.json was saved on a second try.`);
@@ -960,6 +983,8 @@ export class SkillInstaller {
       }
       await rmQuiet(away);
     }
+    // Backups of this skill from an unfinished update go too (they must not bring it back).
+    await this.dropBackups(name);
     if (hadRecord) {
       const drop = () =>
         this.writeRecord((raw) => {
