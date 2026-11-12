@@ -1,4 +1,4 @@
-import { Calculator, Clock, Globe, Plug, Search, Settings2 } from "lucide-react";
+import { Calculator, Clock, FolderOpen, Globe, Plug, Search, Settings2 } from "lucide-react";
 import { cleanParams } from "../../engine/params";
 import { isLocalProvider } from "../../engine/providers";
 import { enabledTools, isToolOn, type BuiltinToolKey } from "../../engine/tools/registry";
@@ -88,6 +88,7 @@ export function ToolsPopover({ open, onClose, anchor }: ToolsPopoverProps) {
         fetchUrl: { enabled: isToolOn(settings, selection, "fetchUrl") },
         datetime: { enabled: isToolOn(settings, selection, "datetime") },
         calculator: { enabled: isToolOn(settings, selection, "calculator") },
+        workspace: { enabled: isToolOn(settings, selection, "workspace") },
         mcp,
       },
     });
@@ -102,6 +103,7 @@ export function ToolsPopover({ open, onClose, anchor }: ToolsPopoverProps) {
     { key: "fetchUrl", label: "Read web pages", icon: <Globe /> },
     { key: "datetime", label: "Date & time", icon: <Clock /> },
     { key: "calculator", label: "Calculator", icon: <Calculator /> },
+    { key: "workspace", label: "Workspace files", hint: "Create and edit files", icon: <FolderOpen /> },
   ];
 
   const row = (key: string, label: string, hint: React.ReactNode | undefined, icon: React.ReactNode, checked: boolean, onChange: (v: boolean) => void) => (
