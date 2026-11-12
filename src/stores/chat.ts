@@ -421,7 +421,8 @@ export const useChat = create<ChatState>((set, get) => {
           }
         : {}; // once per send: compared replies leave out what doesn't fit instead of summarising again
 
-      const retriever = combineRetrievers(conv.projectId ? projectRetriever(conv.projectId) : undefined, await knowledgeRetriever(conv.id));
+      const kbRetriever = await knowledgeRetriever(conv.id);
+      const retriever = combineRetrievers(conv.projectId ? projectRetriever(conv.projectId, { withKb: !!kbRetriever }) : undefined, kbRetriever);
       if (signal.aborted) return;
       final = await runTurn({
         adapter,
