@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, FilePlus, FolderOpen, Pencil, SquarePen, Trash2 } from "lucide-react";
-import type { Project, WsFile } from "../../engine/types";
+import type { Conversation, Project, WsFile } from "../../engine/types";
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
 import { useProjects } from "../../stores/projects";
@@ -20,7 +20,7 @@ const errorText = (e: unknown) =>
   e instanceof Error ? e.message : e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 const notify = (what: string, e: unknown) => useUi.getState().setNotice(`Couldn't ${what}: ${errorText(e)}`);
 
-export function ProjectView() {
+export function ProjectView({ onExport }: { onExport?(conversation: Conversation, format: "md" | "json"): void }) {
   const id = useUi((s) => s.activeProjectId);
   const project = useProjects((s) => (id ? s.items.find((p) => p.id === id) : undefined));
   const loaded = useProjects((s) => s.loaded);
@@ -33,10 +33,10 @@ export function ProjectView() {
   if (!project) {
     return <p className="mx-auto mt-16 max-w-sm px-6 text-center text-sm text-tertiary">{loaded ? "This project no longer exists." : "Loading…"}</p>;
   }
-  return <ProjectPage key={project.id} project={project} />;
+  return <ProjectPage key={project.id} project={project} onExport={onExport} />;
 }
 
-function ProjectPage({ project: p }: { project: Project }) {
+function ProjectPage({ project: p, onExport }: { project: Project; onExport?(conversation: Conversation, format: "md" | "json"): void }) {
   const allChats = useConversations((s) => s.items);
   const chats = useMemo(() => allChats.filter((c) => c.projectId === p.id), [allChats, p.id]);
   const activeId = useChat((s) => s.activeId);
@@ -163,7 +163,7 @@ function ProjectPage({ project: p }: { project: Project }) {
           ) : (
             <ul className="flex max-w-2xl flex-col gap-0.5">
               {chats.map((c) => (
-                <SidebarItem key={c.id} conversation={c} active={c.id === activeId} meta={new Date(c.updatedAt).toLocaleDateString()} />
+                <SidebarItem key={c.id} conversation={c} active={c.id === activeId} onExport={onExport} meta={new Date(c.updatedAt).toLocaleDateString()} />
               ))}
             </ul>
           )}

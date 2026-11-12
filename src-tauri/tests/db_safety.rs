@@ -407,7 +407,7 @@ fn bundle() -> String {
 fn import_restores_chats_with_branches_and_search() {
     let (_d, path) = temp_db();
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.import_bundle(&bundle()).unwrap(), 1);
+    assert_eq!(db.import_bundle(&bundle()).unwrap().0, 1);
     let c = db.get_conversation("c1").unwrap();
     assert_eq!(c.title, "Trip planning");
     assert!(c.pinned);
@@ -427,7 +427,7 @@ fn importing_the_same_file_twice_adds_a_copy_without_touching_the_original() {
     let db = Db::open(&path).unwrap();
     db.import_bundle(&bundle()).unwrap();
     db.append_message(msg("later", "c1", Some("a2"), "added after the first import", 9)).unwrap();
-    assert_eq!(db.import_bundle(&bundle()).unwrap(), 1);
+    assert_eq!(db.import_bundle(&bundle()).unwrap().0, 1);
 
     let all = db.list_conversations(true).unwrap();
     assert_eq!(all.len(), 2);

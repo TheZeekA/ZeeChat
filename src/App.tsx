@@ -31,7 +31,7 @@ export default function App() {
         <ChatView composer={composer} onSuggestion={(text) => setPrefill({ text, nonce: Date.now() })} />
       </div>
       {view === "workspace" && <WorkspaceView />}
-      {view === "project" && <ProjectView />}
+      {view === "project" && <ProjectView onExport={onExport} />}
       <SettingsModal />
       <ModelSettingsHost />
       <ChatSettingsDialog />
