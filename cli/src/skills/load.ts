@@ -192,24 +192,42 @@ function readSkill(e: Entry, scope: SkillScope, disabled: Set<string>, warnings:
   };
 }
 
-/** Loads the skills now (also used by the `skill` tool at call time, so it always sees the current state). */
-export function loadSkillsSync(opts: SkillSourceOptions): LoadedSkills {
+/** True when `.zeechat` or its `skills` folder is a link or junction (it could point out of the project). */
+function linkedAway(projectDir: string): boolean {
+  for (const p of [path.dirname(projectDir), projectDir]) {
+    try {
+      if (fs.lstatSync(p).isSymbolicLink()) return true;
+    } catch {
+      return false; // missing: nothing to read
+    }
+  }
+  return false;
+}
+
+/**
+ * Loads the skills now (also used by the `skill` tool at call time, so it always sees the current
+ * state). `only`: read just the skill of that name (user wins over project, trust and disabled apply).
+ */
+export function loadSkillsSync(opts: SkillSourceOptions, only?: string): LoadedSkills {
+  const want = only?.toLowerCase();
   const warnings: string[] = [];
   const notOffered: NotOffered[] = [];
   const disabled = new Set((opts.disabled?.() ?? []).map((n) => String(n).toLowerCase()));
   const skills: Skill[] = [];
   const taken = new Set<string>();
   for (const e of listFolders(opts.userDir)) {
+    if (want !== undefined && e.name.toLowerCase() !== want) continue;
     const s = readSkill(e, "user", disabled, warnings);
     if (s) {
       skills.push(s);
       taken.add(s.name.toLowerCase());
     }
   }
-  if (opts.projectDir) {
+  if (opts.projectDir && !linkedAway(opts.projectDir)) {
     const trusted = opts.projectTrusted?.() === true;
     for (const e of listFolders(opts.projectDir)) {
       if (!SAFE_NAME.test(e.name) || e.name.length > NAME_MAX) continue;
+      if (want !== undefined && e.name.toLowerCase() !== want) continue;
       if (!trusted) {
         // Not even read: an untrusted folder's files stay unopened.
         notOffered.push({ name: e.name, scope: "project", dir: e.dir, reason: "untrusted" });

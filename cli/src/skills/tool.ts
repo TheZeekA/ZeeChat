@@ -9,11 +9,14 @@ import { DEFAULT_OUTPUT_CAPS, strArg, type OutputCaps } from "../tools/common";
 import { cleanText, FILE_LIST_MAX, loadSkillsSync, readSkillFile, type SkillSourceOptions } from "./load";
 
 const MAX_DEPTH = 8;
+/** Entries looked at in one listing, files or not. */
+const MAX_VISITED = 2000;
 
 /** Relative paths of the files under `dir` except the root SKILL.md; links are never followed. */
 export function listSkillFiles(dir: string): { files: string[]; more: boolean } {
   const files: string[] = [];
   let more = false;
+  let visited = 0;
   const walk = (cur: string, rel: string, depth: number) => {
     let ents: fs.Dirent[];
     try {
@@ -23,6 +26,10 @@ export function listSkillFiles(dir: string): { files: string[]; more: boolean } 
     }
     for (const e of ents) {
       if (more) return;
+      if (++visited > MAX_VISITED) {
+        more = true;
+        return;
+      }
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) {
         if (depth < MAX_DEPTH) walk(path.join(cur, e.name), r, depth + 1);
@@ -58,7 +65,7 @@ export function createSkillTool(source: SkillSourceOptions, caps: OutputCaps = D
       if (!raw) return "Error: name is required";
       const shown = cleanText(raw, 64);
       const want = raw.toLowerCase();
-      const loaded = loadSkillsSync(source);
+      const loaded = loadSkillsSync(source, raw);
       const skill = loaded.skills.find((s) => s.name.toLowerCase() === want);
       if (!skill) {
         const held = loaded.notOffered.find((s) => s.name.toLowerCase() === want && s.reason === "untrusted");
@@ -69,12 +76,33 @@ export function createSkillTool(source: SkillSourceOptions, caps: OutputCaps = D
       const file = readSkillFile(skill.dir);
       if ("error" in file) return `Error: the skill "${skill.name}" can't be loaded: ${file.error}.`;
       let text = file.text.replace(/^﻿/, "");
-      if (Buffer.byteLength(text) > caps.maxBytes) {
-        text = Buffer.from(text).subarray(0, caps.maxBytes).toString("utf8").replace(/�$/, "") + "\n\n[SKILL.md cut: too long]";
+      let cut = false;
+      const srcLines = text.split(/\r?\n/);
+      if (srcLines.length > caps.maxLines) {
+        text = srcLines.slice(0, caps.maxLines).join("\n");
+        cut = true;
       }
+      if (Buffer.byteLength(text) > caps.maxBytes) {
+        text = Buffer.from(text).subarray(0, caps.maxBytes).toString("utf8").replace(/�$/, "");
+        cut = true;
+      }
+      if (cut) text += "\n\n[SKILL.md cut: too long]";
+      // The file list counts against the same caps: it is trimmed to what is left.
+      let linesLeft = caps.maxLines - text.split("\n").length;
+      let bytesLeft = caps.maxBytes - Buffer.byteLength(text);
       const { files, more } = listSkillFiles(skill.dir);
+      const listed: string[] = [];
+      for (const f of files) {
+        const row = `- ${cleanText(f, 200)}`;
+        const size = Buffer.byteLength(row) + 1;
+        if (linesLeft < 4 || bytesLeft < size + 200) break;
+        listed.push(row);
+        linesLeft--;
+        bytesLeft -= size;
+      }
+      const unlisted = listed.length < files.length || more;
       const list = files.length
-        ? ["", "Other files (relative to the folder; read them with `read`; run scripts only with the shell tool):", ...files.map((f) => `- ${cleanText(f, 200)}`), ...(more ? [`- …more files not listed (first ${FILE_LIST_MAX} shown)`] : [])]
+        ? ["", "Other files (relative to the folder; read them with `read`; run scripts only with the shell tool):", ...listed, ...(unlisted ? ["- …more files not listed"] : [])]
         : ["", "No other files."];
       return [`Skill: ${skill.name} (${skill.scope === "user" ? "yours" : "this project's"})`, `Folder: ${skill.dir}`, "", text.trimEnd(), ...list].join("\n");
     },

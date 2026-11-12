@@ -571,7 +571,8 @@ async function main(argv: string[]): Promise<number> {
     const small = smallModelOf(config, settings);
     const s = new AgentSession({
       folder, config, host, gate, shell, settings, model, dataDir, secrets: seenSecrets.values, instructions,
-      skills: { ...skillDirs(dataDir, folder), projectTrusted: () => approvalsTrustedFor(resolvedNow, trustStore), disabled: () => settings.skills?.disabled },
+      // The project folder (where the settings file is, found walking up), like commands and agents.
+      skills: { ...skillDirs(dataDir, resolvedNow.check.folder), projectTrusted: () => approvalsTrustedFor(resolvedNow, trustStore), disabled: () => settings.skills?.disabled },
       agents,
       ...(small ? { smallModel: small } : {}),
       // A resumed session restores its own agent (passing one would override it); a new one starts
