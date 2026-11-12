@@ -30,3 +30,10 @@ export const workspace = {
   /** Sends the file to the Recycle Bin. */
   trash: (id: string) => call<void>("workspace_trash", { id }),
 };
+
+/** `YYYY-MM-DD HH:MM` in local time: how file times are shown to the model (list_files, project block). */
+export function localDateTime(ms: number): string {
+  const d = new Date(ms);
+  const p = (x: number) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
