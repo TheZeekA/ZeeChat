@@ -533,6 +533,291 @@ pub fn workspace_list(db: tauri::State<'_, Db>, scope: Option<Scope>) -> AppResu
     list_files(&db, scope.as_ref())
 }
 
+// ---- rescan ---------------------------------------------------------------
+
+/// Adds a `projects` row for a folder that exists on disk. Shared with the projects module.
+pub(crate) fn insert_project_row(conn: &rusqlite::Connection, name: &str, folder: &str) -> AppResult<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO projects (id, name, folder, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        rusqlite::params![id, name, folder, now],
+    )?;
+    Ok(id)
+}
+
+/// Office lock files, thumbnail caches, and anything the OS marks hidden or system are not user files.
+fn is_ignored_entry(name: &str, meta: &std::fs::Metadata) -> bool {
+    let lower = name.to_lowercase();
+    if lower == "desktop.ini" || lower == "thumbs.db" || lower == ".ds_store" || lower.starts_with("~$") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // 0x2 hidden, 0x4 system
+        if meta.file_attributes() & 0x6 != 0 {
+            return true;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = meta;
+    false
+}
+
+/// Symlinks and junctions are never followed: they could point outside the Workspace.
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true; // FILE_ATTRIBUTE_REPARSE_POINT
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// Every regular file under `dir`, as `/`-joined rel paths prefixed with `prefix`.
+fn walk_files(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(meta) = entry.path().symlink_metadata() else { continue };
+        if is_link(&meta) || is_ignored_entry(&name, &meta) {
+            continue;
+        }
+        let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+        if meta.is_dir() {
+            walk_files(&entry.path(), &rel, out);
+        } else if meta.is_file() {
+            out.push(rel);
+        }
+    }
+}
+
+/// Reconciles the index with the disk: new files are indexed (origin `user`), top-level folders
+/// become projects, vanished files lose their row, and files whose size or mtime changed are
+/// re-hashed so a hand-edited generated file is flagged `ext_modified`. `Some(General)` covers
+/// root-level files only; `Some(Project)` only that project's folder.
+pub fn rescan(root: &Path, db: &Db, scope: Option<&Scope>) -> AppResult<Vec<WsFile>> {
+    use std::collections::{HashMap, HashSet};
+    std::fs::create_dir_all(root)?;
+    // (rel_path, project_id) for every file found in scope
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
+
+    let mut top: Vec<(String, bool)> = Vec::new(); // (name, is_dir)
+    for entry in std::fs::read_dir(root)?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(meta) = entry.path().symlink_metadata() else { continue };
+        if is_link(&meta) || is_ignored_entry(&name, &meta) {
+            continue;
+        }
+        if meta.is_dir() || meta.is_file() {
+            top.push((name, meta.is_dir()));
+        }
+    }
+    for (name, is_dir) in top {
+        if !is_dir {
+            if !matches!(scope, Some(Scope::Project { .. })) {
+                found.push((name, None));
+            }
+            continue;
+        }
+        if matches!(scope, Some(Scope::General)) {
+            continue;
+        }
+        use rusqlite::OptionalExtension;
+        let existing: Option<String> =
+            db.with(|c| Ok(c.query_row("SELECT id FROM projects WHERE folder = ?1", [&name], |r| r.get(0)).optional()?))?;
+        let project_id = match (existing, scope) {
+            (Some(id), _) => id,
+            (None, Some(_)) => continue, // a project-scoped rescan never invents projects
+            (None, None) => db.with(|c| insert_project_row(c, &name, &name))?,
+        };
+        if let Some(Scope::Project { id }) = scope {
+            if *id != project_id {
+                continue;
+            }
+        }
+        let mut files = Vec::new();
+        walk_files(&root.join(&name), &name, &mut files);
+        found.extend(files.into_iter().map(|rel| (rel, Some(project_id.clone()))));
+    }
+
+    let (filter, arg) = match scope {
+        None => ("", None),
+        Some(Scope::General) => ("WHERE project_id IS NULL", None),
+        Some(Scope::Project { id }) => ("WHERE project_id = ?1", Some(id.clone())),
+    };
+    type Indexed = (String, String, i64, i64, Option<String>, i64); // id, rel, size, mtime, hash, ext_modified
+    let indexed: Vec<Indexed> = db.with(|c| {
+        let mut st = c.prepare(&format!(
+            "SELECT id, rel_path, size, mtime, rendered_hash, ext_modified FROM workspace_files {filter}"
+        ))?;
+        let map = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?));
+        Ok(match &arg {
+            Some(id) => st.query_map([id], map)?.collect::<Result<Vec<_>, _>>()?,
+            None => st.query_map([], map)?.collect::<Result<Vec<_>, _>>()?,
+        })
+    })?;
+    // rel_path is NOCASE-unique, so match case-insensitively
+    let mut by_rel: HashMap<String, Indexed> = indexed.into_iter().map(|row| (row.1.to_lowercase(), row)).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for (rel, project_id) in found {
+        let full = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
+        let Ok((size, mtime)) = disk_stats(&full) else { continue };
+        seen.insert(rel.to_lowercase());
+        match by_rel.remove(&rel.to_lowercase()) {
+            None => {
+                let name = file_name(&rel);
+                let now = now_ms();
+                db.with(|c| {
+                    c.execute(
+                        "INSERT OR IGNORE INTO workspace_files (id, project_id, rel_path, name, format, size, mtime, \
+                         rendered_hash, ext_modified, conversation_id, origin, source, created_at, updated_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, NULL, 'user', NULL, ?8, ?8)",
+                        rusqlite::params![uuid::Uuid::new_v4().to_string(), project_id, rel, name, format_of(name), size as i64, mtime, now],
+                    )?;
+                    Ok(())
+                })?;
+            }
+            Some((id, _, old_size, old_mtime, hash, ext)) if old_size != size as i64 || old_mtime != mtime => {
+                let Ok(bytes) = std::fs::read(&full) else { continue };
+                let ext_modified = match &hash {
+                    Some(h) => (*h != sha256_hex(&bytes)) as i64,
+                    None => ext,
+                };
+                db.with(|c| {
+                    c.execute(
+                        "UPDATE workspace_files SET size = ?2, mtime = ?3, ext_modified = ?4, updated_at = ?5 WHERE id = ?1",
+                        rusqlite::params![id, size as i64, mtime, ext_modified, now_ms()],
+                    )?;
+                    Ok(())
+                })?;
+            }
+            Some(_) => {}
+        }
+    }
+
+    // anything still unmatched in scope has no file on disk any more
+    let gone: Vec<String> = by_rel.into_values().filter(|row| !seen.contains(&row.1.to_lowercase())).map(|row| row.0).collect();
+    if !gone.is_empty() {
+        db.tx(|c| {
+            for id in &gone {
+                c.execute("DELETE FROM workspace_files WHERE id = ?1", [id])?;
+            }
+            Ok(())
+        })?;
+    }
+    list_files(db, scope)
+}
+
+// ---- by-id operations -----------------------------------------------------
+
+fn file_by_id(db: &Db, id: &str) -> AppResult<WsFile> {
+    use rusqlite::OptionalExtension;
+    db.with(|c| Ok(c.query_row(&format!("SELECT {WS_COLS} FROM workspace_files WHERE id = ?1"), [id], row_to_file).optional()?))?
+        .ok_or_else(|| AppError::io("that file is not in the Workspace index"))
+}
+
+/// The row and absolute path for an id; a clear error when the file has since disappeared.
+fn existing_by_id(root: &Path, db: &Db, id: &str) -> AppResult<(WsFile, PathBuf)> {
+    let file = file_by_id(db, id)?;
+    let (full, _) = resolve(root, db, &Scope::General, &file.rel_path, Access::Read)?;
+    if !full.is_file() {
+        return Err(AppError::io(format!("{} no longer exists", file.name)));
+    }
+    Ok((file, full))
+}
+
+/// Renames a file in place: the name is sanitized and the extension kept. Never overwrites.
+pub fn rename_file(root: &Path, db: &Db, id: &str, new_name: &str) -> AppResult<WsFile> {
+    let (file, full) = existing_by_id(root, db, id)?;
+    let mut name = sanitize_name(new_name.trim())?;
+    if !file.format.is_empty() && !name.to_lowercase().ends_with(&format!(".{}", file.format)) {
+        name = format!("{name}.{}", file.format);
+    }
+    let name = sanitize_name(&name)?;
+    let rel = match file.rel_path.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{name}"),
+        None => name.clone(),
+    };
+    let (target, rel) = resolve(root, db, &Scope::General, &rel, Access::Read)?;
+    // a case-only rename targets the same file, so only refuse a different existing one
+    if target.symlink_metadata().is_ok() && !file.rel_path.eq_ignore_ascii_case(&rel) {
+        return Err(AppError::io(format!("{name} already exists in this folder")));
+    }
+    std::fs::rename(&full, &target).map_err(|e| map_write_err(&file.name, e))?;
+    db.with(|c| {
+        c.execute(
+            "UPDATE workspace_files SET rel_path = ?2, name = ?3, updated_at = ?4 WHERE id = ?1",
+            rusqlite::params![id, rel, name, now_ms()],
+        )?;
+        Ok(())
+    })?;
+    file_by_id(db, id)
+}
+
+/// Sends the file to the Recycle Bin and drops its row. A file that is already gone just loses its row.
+pub fn trash_file(root: &Path, db: &Db, id: &str) -> AppResult<()> {
+    let file = file_by_id(db, id)?;
+    let (full, _) = resolve(root, db, &Scope::General, &file.rel_path, Access::Read)?;
+    if full.symlink_metadata().is_ok() {
+        trash::delete(&full).map_err(|e| map_write_err(&file.name, std::io::Error::other(e.to_string())))?;
+    }
+    db.with(|c| {
+        c.execute("DELETE FROM workspace_files WHERE id = ?1", [id])?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn workspace_rescan(app: tauri::AppHandle, scope: Option<Scope>) -> AppResult<Vec<WsFile>> {
+    blocking(app, move |root, db| rescan(root, db, scope.as_ref())).await
+}
+
+#[tauri::command]
+pub async fn workspace_open(app: tauri::AppHandle, id: String) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let (_, full) = blocking(app.clone(), move |root, db| existing_by_id(root, db, &id)).await?;
+    app.opener().open_path(full.to_string_lossy(), None::<&str>).map_err(|e| AppError::io(e.to_string()))
+}
+
+#[tauri::command]
+pub async fn workspace_reveal(app: tauri::AppHandle, id: Option<String>, project_id: Option<String>) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let (full, is_file) = blocking(app.clone(), move |root, db| match (id, project_id) {
+        (Some(id), _) => Ok((existing_by_id(root, db, &id)?.1, true)),
+        (None, Some(pid)) => {
+            let folder = project_folder(db, &pid)?;
+            check_segment(&folder, &folder)?;
+            let dir = root.join(folder);
+            std::fs::create_dir_all(&dir)?;
+            Ok((dir, false))
+        }
+        (None, None) => Ok((root.to_path_buf(), false)),
+    })
+    .await?;
+    let opener = app.opener();
+    if is_file {
+        opener.reveal_item_in_dir(&full)
+    } else {
+        opener.open_path(full.to_string_lossy(), None::<&str>)
+    }
+    .map_err(|e| AppError::io(e.to_string()))
+}
+
+#[tauri::command]
+pub async fn workspace_rename(app: tauri::AppHandle, id: String, new_name: String) -> AppResult<WsFile> {
+    blocking(app, move |root, db| rename_file(root, db, &id, &new_name)).await
+}
+
+#[tauri::command]
+pub async fn workspace_trash(app: tauri::AppHandle, id: String) -> AppResult<()> {
+    blocking(app, move |root, db| trash_file(root, db, &id)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,5 +1069,131 @@ mod tests {
         let f = write_file(&root, &db, &Scope::General, "x.txt", b"hi", WriteMode::Create, None, None).unwrap();
         assert_eq!(f.rel_path, "x.txt");
         assert!(root.join("x.txt").is_file());
+    }
+
+    fn rels(db: &Db, s: Option<&Scope>) -> Vec<String> {
+        let mut v: Vec<String> = list_files(db, s).unwrap().into_iter().map(|f| f.rel_path).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn rescan_adds_user_files_and_removes_missing() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "agent.md", b"x", WriteMode::Create, None, None).unwrap();
+        write_file(&root, &db, &Scope::General, "gone.md", b"x", WriteMode::Create, None, None).unwrap();
+        std::fs::remove_file(root.join("gone.md")).unwrap();
+        std::fs::write(root.join("hand.txt"), b"by hand").unwrap();
+        for junk in ["desktop.ini", "Thumbs.db", "~$report.docx"] {
+            std::fs::write(root.join(junk), b"j").unwrap();
+        }
+        let out = rescan(&root, &db, None).unwrap();
+        assert_eq!(rels(&db, None), vec!["agent.md", "hand.txt"]);
+        assert_eq!(out.len(), 2);
+        let hand = out.iter().find(|f| f.rel_path == "hand.txt").unwrap();
+        assert_eq!((hand.origin.as_str(), hand.project_id.clone(), hand.format.as_str()), ("user", None, "txt"));
+        assert_eq!(out.iter().find(|f| f.rel_path == "agent.md").unwrap().origin, "agent");
+    }
+
+    #[test]
+    fn rescan_turns_new_top_level_folder_into_project() {
+        let (_d, root, db) = setup();
+        std::fs::create_dir_all(root.join("Tax 2026")).unwrap();
+        std::fs::write(root.join("Tax 2026").join("a.md"), b"x").unwrap();
+        rescan(&root, &db, None).unwrap();
+        let (id, name, folder): (String, String, String) = db
+            .with(|c| Ok(c.query_row("SELECT id, name, folder FROM projects", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?))
+            .unwrap();
+        assert_eq!((name.as_str(), folder.as_str()), ("Tax 2026", "Tax 2026"));
+        let f = list_files(&db, Some(&Scope::Project { id })).unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].rel_path, "Tax 2026/a.md");
+        // a second rescan does not duplicate the project
+        rescan(&root, &db, None).unwrap();
+        let n: i64 = db.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn rescan_lists_nested_project_files_with_relative_path() {
+        let (_d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        std::fs::create_dir_all(root.join("Proj").join("drafts")).unwrap();
+        std::fs::write(root.join("Proj").join("drafts").join("v2.docx"), b"x").unwrap();
+        std::fs::write(root.join("top.md"), b"x").unwrap();
+        rescan(&root, &db, None).unwrap();
+        let f = list_files(&db, Some(&Scope::Project { id: "p1".into() })).unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].rel_path.as_str(), f[0].name.as_str()), ("Proj/drafts/v2.docx", "v2.docx"));
+        assert_eq!(f[0].project_id.as_deref(), Some("p1"));
+        // scoped rescans: General sees only root-level files, a project only its own
+        assert_eq!(rescan(&root, &db, Some(&Scope::General)).unwrap().len(), 1);
+        assert_eq!(rescan(&root, &db, Some(&Scope::Project { id: "p1".into() })).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rescan_flags_hand_edited_generated_file() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "a.md", b"one", WriteMode::Create, Some("src".into()), None).unwrap();
+        let (h1, _, _) = row_hash(&db, "a.md");
+        std::fs::write(root.join("a.md"), b"edited by the user").unwrap();
+        let out = rescan(&root, &db, None).unwrap();
+        assert!(out[0].ext_modified);
+        assert_eq!(out[0].size, 18);
+        let (h2, ext, size) = row_hash(&db, "a.md");
+        assert_eq!((h2, ext, size), (h1, 1, 18)); // rendered_hash stays the agent's hash
+    }
+
+    #[test]
+    fn rescan_ignores_unchanged_files_without_rehash() {
+        let (_d, root, db) = setup();
+        write_file(&root, &db, &Scope::General, "a.md", b"one", WriteMode::Create, None, None).unwrap();
+        // a bogus hash would flag the file if rescan re-hashed it; size and mtime are unchanged
+        db.with(|c| {
+            c.execute("UPDATE workspace_files SET rendered_hash = 'bogus'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let out = rescan(&root, &db, None).unwrap();
+        assert!(!out[0].ext_modified);
+        // a changed mtime does trigger a re-hash (and here, a flag)
+        db.with(|c| {
+            c.execute("UPDATE workspace_files SET mtime = 1", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(rescan(&root, &db, None).unwrap()[0].ext_modified);
+    }
+
+    #[test]
+    fn rename_keeps_extension_and_sanitizes() {
+        let (_d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        let f = write_file(&root, &db, &Scope::General, "a.docx", b"x", WriteMode::Create, None, None).unwrap();
+        let r = rename_file(&root, &db, &f.id, "Q3 report").unwrap();
+        assert_eq!((r.rel_path.as_str(), r.name.as_str(), r.format.as_str()), ("Q3 report.docx", "Q3 report.docx", "docx"));
+        assert!(root.join("Q3 report.docx").is_file() && !root.join("a.docx").exists());
+        let r = rename_file(&root, &db, &f.id, "a/b:c?.DOCX").unwrap();
+        assert_eq!(r.rel_path, "a-b-c-.DOCX");
+        let r = rename_file(&root, &db, &f.id, "CON").unwrap();
+        assert_eq!(r.rel_path, "_CON.docx");
+        // stays in its folder; collisions are refused
+        let p = write_file(&root, &db, &Scope::Project { id: "p1".into() }, "x.md", b"x", WriteMode::Create, None, None).unwrap();
+        write_file(&root, &db, &Scope::Project { id: "p1".into() }, "y.md", b"x", WriteMode::Create, None, None).unwrap();
+        assert_eq!(rename_file(&root, &db, &p.id, "z").unwrap().rel_path, "Proj/z.md");
+        assert!(rename_file(&root, &db, &p.id, "y").unwrap_err().to_string().contains("already exists"));
+        assert!(rename_file(&root, &db, &p.id, "  ").is_err());
+        assert!(root.join("Proj").join("z.md").is_file());
+    }
+
+    #[test]
+    fn missing_files_report_no_longer_exists() {
+        let (_d, root, db) = setup();
+        let f = write_file(&root, &db, &Scope::General, "a.md", b"x", WriteMode::Create, None, None).unwrap();
+        std::fs::remove_file(root.join("a.md")).unwrap();
+        let e = existing_by_id(&root, &db, &f.id).unwrap_err().to_string();
+        assert!(e.contains("no longer exists"), "{e}");
+        assert!(existing_by_id(&root, &db, "nope").is_err());
+        assert!(rename_file(&root, &db, &f.id, "b").unwrap_err().to_string().contains("no longer exists"));
     }
 }
