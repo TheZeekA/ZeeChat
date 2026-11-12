@@ -249,6 +249,20 @@ test("open loads messages for a conversation", async () => {
   expect(useChat.getState().messages).toHaveLength(1);
 });
 
+test("a new chat in a project creates its conversation in that project on first send", async () => {
+  scriptedRunTurn("Hello!");
+  useChat.getState().newChat("proj1");
+  expect(useChat.getState().draft).toEqual({ projectId: "proj1" });
+  await useChat.getState().send("hi there", []);
+  expect(db.createConversation).toHaveBeenCalledWith(expect.objectContaining({ projectId: "proj1" }));
+  const id = useChat.getState().activeId!;
+  expect(useConversations.getState().find(id)?.projectId).toBe("proj1");
+  expect(vi.mocked(runTurn).mock.calls[0][0].conv.projectId).toBe("proj1");
+  // a plain new chat is not in a project
+  useChat.getState().newChat();
+  expect(useChat.getState().draft).toEqual({});
+});
+
 test("newChat clears the active conversation", () => {
   useChat.setState({ activeId: "c1", messages: [{ id: "x", conversationId: "c1", role: "user", parts: [], createdAt: 1 }] });
   useChat.getState().newChat();

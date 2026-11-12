@@ -9,12 +9,15 @@ vi.mock("../../engine/ipc", async (orig) => ({
     updateConversation: vi.fn().mockResolvedValue(undefined),
     deleteConversation: vi.fn().mockResolvedValue(undefined),
   },
+  projects: { create: vi.fn(), list: vi.fn().mockResolvedValue([]) },
 }));
 
 import { Sidebar } from "./Sidebar";
 import { useConversations } from "../../stores/conversations";
 import { useChat } from "../../stores/chat";
 import { useUi } from "../../stores/ui";
+import { useProjects } from "../../stores/projects";
+import { projects } from "../../engine/ipc";
 
 const conv = (id: string, title: string, updatedAt: number, pinned = false): Conversation => ({
   id,
@@ -96,4 +99,68 @@ test("archived chats are listed under an Archived section and can be unarchived"
   fireEvent.click(within(item).getByRole("button", { name: /more options/i }));
   fireEvent.click(screen.getByRole("menuitem", { name: /unarchive/i }));
   await vi.waitFor(() => expect(useConversations.getState().find("c9")?.archived).toBe(false));
+});
+
+describe("projects", () => {
+  const project = (id: string, name: string) => ({ id, name, folder: name, createdAt: 1, updatedAt: 1, folderMissing: false });
+
+  beforeEach(() => {
+    localStorage.removeItem("zeechat.projectsOpen");
+    useProjects.setState({ items: [project("p1", "Acme")], loaded: true });
+    useUi.setState({ view: "chat", activeProjectId: undefined });
+  });
+
+  test("project chats don't appear in the chat history or the archived section", () => {
+    const now = Date.now();
+    useConversations.setState({
+      items: [
+        conv("c1", "General chat", now - 1000),
+        { ...conv("c2", "Project chat", now - 500), projectId: "p1" },
+        { ...conv("c3", "Archived project chat", now - 500), projectId: "p1", archived: true },
+      ],
+      loaded: true,
+    });
+    render(<Sidebar />);
+    expect(screen.getByRole("button", { name: /General chat/ })).toBeInTheDocument();
+    expect(screen.queryByText("Project chat")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /archived \(/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Acme" })).toBeInTheDocument();
+  });
+
+  test("New Project asks for a name, creates it and opens it", async () => {
+    vi.mocked(projects.create).mockResolvedValue(project("p2", "Report"));
+    render(<Sidebar />);
+    fireEvent.click(screen.getByRole("button", { name: /new project/i }));
+    const input = screen.getByLabelText("Project name");
+    fireEvent.change(input, { target: { value: "Report" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => expect(useUi.getState().view).toBe("project"));
+    expect(projects.create).toHaveBeenCalledWith("Report");
+    expect(useUi.getState().activeProjectId).toBe("p2");
+    expect(screen.getByRole("button", { name: "Report" })).toHaveAttribute("aria-current", "page");
+  });
+
+  test("a refused name keeps the input open with the error", async () => {
+    vi.mocked(projects.create).mockRejectedValue(new Error("A project named Acme already exists"));
+    render(<Sidebar />);
+    fireEvent.click(screen.getByRole("button", { name: /new project/i }));
+    const input = screen.getByLabelText("Project name");
+    fireEvent.change(input, { target: { value: "Acme" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText("A project named Acme already exists")).toBeInTheDocument();
+    expect(useUi.getState().view).toBe("chat");
+  });
+
+  test("the project of the active chat is highlighted; the section collapses and remembers it", () => {
+    const now = Date.now();
+    useConversations.setState({ items: [{ ...conv("c2", "Project chat", now), projectId: "p1" }], loaded: true });
+    useChat.setState({ activeId: "c2" });
+    const { unmount } = render(<Sidebar />);
+    expect(screen.getByRole("button", { name: "Acme" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("button", { name: /^projects$/i }));
+    expect(screen.queryByRole("button", { name: "Acme" })).not.toBeInTheDocument();
+    unmount();
+    render(<Sidebar />);
+    expect(screen.queryByRole("button", { name: "Acme" })).not.toBeInTheDocument();
+  });
 });

@@ -24,6 +24,8 @@ export const workspace = {
   open: (id: string) => call<void>("workspace_open", { id }),
   /** Selects a file in Explorer, or opens a project folder, or (neither given) the Workspace root. */
   reveal: (id?: string, projectId?: string) => call<void>("workspace_reveal", { id: id ?? null, projectId: projectId ?? null }),
+  /** Copies files (absolute paths) into a project's folder with unique names; returns their rows. */
+  importFiles: (projectId: string, paths: string[]) => call<WsFile[]>("workspace_import", { projectId, paths }),
   rename: (id: string, newName: string) => call<WsFile>("workspace_rename", { id, newName }),
   /** Sends the file to the Recycle Bin. */
   trash: (id: string) => call<void>("workspace_trash", { id }),

@@ -354,6 +354,108 @@ pub(crate) fn map_write_err(name: &str, e: std::io::Error) -> AppError {
     }
 }
 
+/// Creates a new file at `rel` (resolved to `full`), or at `stem (2).ext`… when that name is taken,
+/// and fills it with `fill`. `create_new` makes the never-overwrite rule hold even if another
+/// writer races us. A failed fill removes the half-written file. Returns the rel_path and path used.
+fn create_unique(
+    root: &Path,
+    full: &Path,
+    rel: &str,
+    mut fill: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
+) -> AppResult<(String, PathBuf)> {
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    loop {
+        let rel = unique_rel(root, rel);
+        let full = root.join(&rel);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&full) {
+            Ok(mut f) => {
+                if let Err(e) = fill(&mut f).and_then(|_| f.sync_all()) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&full);
+                    return Err(map_write_err(file_name(&rel), e));
+                }
+                return Ok((rel, full));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(map_write_err(file_name(&rel), e)),
+        }
+    }
+}
+
+/// What a newly created file's index row records besides its path and disk stats.
+struct NewRow {
+    /// Hash of the bytes ZeeChat rendered (agent files); `None` for the user's own files.
+    rendered_hash: Option<String>,
+    conversation_id: Option<String>,
+    /// "agent" | "user"
+    origin: &'static str,
+    source: Option<String>,
+}
+
+/// Indexes a file just created at `rel`. If the row cannot be written, the file is removed again.
+fn insert_created(db: &Db, scope: &Scope, rel: &str, full: &Path, row: NewRow) -> AppResult<WsFile> {
+    let inserted = (|| {
+        let (size, mtime) = disk_stats(full)?;
+        let project_id = project_for_rel(db, scope, rel)?;
+        let name = file_name(rel).to_string();
+        db.tx(|c| {
+            // A row whose file is gone is stale (the disk is the truth); the new file replaces it.
+            c.execute("DELETE FROM workspace_files WHERE rel_path = ?1", [rel])?;
+            c.execute(
+                "INSERT INTO workspace_files (id, project_id, rel_path, name, format, size, mtime, rendered_hash, \
+                 ext_modified, conversation_id, origin, source, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?12)",
+                rusqlite::params![
+                    uuid::Uuid::new_v4().to_string(),
+                    project_id,
+                    rel,
+                    name,
+                    format_of(&name),
+                    size as i64,
+                    mtime,
+                    row.rendered_hash,
+                    row.conversation_id,
+                    row.origin,
+                    row.source,
+                    now_ms()
+                ],
+            )?;
+            Ok(())
+        })
+    })();
+    if let Err(e) = inserted {
+        let _ = std::fs::remove_file(full);
+        return Err(e);
+    }
+    get_row(db, rel)?.ok_or_else(|| AppError::Db { message: "workspace row vanished".into() })
+}
+
+/// Copies files from anywhere on disk into a project's folder (the user's "Add files"). Each copy
+/// gets a unique name (never overwrites) and an index row with origin `user`. The originals are
+/// left where they are. Stops at the first file that cannot be copied; the ones before it stay.
+pub fn import_files(root: &Path, db: &Db, project_id: &str, paths: &[String]) -> AppResult<Vec<WsFile>> {
+    let scope = Scope::Project { id: project_id.to_string() };
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let src = Path::new(path);
+        let shown = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+        let meta = std::fs::metadata(src).map_err(|_| AppError::io(format!("{shown} could not be found")))?;
+        if meta.is_dir() {
+            return Err(AppError::io(format!("{shown} is a folder; only files can be added")));
+        }
+        let (full, rel) = resolve(root, db, &scope, &sanitize_name(&shown)?, Access::Write)?;
+        let (rel, full) = create_unique(root, &full, &rel, |f| {
+            let mut from = std::fs::File::open(src)?;
+            std::io::copy(&mut from, f).map(|_| ())
+        })?;
+        let row = NewRow { rendered_hash: None, conversation_id: None, origin: "user", source: None };
+        out.push(insert_created(db, &scope, &rel, &full, row)?);
+    }
+    Ok(out)
+}
+
 /// `Create` never overwrites (collisions get ` (2)`…); `Overwrite` replaces an existing file in
 /// place. The disk is written first and the index row updated only after the write succeeded.
 #[allow(clippy::too_many_arguments)]
@@ -381,57 +483,9 @@ pub fn write_file(
 
     match mode {
         WriteMode::Create => {
-            if let Some(parent) = full.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            // `create_new` makes the never-overwrite rule hold even if another writer races us.
-            let (rel, full) = loop {
-                let rel = unique_rel(root, &rel);
-                let full = root.join(&rel);
-                match std::fs::OpenOptions::new().write(true).create_new(true).open(&full) {
-                    Ok(mut f) => {
-                        if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
-                            drop(f);
-                            let _ = std::fs::remove_file(&full);
-                            return Err(map_write_err(file_name(&rel), e));
-                        }
-                        break (rel, full);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(map_write_err(file_name(&rel), e)),
-                }
-            };
-            let (size, mtime) = disk_stats(&full)?;
-            let project_id = project_for_rel(db, scope, &rel)?;
-            let name = file_name(&rel).to_string();
-            let inserted = db.tx(|c| {
-                // A row whose file is gone is stale (the disk is the truth); the new file replaces it.
-                c.execute("DELETE FROM workspace_files WHERE rel_path = ?1", [&rel])?;
-                c.execute(
-                    "INSERT INTO workspace_files (id, project_id, rel_path, name, format, size, mtime, rendered_hash, \
-                     ext_modified, conversation_id, origin, source, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, 'agent', ?10, ?11, ?11)",
-                    rusqlite::params![
-                        uuid::Uuid::new_v4().to_string(),
-                        project_id,
-                        rel,
-                        name,
-                        format_of(&name),
-                        size as i64,
-                        mtime,
-                        hash,
-                        conversation_id,
-                        source,
-                        now
-                    ],
-                )?;
-                Ok(())
-            });
-            if let Err(e) = inserted {
-                let _ = std::fs::remove_file(&full);
-                return Err(e);
-            }
-            get_row(db, &rel)?.ok_or_else(|| AppError::Db { message: "workspace row vanished".into() })
+            let (rel, full) = create_unique(root, &full, &rel, |f| f.write_all(bytes))?;
+            let row = NewRow { rendered_hash: Some(hash), conversation_id, origin: "agent", source };
+            insert_created(db, scope, &rel, &full, row)
         }
         WriteMode::Overwrite => {
             let name = file_name(&rel).to_string();
@@ -563,6 +617,12 @@ pub async fn workspace_write(
         write_file(root, db, &scope, &path, &bytes, mode, source, conversation_id)
     })
     .await
+}
+
+/// Copies the user's files (absolute paths from the file dialog or a drop) into a project's folder.
+#[tauri::command]
+pub async fn workspace_import(app: tauri::AppHandle, project_id: String, paths: Vec<String>) -> AppResult<Vec<WsFile>> {
+    blocking(app, move |root, db| import_files(root, db, &project_id, &paths)).await
 }
 
 #[tauri::command]
@@ -1369,5 +1429,42 @@ mod tests {
         assert!(e.contains("no longer exists"), "{e}");
         assert!(existing_by_id(&root, &db, "nope").is_err());
         assert!(rename_file(&root, &db, &f.id, "b").unwrap_err().to_string().contains("no longer exists"));
+    }
+
+    #[test]
+    fn import_copies_with_unique_names() {
+        let (d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let a = outside.join("brief.docx");
+        let b = outside.join("data.csv");
+        std::fs::write(&a, b"doc").unwrap();
+        std::fs::write(&b, b"1,2").unwrap();
+        std::fs::write(root.join("Proj").join("brief.docx"), b"already here").unwrap();
+        let paths = [a.to_string_lossy().to_string(), b.to_string_lossy().to_string()];
+
+        let got = import_files(&root, &db, "p1", &paths).unwrap();
+        let rels: Vec<&str> = got.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(rels, ["Proj/brief (2).docx", "Proj/data.csv"]);
+        assert!(got.iter().all(|f| f.origin == "user" && f.project_id.as_deref() == Some("p1")));
+        assert_eq!(got[0].format, "docx");
+        assert_eq!(std::fs::read(root.join("Proj").join("brief (2).docx")).unwrap(), b"doc");
+        assert_eq!(std::fs::read(root.join("Proj").join("brief.docx")).unwrap(), b"already here");
+        // the originals stay where they were
+        assert!(a.is_file() && b.is_file());
+        // a second import never overwrites
+        let again = import_files(&root, &db, "p1", &paths[..1]).unwrap();
+        assert_eq!(again[0].rel_path, "Proj/brief (3).docx");
+        // an imported file is the user's: no rendered hash, so it is never flagged as hand-edited
+        assert_eq!(row_hash(&db, "Proj/data.csv").0, None);
+
+        // folders are refused; a missing project folder is reported
+        let e = import_files(&root, &db, "p1", &[outside.to_string_lossy().to_string()]).unwrap_err();
+        assert!(e.to_string().contains("folder"), "{e}");
+        std::fs::remove_dir_all(root.join("Proj")).unwrap();
+        let e = import_files(&root, &db, "p1", &paths[..1]).unwrap_err();
+        assert_eq!(e.to_string(), "project folder is missing");
+        assert!(import_files(&root, &db, "nope", &paths[..1]).is_err());
     }
 }

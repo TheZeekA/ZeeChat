@@ -7,6 +7,7 @@ import { useUi } from "../../stores/ui";
 import { Button } from "../common/Button";
 import { Tooltip } from "../common/Tooltip";
 import { SidebarItem } from "./SidebarItem";
+import { ProjectsSection } from "../projects/ProjectsSection";
 import type { Conversation } from "../../engine/types";
 import { cn } from "../../lib/cn";
 
@@ -18,8 +19,10 @@ export function Sidebar({ onExport }: SidebarProps) {
   const items = useConversations((s) => s.items);
   const activeId = useChat((s) => s.activeId);
   const ui = useUi();
-  const groups = useMemo(() => groupConversations(items.filter((c) => !c.archived)), [items]);
-  const archived = useMemo(() => items.filter((c) => c.archived), [items]);
+  // Project chats live on their project's page, never in the history.
+  const general = useMemo(() => items.filter((c) => !c.projectId), [items]);
+  const groups = useMemo(() => groupConversations(general.filter((c) => !c.archived)), [general]);
+  const archived = useMemo(() => general.filter((c) => c.archived), [general]);
   const [showArchived, setShowArchived] = useState(false);
 
   return (
@@ -66,6 +69,8 @@ export function Sidebar({ onExport }: SidebarProps) {
             Workspace
           </button>
         </div>
+
+        <ProjectsSection />
 
         <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label="Chat history">
           {groups.length === 0 && archived.length === 0 && (

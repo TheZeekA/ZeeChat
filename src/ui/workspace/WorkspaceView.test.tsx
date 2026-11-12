@@ -12,10 +12,17 @@ vi.mock("../../engine/workspace", () => ({
   },
 }));
 
+vi.mock("../../engine/ipc", async (orig) => ({
+  ...(await orig<typeof import("../../engine/ipc")>()),
+  projects: { list: vi.fn(async () => (await import("../../stores/projects")).useProjects.getState().items) },
+}));
+
 import { workspace } from "../../engine/workspace";
+import { projects } from "../../engine/ipc";
 import { useChat } from "../../stores/chat";
 import { useUi } from "../../stores/ui";
 import { useWorkspace } from "../../stores/workspace";
+import { useProjects } from "../../stores/projects";
 import { WorkspaceView } from "./WorkspaceView";
 import { Sidebar } from "../layout/Sidebar";
 import { useViewSync } from "../useViewSync";
@@ -47,6 +54,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(workspace.rescan).mockResolvedValue(FILES);
   useWorkspace.setState({ files: [], loading: false });
+  // the project was renamed: its folder is still "Acme" in relPath, its name is not
+  useProjects.setState({ items: [{ id: "p1", name: "Acme Ltd", folder: "Acme", createdAt: 1, updatedAt: 1, folderMissing: false }], loaded: true });
   useUi.setState({ view: "workspace", highlightFileId: undefined, notice: undefined });
 });
 
@@ -56,8 +65,10 @@ test("rescans on mount and lists rows, newest first", async () => {
   render(<WorkspaceView />);
   await screen.findByText("report.pdf");
   expect(workspace.rescan).toHaveBeenCalledTimes(1);
+  // the rescan may have found new project folders
+  await waitFor(() => expect(projects.list).toHaveBeenCalled());
   expect(names()).toEqual(["report.pdf", "budget.xlsx", "notes.md"]);
-  expect(screen.getAllByText("Acme")).toHaveLength(2); // filter option + row
+  expect(screen.getAllByText("Acme Ltd")).toHaveLength(2); // filter option + row (the project's name, not its folder)
   expect(screen.getAllByText("General")).toHaveLength(3);
 });
 
@@ -80,9 +91,9 @@ test("search filters by name; sort by name reorders", async () => {
 test("project and type filters", async () => {
   render(<WorkspaceView />);
   await screen.findByText("report.pdf");
-  fireEvent.change(screen.getByLabelText("Filter by project"), { target: { value: "Acme" } });
+  fireEvent.change(screen.getByLabelText("Filter by project"), { target: { value: "p1" } });
   expect(names()).toEqual(["budget.xlsx"]);
-  fireEvent.change(screen.getByLabelText("Filter by project"), { target: { value: "General" } });
+  fireEvent.change(screen.getByLabelText("Filter by project"), { target: { value: "general" } });
   expect(names()).toEqual(["report.pdf", "notes.md"]);
   fireEvent.change(screen.getByLabelText("Filter by type"), { target: { value: "md" } });
   expect(names()).toEqual(["notes.md"]);
