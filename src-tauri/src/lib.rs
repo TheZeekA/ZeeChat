@@ -11,6 +11,7 @@ pub mod logs;
 pub mod mcp;
 pub mod search;
 pub mod secrets;
+pub mod workspace;
 
 use error::AppResult;
 use tauri::Manager;
@@ -182,6 +183,11 @@ pub fn run() {
             kb::kb_conversation_list,
             kb::kb_conversation_set,
             gpu::gpu_info,
+            workspace::workspace_root_path,
+            workspace::workspace_write,
+            workspace::workspace_read,
+            workspace::workspace_read_bytes,
+            workspace::workspace_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
