@@ -143,6 +143,8 @@ export interface Conversation {
   params?: ConversationParams;
   /** Leaf of the visible branch of the message tree (schema v3). Read-only here: set via `db.setActiveLeaf`. */
   activeLeafId?: string;
+  /** Project this chat belongs to (schema v6). */
+  projectId?: string;
 }
 
 export type Role = "system" | "user" | "assistant" | "tool";

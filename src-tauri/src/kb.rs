@@ -1039,6 +1039,7 @@ mod tests {
             archived: false,
             params: None,
             active_leaf_id: None,
+            project_id: None,
         })
         .unwrap();
     }
