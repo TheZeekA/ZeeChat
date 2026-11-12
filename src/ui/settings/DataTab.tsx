@@ -31,10 +31,12 @@ export function DataTab() {
       const path = await openDialog({ multiple: false, filters: [{ name: "ZeeChat export", extensions: ["json"] }] });
       if (typeof path !== "string") return;
       const n = await db.importConversations(path);
-      await Promise.all([useConversations.getState().load(), useProjects.getState().load()]);
       setStatus(`Imported ${n} chat${n === 1 ? "" : "s"}.`);
     } catch (e) {
       setStatus(toAppError(e).message);
+    } finally {
+      // Whatever happened after the commit, show what is now in the database.
+      await Promise.all([useConversations.getState().load(), useProjects.getState().load()]);
     }
   };
 
