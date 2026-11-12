@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, within } from "@testing-library/react";
 import type { Conversation } from "../../engine/types";
 
 vi.mock("../../engine/ipc", async (orig) => ({
@@ -162,5 +162,38 @@ describe("projects", () => {
     unmount();
     render(<Sidebar />);
     expect(screen.queryByRole("button", { name: "Acme" })).not.toBeInTheDocument();
+  });
+
+  test("exactly one thing is highlighted: the Workspace, the open project, or the chat (and its project)", () => {
+    const now = Date.now();
+    useConversations.setState({
+      items: [conv("c1", "General chat", now - 1000), { ...conv("c2", "Project chat", now), projectId: "p1" }],
+      loaded: true,
+    });
+    const current = () => screen.queryAllByRole("button").filter((b) => b.getAttribute("aria-current") === "page").map((b) => b.textContent);
+
+    // a project chat is open, but the Workspace page shows
+    useChat.setState({ activeId: "c2" });
+    useUi.setState({ view: "workspace" });
+    const { rerender } = render(<Sidebar />);
+    expect(current()).toEqual(["Workspace"]);
+
+    // a general chat is open, but a project page shows
+    act(() => {
+      useChat.setState({ activeId: "c1" });
+      useUi.setState({ view: "project", activeProjectId: "p1" });
+    });
+    rerender(<Sidebar />);
+    expect(current()).toEqual(["Acme"]);
+
+    // back on the chat: the chat row only
+    act(() => useUi.setState({ view: "chat" }));
+    rerender(<Sidebar />);
+    expect(current()).toEqual([expect.stringContaining("General chat")]);
+
+    // a project chat: its project
+    act(() => useChat.setState({ activeId: "c2" }));
+    rerender(<Sidebar />);
+    expect(current()).toEqual(["Acme"]);
   });
 });
