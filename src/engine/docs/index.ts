@@ -4,6 +4,7 @@ import { renderDocx } from "./docx";
 import { renderXlsx, type SheetSpec } from "./xlsx";
 import { renderPptx, type DeckSpec, type ImageLoader } from "./pptx";
 import { svgToPng, validateSvg } from "./image";
+import { stripXmlInvalid, stripXmlInvalidDeep } from "./xmlText";
 
 export type { SheetSpec } from "./xlsx";
 export type { DeckSpec, SlideSpec } from "./pptx";
@@ -54,16 +55,17 @@ export async function render(
       const md = need(payload.content, "content", "pdf");
       return { bytes: await renderPdf(md, payload.title), source: md };
     }
+    // Office files are XML: control characters the model sent are dropped (source included).
     case "docx": {
-      const md = need(payload.content, "content", "docx");
-      return { bytes: await renderDocx(md, payload.title), source: md };
+      const md = stripXmlInvalid(need(payload.content, "content", "docx"));
+      return { bytes: await renderDocx(md, stripXmlInvalid(payload.title)), source: md };
     }
     case "xlsx": {
-      const sheets = need(payload.sheets, "sheets", "xlsx");
+      const sheets = stripXmlInvalidDeep(need(payload.sheets, "sheets", "xlsx"));
       return { bytes: await renderXlsx(sheets), source: JSON.stringify(sheets) };
     }
     case "pptx": {
-      const deck = need(payload.deck, "deck", "pptx");
+      const deck = stripXmlInvalidDeep(need(payload.deck, "deck", "pptx"));
       const loader: ImageLoader =
         payload.loadImage ??
         (async () => {

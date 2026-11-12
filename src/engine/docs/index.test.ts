@@ -68,4 +68,21 @@ describe("render", () => {
     await expect(render("pdf", { title: "t" })).rejects.toThrow("pdf needs content");
     await expect(render("svg", { title: "t" })).rejects.toThrow("svg needs content");
   });
+  it("strips XML-invalid control characters from docx, xlsx and pptx text", async () => {
+    const bad = (xml: string) => /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(xml);
+    const text = (bytes: Uint8Array) =>
+      Object.entries(unzipSync(bytes))
+        .filter(([n]) => n.endsWith(".xml"))
+        .map(([, b]) => new TextDecoder().decode(b))
+        .join("");
+    const d = await render("docx", { title: "t\u0001", content: "# hi\u0002 there\u000B" });
+    expect(bad(text(d.bytes))).toBe(false);
+    expect(text(d.bytes)).toContain("hi there");
+    const x = await render("xlsx", { title: "t", sheets: [{ name: "S\u0003", rows: [["a\u0007b", 1]] }] });
+    expect(bad(text(x.bytes))).toBe(false);
+    expect(text(x.bytes)).toContain("ab");
+    const p = await render("pptx", { title: "t", deck: { title: "d\u0010", slides: [{ layout: "bullets", title: "x\u001F", bullets: ["b\u0001"] }] } });
+    expect(bad(text(p.bytes))).toBe(false);
+    expect(p.source).toBe(JSON.stringify({ title: "d", slides: [{ layout: "bullets", title: "x", bullets: ["b"] }] }));
+  });
 });
