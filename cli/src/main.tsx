@@ -598,7 +598,12 @@ async function main(argv: string[]): Promise<number> {
   // this folder (R14 revised). With safe settings the branch is read from .git/HEAD without git.
   // Worked out again on `/config reload` (a reload can switch to safe settings).
   let gitTrusted = gitTrustedFor(resolved, trustStore, folder);
-  const mcpStart = hasMcpServers(config, settings.mcp) ? startMcp(config, settings.mcp) : undefined;
+  // A settings server's `{secret:}` values join every mask set before that server starts.
+  const onMcpSecrets = (values: string[]) => {
+    seenSecrets.add(values);
+    for (const s of sessions) s.addSecrets(values);
+  };
+  const mcpStart = hasMcpServers(config, settings.mcp) ? startMcp(config, settings.mcp, process.env, { onSecrets: onMcpSecrets }) : undefined;
   const laterNotices = mcpStart?.then((r) => r.errors.map((e) => masked(`An MCP server didn't start: ${e}`)));
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
 

@@ -10,6 +10,8 @@ import { markMcpServerExited, startMcpServer, stopMcpServer } from "../../../src
 import type { Tool } from "../../../src/engine/tools/types";
 import type { McpServerConfig } from "../../../src/engine/types";
 import type { LoadedConfig } from "../config/load";
+import { resolveSecretEnv } from "../mcp/secrets";
+import { maskSecrets } from "../settings/mask";
 import type { ZSettings } from "../settings/schema";
 import { findProgram } from "../tools/programs";
 
@@ -54,7 +56,8 @@ function desktopServers(config: LoadedConfig, extra: McpSettings): McpServerConf
 
 /**
  * The settings file's stdio servers (`enabled: false` skipped): `command[0]` is the program, the
- * rest its arguments; `env` is already substituted by the settings loader. The engine has no
+ * rest its arguments; `env` is already substituted by the settings loader, except `{secret:VAR}`
+ * (the user's file only), resolved by `startMcp` from Credential Manager. The engine has no
  * start timeout, so `timeout` is accepted and not used.
  */
 function settingsServers(extra: McpSettings): McpServerConfig[] {
@@ -94,29 +97,36 @@ export function resolveMcpCommand(command: string, serverEnv: Record<string, str
 /**
  * Starts every enabled desktop server not hidden by `extra.disabled`, and the settings file's
  * servers. Their tools are registered in the engine's tool registry (where the session picks them
- * up) and returned. A server that fails is reported as "<name>: <reason>" (callers mask secrets).
+ * up) and returned. A server that fails is reported as "<name>: <reason>" (callers mask secrets;
+ * a settings server's resolved `{secret:}` values are masked here too). `onSecrets` gets those
+ * values before the server starts, so callers can add them to every mask set first.
  */
 export async function startMcp(
   config: LoadedConfig,
   extra?: McpSettings,
   processEnv: NodeJS.ProcessEnv = process.env,
+  opts: { onSecrets?: (values: string[]) => void } = {},
 ): Promise<{ tools: Tool[]; errors: string[]; servers: string[] }> {
   await listenForExits();
-  const start = async (s: McpServerConfig, env: () => Promise<Record<string, string>>) => {
+  const start = async (s: McpServerConfig, env: () => Promise<{ env: Record<string, string>; values?: string[] }>) => {
+    let values: string[] = [];
     try {
-      const serverEnv = await env();
+      const resolved = await env();
+      const serverEnv = resolved.env;
+      values = resolved.values ?? [];
+      if (values.length > 0) opts.onSecrets?.(values);
       const command = resolveMcpCommand(s.command, serverEnv, s.cwd, processEnv);
       if (!command) {
         return { error: `${s.name}: "${s.command}" was not found (a program name is looked up only in the PATH's absolute folders, never the project folder; use a full path otherwise)` };
       }
       return { tools: await startMcpServer({ ...s, command, env: serverEnv }), name: s.name };
     } catch (e) {
-      return { error: `${s.name}: ${toAppError(e).message}` };
+      return { error: maskSecrets(`${s.name}: ${toAppError(e).message}`, values) };
     }
   };
   const results = await Promise.all([
-    ...desktopServers(config, extra).map((s) => start(s, () => loadEnv(s))),
-    ...settingsServers(extra).map((s) => start(s, async () => s.env)),
+    ...desktopServers(config, extra).map((s) => start(s, async () => ({ env: await loadEnv(s) }))),
+    ...settingsServers(extra).map((s) => start(s, () => resolveSecretEnv(s.name, s.env ?? {}))),
   ]);
   return {
     tools: results.flatMap((r) => r.tools ?? []),

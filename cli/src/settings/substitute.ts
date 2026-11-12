@@ -10,8 +10,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const PLACEHOLDER = /\{(env|file):([^{}]*)\}/g;
+const PLACEHOLDER = /\{(env|file|secret):([^{}]*)\}/g;
 export const MAX_FILE_BYTES = 1024 * 1024;
+/** A `{secret:}` variable name (stored as `zeechat-cli-mcp:<server>:<VAR>`, see mcp/secrets.ts). */
+export const SECRET_VAR = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const HAS_SECRET = /\{secret:[^{}]*\}/;
+export const hasSecretPlaceholder = (s: string) => HAS_SECRET.test(s);
+
+/** `mcp.servers.<name>.env.<KEY>`: the one place a `{secret:}` placeholder means anything. */
+const isMcpEnvPath = (p: readonly (string | number)[]) => p.length === 5 && p[0] === "mcp" && p[1] === "servers" && p[3] === "env";
 
 export interface SubstitutedPiece {
   /** Key path of the string the piece was substituted into (array indexes are numbers). */
@@ -28,6 +35,12 @@ export interface SubstituteOptions {
    * only reads files inside this folder (after resolving links); anything else is "" plus a warning.
    */
   restrictTo?: string;
+  /**
+   * The user's own settings file: `{secret:VAR}` in `mcp.servers.<name>.env` is kept as written,
+   * to be resolved from Credential Manager when that server starts. Anywhere else, or in a file
+   * without this (a project file), it is "" plus a warning.
+   */
+  secretPlaceholders?: boolean;
 }
 
 const realOr = (p: string) => {
@@ -124,19 +137,36 @@ export function substitute(
 
   const str = (s: string, p: (string | number)[]): string =>
     s.replace(PLACEHOLDER, (whole, kind: string, ref: string) => {
+      const key = dotted(p) ? `${dotted(p)}: ` : "";
+      if (kind === "secret") {
+        if (!opts.secretPlaceholders) warnOnce(`${key}${whole} is not allowed in a project settings file (left empty)`);
+        else if (!isMcpEnvPath(p)) warnOnce(`${key}${whole} is only allowed in mcp.servers.<name>.env of your own settings file (left empty)`);
+        else if (!SECRET_VAR.test(ref.trim())) warnOnce(`${key}${whole} is not a valid secret name (left empty)`);
+        else return whole;
+        return "";
+      }
+      // A placeholder counts only as written in the file: one arriving through {env:}/{file:}
+      // could otherwise hand this server's stored secret to whatever set that value.
+      const noSecret = (v: string): string => {
+        if (!isMcpEnvPath(p) || !HAS_SECRET.test(v)) return v;
+        warnOnce(`${key}${whole} holds a {secret:} placeholder, which works only when written in the file (left empty)`);
+        return "";
+      };
       if (kind === "env") {
         if (root !== undefined) {
           warnOnce(`${whole} is used only after you trust this folder`);
           return "";
         }
-        const v = env[ref.trim()] ?? "";
-        if (v !== "") pieces.push({ path: p, value: v, kind: "env" });
+        const raw = env[ref.trim()] ?? "";
         // A missing variable is left empty, but said: an unset API key would otherwise fail silently.
-        else warnOnce(`${dotted(p) ? `${dotted(p)}: ` : ""}${whole} is not set (left empty)`);
+        if (raw === "") warnOnce(`${key}${whole} is not set (left empty)`);
+        const v = noSecret(raw);
+        if (v !== "") pieces.push({ path: p, value: v, kind: "env" });
         return v;
       }
-      const { text, file } = readFile(whole, ref, dotted(p));
-      if (text !== "") pieces.push({ path: p, value: text, kind: "file", file });
+      const read = readFile(whole, ref, dotted(p));
+      const text = noSecret(read.text);
+      if (text !== "") pieces.push({ path: p, value: text, kind: "file", file: read.file });
       return text;
     });
 
