@@ -59,16 +59,17 @@ export function isToolOn(settings: Settings, chat: ToolSelection | undefined, ke
   return chat?.mcp?.[key.mcp] ?? settings.tools.mcp?.[key.mcp] ?? true;
 }
 
-function isEnabled(tool: Tool, settings: Settings, chat: ToolSelection | undefined): boolean {
+function isEnabled(tool: Tool, settings: Settings, chat: ToolSelection | undefined, inProject = false): boolean {
   const key = BUILTIN_KEYS[tool.definition.name];
+  if (key === "workspace" && inProject && !tool.mcpServerId) return true;
   if (key && !tool.mcpServerId) return isToolOn(settings, chat, key);
   if (tool.mcpServerId) return isToolOn(settings, chat, { mcp: tool.mcpServerId });
   return true;
 }
 
-/** The tools sent with a request: global defaults overridden by the chat's own selection. */
-export function enabledTools(settings: Settings, chat?: ToolSelection): Tool[] {
-  return allTools().filter((t) => isEnabled(t, settings, chat));
+/** The tools sent with a request: global defaults overridden by the chat's own selection. In a project the file tools are always on. */
+export function enabledTools(settings: Settings, chat?: ToolSelection, opts?: { inProject?: boolean }): Tool[] {
+  return allTools().filter((t) => isEnabled(t, settings, chat, opts?.inProject));
 }
 
 export function findTool(name: string): Tool | undefined {
