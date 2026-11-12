@@ -19,6 +19,8 @@ export function Sidebar({ onExport }: SidebarProps) {
   const items = useConversations((s) => s.items);
   const activeId = useChat((s) => s.activeId);
   const ui = useUi();
+  // A chat row is highlighted only while the chat itself shows (not the Workspace or a project page).
+  const shownChatId = ui.view === "chat" ? activeId : null;
   // Project chats live on their project's page, never in the history.
   const general = useMemo(() => items.filter((c) => !c.projectId), [items]);
   const groups = useMemo(() => groupConversations(general.filter((c) => !c.archived)), [general]);
@@ -81,7 +83,7 @@ export function Sidebar({ onExport }: SidebarProps) {
               <h3 className="px-2.5 pb-1.5 text-xs font-semibold text-tertiary">{g.label}</h3>
               <ul className="flex flex-col gap-0.5">
                 {g.items.map((c) => (
-                  <SidebarItem key={c.id} conversation={c} active={c.id === activeId} onExport={onExport} />
+                  <SidebarItem key={c.id} conversation={c} active={c.id === shownChatId} onExport={onExport} />
                 ))}
               </ul>
             </div>
@@ -100,7 +102,7 @@ export function Sidebar({ onExport }: SidebarProps) {
               {showArchived && (
                 <ul className="flex flex-col gap-0.5">
                   {archived.map((c) => (
-                    <SidebarItem key={c.id} conversation={c} active={c.id === activeId} onExport={onExport} />
+                    <SidebarItem key={c.id} conversation={c} active={c.id === shownChatId} onExport={onExport} />
                   ))}
                 </ul>
               )}

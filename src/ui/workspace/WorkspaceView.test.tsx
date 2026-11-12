@@ -133,6 +133,19 @@ test("Go to chat only shows for files made in a chat", async () => {
   spy.mockRestore();
 });
 
+test("Go to chat returns to the chat even when that chat is already the active one", async () => {
+  useChat.setState({ activeId: "c9" });
+  useUi.setState({ view: "workspace" });
+  const spy = vi.spyOn(useChat.getState(), "open").mockResolvedValue(undefined);
+  render(<WorkspaceView />);
+  await screen.findByText("budget.xlsx");
+  fireEvent.click(screen.getByRole("button", { name: "Options for budget.xlsx" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /go to chat/i }));
+  expect(useUi.getState().view).toBe("chat");
+  expect(spy).toHaveBeenCalledWith("c9");
+  spy.mockRestore();
+});
+
 test("clicking the size cell opens the file; the menu button does not", async () => {
   render(<WorkspaceView />);
   await screen.findByText("report.pdf");
