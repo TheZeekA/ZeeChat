@@ -73,3 +73,36 @@ describe("/mcp on the screen", () => {
     expect(lastFrame()).toContain("aren't available");
   });
 });
+
+describe("/mcp → b: the registry browser", () => {
+  it("opens over /mcp and Esc goes back to /mcp", async () => {
+    const status = { name: "files", origin: "settings" as const, state: "running" as const, tools: 2, command: "npx files" };
+    const mcp: McpManager = { list: () => [status], subscribe: () => () => {}, start: vi.fn(), stop: vi.fn(), restart: vi.fn(), remove: vi.fn() };
+    const search = vi.fn(async () => ({ entries: [] }));
+    const installer = vi.fn(() => ({ findRunner: () => undefined, canInstallRunner: true, installRunner: vi.fn(), nameFor: () => "x", install: vi.fn() }));
+    const session = { agent: { name: "build" }, async send() {}, stop: vi.fn(), setModel: vi.fn(), dispose: vi.fn(async () => {}) };
+    const { stdin, lastFrame } = render(
+      <App
+        folder="G:\p"
+        models={MODELS}
+        initialModel={MODEL}
+        createSession={() => session}
+        prompts={new PromptBridge()}
+        contextLimit={() => undefined}
+        onExit={() => {}}
+        mcp={mcp}
+        mcpRegistry={{ registry: { search }, installer }}
+      />,
+    );
+    await tick(20);
+    await line(stdin, "/mcp");
+    stdin.write("b");
+    await tick(60);
+    expect(lastFrame()).toContain("MCP Registry");
+    expect(search).toHaveBeenCalledWith("", undefined);
+    expect(installer).toHaveBeenCalledTimes(1);
+    stdin.write("\x1b");
+    await tick(80);
+    expect(lastFrame()).toContain("MCP servers");
+  });
+});

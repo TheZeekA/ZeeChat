@@ -1,0 +1,255 @@
+{
+  "servers": [
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "com.mambabuilt/mcp-github-followers-following-export",
+        "description": "Full GitHub followers and following lists as rows, with a completeness report per list",
+        "repository": {
+          "url": "https://github.com/mambalabsdev/mcp-github-followers-following-export",
+          "source": "github"
+        },
+        "version": "1.0.2",
+        "packages": [
+          {
+            "registryType": "npm",
+            "identifier": "@mambalabsdev/mcp-github-followers-following-export",
+            "version": "1.0.2",
+            "transport": {
+              "type": "stdio"
+            },
+            "environmentVariables": [
+              {
+                "description": "Apify API token from https://console.apify.com/account/integrations",
+                "isRequired": true,
+                "format": "string",
+                "isSecret": true,
+                "name": "APIFY_TOKEN"
+              }
+            ]
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-11-11T08:43:33.991607Z",
+          "publishedAt": "2026-11-11T08:43:33.991607Z",
+          "updatedAt": "2026-11-11T08:43:33.991607Z",
+          "isLatest": true
+        }
+      }
+    },
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "com.mcparmory/github",
+        "description": "Manage repositories, users, releases, and automate GitHub workflows",
+        "repository": {
+          "url": "https://github.com/mcparmory/registry",
+          "source": "github"
+        },
+        "version": "1.0.6",
+        "packages": [
+          {
+            "registryType": "pypi",
+            "identifier": "mcparmory-github",
+            "version": "1.0.6",
+            "runtimeHint": "uvx",
+            "transport": {
+              "type": "stdio"
+            }
+          },
+          {
+            "registryType": "oci",
+            "identifier": "ghcr.io/mcparmory/github:1.0.6",
+            "runtimeHint": "docker",
+            "transport": {
+              "type": "stdio"
+            }
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-05-11T21:37:47.993849Z",
+          "publishedAt": "2026-05-11T21:37:47.993849Z",
+          "updatedAt": "2026-05-11T21:37:47.993849Z",
+          "isLatest": true
+        }
+      }
+    },
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "io.github.076923/vecscope",
+        "description": "Deterministic evidence about embedding spaces and vector indexes: hubness, collapse, ANN recall",
+        "title": "vecscope",
+        "repository": {
+          "url": "https://github.com/076923/vecscope",
+          "source": "github"
+        },
+        "version": "0.13.0",
+        "packages": [
+          {
+            "registryType": "pypi",
+            "registryBaseUrl": "https://pypi.org",
+            "identifier": "vecscope",
+            "version": "0.13.0",
+            "runtimeHint": "uvx",
+            "transport": {
+              "type": "stdio"
+            },
+            "packageArguments": [
+              {
+                "type": "positional",
+                "value": "mcp"
+              },
+              {
+                "description": "Directory the server may read embeddings, indexes and qrels from (repeatable). Without it only the working directory is readable",
+                "format": "filepath",
+                "type": "named",
+                "name": "--allow-dir",
+                "isRepeated": true
+              }
+            ]
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-11-10T12:21:27.849168Z",
+          "publishedAt": "2026-11-10T12:21:27.849168Z",
+          "updatedAt": "2026-11-10T12:21:27.849168Z",
+          "isLatest": true
+        }
+      }
+    },
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "io.github.0Mattias/bettermemory",
+        "description": "Memory for coding agents, checked against the filesystem and git before it is believed.",
+        "repository": {
+          "url": "https://github.com/0Mattias/bettermemory",
+          "source": "github"
+        },
+        "version": "8.0.0",
+        "packages": [
+          {
+            "registryType": "pypi",
+            "registryBaseUrl": "https://pypi.org",
+            "identifier": "bettermemory",
+            "version": "8.0.0",
+            "runtimeHint": "uvx",
+            "transport": {
+              "type": "stdio"
+            }
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-09-24T05:05:17.738577Z",
+          "publishedAt": "2026-09-24T05:05:17.738577Z",
+          "updatedAt": "2026-09-24T05:05:17.738577Z",
+          "isLatest": true
+        }
+      }
+    },
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "io.github.0Xflacko/justclip",
+        "description": "Clip videos and live streams, create Beat Edits, and generate AI media with JustClip.",
+        "title": "JustClip",
+        "repository": {
+          "url": "https://github.com/0Xflacko/justclip-mcp",
+          "source": "github"
+        },
+        "version": "0.3.0",
+        "websiteUrl": "https://justclip.ai/mcp",
+        "packages": [
+          {
+            "registryType": "mcpb",
+            "identifier": "https://github.com/0Xflacko/justclip-mcp/releases/download/v0.3.0/justclip.mcpb",
+            "fileSha256": "ab236f45bb161d5665e74ac5870132683940f53dec6762a0a2d653223f1d5760",
+            "transport": {
+              "type": "stdio"
+            }
+          }
+        ],
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://justclip.ai/api/mcp"
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-10-15T00:41:48.89562Z",
+          "publishedAt": "2026-10-15T00:41:48.89562Z",
+          "updatedAt": "2026-10-15T00:41:48.89562Z",
+          "isLatest": true
+        }
+      }
+    },
+    {
+      "server": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "io.github.0design/aindf",
+        "description": "Read-only MCP server for one AINDF design-system bundle: look up what it offers, validate screens.",
+        "title": "AINDF",
+        "repository": {
+          "url": "https://github.com/0design/ai-native-design-framework",
+          "source": "github",
+          "subfolder": "packages/aindf-kit"
+        },
+        "version": "0.2.1",
+        "websiteUrl": "https://github.com/0design/ai-native-design-framework",
+        "packages": [
+          {
+            "registryType": "npm",
+            "identifier": "@ai-native-design-framework/kit",
+            "version": "0.2.1",
+            "transport": {
+              "type": "stdio"
+            },
+            "packageArguments": [
+              {
+                "description": "Run the MCP server over stdio",
+                "type": "positional",
+                "value": "mcp"
+              },
+              {
+                "description": "Path to the design system's AINDF bundle (made with `aindf bundle`)",
+                "isRequired": true,
+                "format": "filepath",
+                "type": "positional",
+                "valueHint": "bundle_path"
+              }
+            ]
+          }
+        ]
+      },
+      "_meta": {
+        "io.modelcontextprotocol.registry/official": {
+          "status": "active",
+          "statusChangedAt": "2026-10-08T15:16:57.649917Z",
+          "publishedAt": "2026-10-08T15:16:57.649917Z",
+          "updatedAt": "2026-10-08T15:16:57.649917Z",
+          "isLatest": true
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "nextCursor": "io.github.0Mattias/bettermemory:8.0.0",
+    "count": 6
+  }
+}

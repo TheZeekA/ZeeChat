@@ -13,6 +13,9 @@ import { ready as yogaReady } from "yoga-layout";
 import { contextLimitFor } from "../../src/engine/params";
 import { serversChangedByOthers, stopMcp, type McpSettings } from "./agent/mcp";
 import { McpControl } from "./mcp/control";
+import { InstallRecord, McpInstaller, McpUpdates } from "./mcp/install";
+import { RegistryClient } from "./mcp/registry";
+import { deleteCliSecret, setCliSecret } from "./mcp/secrets";
 import { AgentSession } from "./agent/session";
 import { parseArgs, USAGE, type Args } from "./args";
 import { checkDefaultAgent, loadAgents } from "./agents/registry";
@@ -617,6 +620,24 @@ async function main(argv: string[]): Promise<number> {
     mask: masked,
   });
   const mcpStart = mcpControl.hasServers() ? mcpControl.startAll() : undefined;
+  // `/mcp` → `b`: the MCP Registry (read through the host's HTTP path, cached 1 h), installs into
+  // the user's own settings file, and "Update to" for pinned servers.
+  const registryClient = new RegistryClient();
+  const installRecord = new InstallRecord(path.join(dataDir, "cli", "mcp-registry.json"));
+  const control = mcpControl;
+  const mcpRegistry = {
+    registry: registryClient,
+    installer: (runShell: (command: string) => Promise<string>) =>
+      new McpInstaller({
+        control,
+        setSecret: setCliSecret,
+        deleteSecret: deleteCliSecret,
+        runShell,
+        remember: (server, name) => installRecord.remember(server, name),
+        mask: masked,
+      }),
+    updates: new McpUpdates({ registry: registryClient, userFile: globalSettingsPath(dataDir), control, record: installRecord }),
+  };
   const laterNotices = mcpStart?.then((r) => [...r.notices.map(masked), ...r.errors.map((e) => masked(`An MCP server didn't start: ${e}`))]);
   const mcpNames = mcpStart?.then((r) => r.servers.map(masked));
 
@@ -786,7 +807,7 @@ async function main(argv: string[]): Promise<number> {
         laterNotices={laterNotices}
         mask={masked}
         permissions={{ list: () => gate.listRules(), remove: (r) => gate.removeStoredRule(r) }}
-        {...(mcpControl ? { mcp: mcpControl } : {})}
+        {...(mcpControl ? { mcp: mcpControl, mcpRegistry } : {})}
         autoApprove={{ on: () => gate.autoApprove, trusted: () => gate.isTrustedFolder, set: (on) => gate.setAutoApprove(on) }}
         commands={commands}
         files={{ root: folder, host, hidden: (abs) => gate.readHidden(abs) }}

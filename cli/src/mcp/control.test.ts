@@ -295,6 +295,18 @@ describe("McpControl", () => {
       expect(await userJson()).toEqual({});
     });
 
+    it("setCommand rewrites only the command (env and comments kept); used at the next start", async () => {
+      await writeUser('{\n  // mine\n  "mcp": { "servers": { "a": { "command": ["a.exe", "-y", "p@1.0.0"], "env": { "K": "{secret:K}" } } } }\n}\n');
+      const c = control({ servers: { a: { command: ["a.exe", "-y", "p@1.0.0"], env: { K: "{secret:K}" } } } });
+      await c.setCommand("a", ["a.exe", "-y", "p@1.1.0"]);
+      const text = await fs.readFile(userFile, "utf8");
+      expect(text).toContain("// mine");
+      expect(parse(text)).toEqual({ mcp: { servers: { a: { command: ["a.exe", "-y", "p@1.1.0"], env: { K: "{secret:K}" } } } } });
+      expect(status(c, "a")?.command).toBe("a.exe -y p@1.1.0");
+      await expect(c.setCommand("Desk", ["x.exe"])).rejects.toThrow(/desktop/);
+      await expect(c.setCommand("a", [])).rejects.toThrow(/program/);
+    });
+
     it("remove stops it and deletes it from the file", async () => {
       await writeUser('{ "mcp": { "servers": { "a": { "command": ["a.exe"] }, "b": { "command": ["b.exe"] } } } }');
       const c = control({ servers: { a: { command: ["a.exe"] }, b: { command: ["b.exe"] } } });
