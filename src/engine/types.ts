@@ -148,6 +148,19 @@ export interface Conversation {
   projectId?: string;
 }
 
+/** A project: a top-level Workspace folder plus the chats that work in it (mirrors Rust `projects::Project`). */
+export interface Project {
+  id: string;
+  /** Display name (the user's text). */
+  name: string;
+  /** The folder's name under the Workspace root (the sanitized name). */
+  folder: string;
+  createdAt: number;
+  updatedAt: number;
+  /** The folder is not on disk (deleted or moved by hand). */
+  folderMissing: boolean;
+}
+
 /** Where a file tool works: a project's folder, or the Workspace root (mirrors Rust `workspace::Scope`). */
 export type Scope = { kind: "general" } | { kind: "project"; id: string };
 

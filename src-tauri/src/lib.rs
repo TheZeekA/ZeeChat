@@ -194,6 +194,7 @@ pub fn run() {
             workspace::workspace_reveal,
             workspace::workspace_rename,
             workspace::workspace_trash,
+            workspace::workspace_import,
             projects::project_list,
             projects::project_create,
             projects::project_rename,

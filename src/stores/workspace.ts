@@ -11,8 +11,10 @@ interface WorkspaceState {
   loading: boolean;
   refresh(scope?: Scope | null): Promise<void>;
   open(id: string): Promise<void>;
-  /** Selects a file in Explorer; no id opens the Workspace root. */
-  reveal(id?: string): Promise<void>;
+  /** Selects a file in Explorer; with only `projectId`, opens that project folder; neither opens the Workspace root. */
+  reveal(id?: string, projectId?: string): Promise<void>;
+  /** Copies files (absolute paths) into a project folder and adds them to the list. */
+  importFiles(projectId: string, paths: string[]): Promise<void>;
   rename(id: string, name: string): Promise<void>;
   trash(id: string): Promise<void>;
 }
@@ -47,11 +49,21 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       fail("open the file", e);
     }
   },
-  async reveal(id) {
+  async reveal(id, projectId) {
     try {
-      await workspace.reveal(id);
+      await (projectId ? workspace.reveal(id, projectId) : workspace.reveal(id));
     } catch (e) {
       fail("show it in Explorer", e);
+    }
+  },
+  async importFiles(projectId, paths) {
+    if (!paths.length) return;
+    try {
+      const added = await workspace.importFiles(projectId, paths);
+      const ids = new Set(added.map((f) => f.id));
+      set({ files: [...added, ...get().files.filter((f) => !ids.has(f.id))] });
+    } catch (e) {
+      fail("add the files", e);
     }
   },
   async rename(id, name) {

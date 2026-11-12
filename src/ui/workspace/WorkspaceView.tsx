@@ -9,7 +9,8 @@ import { useWorkspace } from "../../stores/workspace";
 import { Button } from "../common/Button";
 import { Input, Select } from "../settings/Field";
 import { FILE_GRID, FileRow } from "./FileRow";
-import { projectLabel } from "./projectLabel";
+import { useProjects } from "../../stores/projects";
+import { projectKey, projectLabel } from "./projectLabel";
 
 type SortKey = "modified" | "name" | "type";
 
@@ -22,6 +23,7 @@ const sorters: Record<SortKey, (a: WsFile, b: WsFile) => number> = {
 
 export function WorkspaceView() {
   const files = useWorkspace((s) => s.files);
+  const projectList = useProjects((s) => s.items);
   const loading = useWorkspace((s) => s.loading);
   const highlightFileId = useUi((s) => s.highlightFileId);
   const [query, setQuery] = useState("");
@@ -30,15 +32,20 @@ export function WorkspaceView() {
   const [type, setType] = useState("");
 
   useEffect(() => {
-    void useWorkspace.getState().refresh();
+    // A full rescan turns new top-level folders into projects: reload the list for the sidebar.
+    void useWorkspace.getState().refresh().then(() => useProjects.getState().load());
   }, []);
 
-  const projects = useMemo(() => [...new Set(files.map(projectLabel))].sort(), [files]);
+  // Filter by projectId (names can repeat across a rename); show each project's current name.
+  const projects = useMemo(() => {
+    const byKey = new Map(files.map((f) => [projectKey(f), projectLabel(f, projectList)]));
+    return [...byKey].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [files, projectList]);
   const types = useMemo(() => [...new Set(files.map((f) => f.format))].filter(Boolean).sort(), [files]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return files
-      .filter((f) => (!q || f.name.toLowerCase().includes(q)) && (!project || projectLabel(f) === project) && (!type || f.format === type))
+      .filter((f) => (!q || f.name.toLowerCase().includes(q)) && (!project || projectKey(f) === project) && (!type || f.format === type))
       .sort(sorters[sort]);
   }, [files, query, sort, project, type]);
 
@@ -62,9 +69,9 @@ export function WorkspaceView() {
       <div className="flex flex-wrap items-center gap-2 px-6 pb-3">
         <Select aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
           <option value="">All projects</option>
-          {projects.map((p) => (
-            <option key={p} value={p}>
-              {p}
+          {projects.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
             </option>
           ))}
         </Select>

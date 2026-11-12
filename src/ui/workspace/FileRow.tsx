@@ -4,6 +4,7 @@ import type { WsFile } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { ConfirmDialog } from "../common/Modal";
 import { MenuItem, Popover } from "../common/Popover";
+import { useProjects } from "../../stores/projects";
 import { projectLabel } from "./projectLabel";
 
 export interface FileRowProps {
@@ -34,6 +35,7 @@ export function FileRow({ file, highlight, onOpen, onReveal, onRename, onTrash, 
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(file.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const projects = useProjects((s) => s.items);
   const menuBtn = useRef<HTMLButtonElement>(null);
   const rowRef = useRef<HTMLLIElement>(null);
 
@@ -87,7 +89,7 @@ export function FileRow({ file, highlight, onOpen, onReveal, onRename, onTrash, 
             {file.extModified && <span className="ml-2 text-xs text-tertiary">edited</span>}
           </button>
         )}
-        <span className="truncate text-xs text-secondary">{projectLabel(file)}</span>
+        <span className="truncate text-xs text-secondary">{projectLabel(file, projects)}</span>
         <span className="text-xs text-secondary">{new Date(file.mtime).toLocaleDateString()}</span>
         <span className="text-xs text-secondary">{fmtSize(file.size)}</span>
         <button
