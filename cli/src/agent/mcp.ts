@@ -7,7 +7,7 @@ import path from "node:path";
 import { stopMcpServer } from "../../../src/engine/tools/mcp";
 import type { Tool } from "../../../src/engine/tools/types";
 import type { LoadedConfig } from "../config/load";
-import { McpControl, settingsServerId, type McpControlOptions, type McpSettings } from "../mcp/control";
+import { anyMcpServerToStart, McpControl, settingsServerId, shownDesktopServers, type McpControlOptions, type McpSettings } from "../mcp/control";
 import type { LoadedSettings } from "../settings/load";
 import { safeSettings } from "../trust/risky";
 
@@ -32,8 +32,7 @@ export function serversChangedByOthers(loaded: LoadedSettings): Record<string, s
 }
 
 /** Whether `startMcp` has anything to start. */
-export const hasMcpServers = (config: LoadedConfig, extra?: McpSettings) =>
-  new McpControl({ config, settings: extra, changedBy: {} }).hasServers();
+export const hasMcpServers = (config: LoadedConfig, extra?: McpSettings) => anyMcpServerToStart(config, extra);
 
 /**
  * Starts every enabled desktop server not hidden by `extra.disabled`, and the settings file's
@@ -57,9 +56,8 @@ export async function startMcp(
 
 /** Stops the servers `startMcp` started (on exit). Never throws. */
 export async function stopMcp(config: LoadedConfig, extra?: McpSettings): Promise<void> {
-  const hidden = new Set((extra?.disabled ?? []).map((d) => d.toLowerCase()));
   const ids = [
-    ...(config.settings.mcpServers ?? []).filter((s) => s.enabled && !hidden.has(s.id.toLowerCase()) && !hidden.has(s.name.toLowerCase())).map((s) => s.id),
+    ...shownDesktopServers(config, extra).map((s) => s.id),
     ...Object.keys(extra?.servers ?? {}).map(settingsServerId),
   ];
   await Promise.all(ids.map((id) => stopMcpServer(id).catch(() => {})));

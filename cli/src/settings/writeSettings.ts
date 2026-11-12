@@ -55,8 +55,8 @@ function parseSettings(file: string, body: string, hint: string): Record<string,
 /** Pending writes per (real) file path, lower-cased: each write waits for the one before. */
 const queues = new Map<string, Promise<unknown>>();
 
-function serialized<T>(file: string, fn: () => Promise<T>): Promise<T> {
-  const key = path.resolve(file).toLowerCase();
+function serialized<T>(realFile: string, fn: () => Promise<T>): Promise<T> {
+  const key = realFile.toLowerCase();
   const prev = queues.get(key) ?? Promise.resolve();
   const next = prev.catch(() => {}).then(fn);
   const tail = next.catch(() => {});
@@ -81,13 +81,14 @@ export type SetSettingOptions = {
  * is created with `$schema` (unless there is nothing to remove). A file that isn't valid JSONC (or
  * isn't an object) is left alone and the error says where, so a half-edited file is never rewritten.
  */
-export function setUserSetting(globalFile: string, at: SettingPath, value: unknown, opts: SetSettingOptions = {}): Promise<void> {
+export async function setUserSetting(globalFile: string, at: SettingPath, value: unknown, opts: SetSettingOptions = {}): Promise<void> {
   const hint = opts.hint ?? "fix the file, then try again";
   const rename: Rename = opts.rename ?? ((a, b) => fs.rename(a, b));
-  return serialized(globalFile, async () => {
-    // A symbolic link (or junction) is followed, so the rename replaces its target and the link
-    // stays; realpath fails only when the file (or a dangling link's target) is missing.
-    const file = await fs.realpath(globalFile).catch(() => globalFile);
+  // A symbolic link (or junction) is followed, so the rename replaces its target and the link
+  // stays; realpath fails only when the file (or a dangling link's target) is missing. The queue
+  // is keyed by that real path, so writes through a link and its target wait for each other.
+  const file = await fs.realpath(globalFile).catch(() => path.resolve(globalFile));
+  return serialized(file, async () => {
     let text: string;
     try {
       text = await fs.readFile(file, "utf8");
