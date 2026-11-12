@@ -113,18 +113,36 @@ function lineCol(text: string, offset: number): { line: number; col: number } {
 /** A settings file's text, to show the offending line under a warning. */
 type Located = { text: string; tree?: ReturnType<typeof parseTree> };
 
+const SECRET_WORDS = String.raw`(?:key|token|secret|pass(?:word|wd)?|authorization|bearer|cookie|credential|auth|dsn|conn|(?<![a-z])pat(?![a-z]))`;
+const SECRET_KEY = new RegExp(String.raw`("[^"]*${SECRET_WORDS}[^"]*"\s*:\s*)(?:"(?:[^"\\]|\\.)*"?|[^\s,}\]]+)`, "gi");
+const SECRET_FLAG_NEXT = new RegExp(String.raw`("--?[\w-]*${SECRET_WORDS}[\w-]*"\s*,\s*)"(?:[^"\\]|\\.)*"?`, "gi");
+const SECRET_FLAG = new RegExp(String.raw`(--?[\w-]*${SECRET_WORDS}[\w-]*[=\s:]+)[^\s",]+`, "gi");
+
 /**
- * `  6 | <the line, trimmed to 120 chars, control characters cleaned>` for 1-based `line`. A string
- * value on a line whose key looks like a secret is hidden here (the loader's masking only knows the
- * secrets of files that parsed).
+ * A line of a file that did not parse, for showing: control and invisible characters cleaned, then
+ * anything that looks like a secret hidden (this file never reaches the loader's secret collection,
+ * so this is the only defence): values of secret-sounding keys and flags, URL credentials, bearer
+ * tokens, well-known token prefixes, and long mixed letter/digit runs.
  */
+function redactLine(raw: string): string {
+  return raw
+    .slice(0, 1000)
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
+    .replace(SECRET_KEY, "$1****")
+    .replace(SECRET_FLAG_NEXT, '$1"****"')
+    .replace(SECRET_FLAG, "$1****")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@"]*@/gi, "$1****@")
+    .replace(/\bBearer\s+[^\s"',]+/gi, "Bearer ****")
+    .replace(/\b(?:sk-|ghp_|gho_|github_pat_|xox[abprs]-|AIza)[A-Za-z0-9_\-+/=.]*|\bAKIA[0-9A-Z]{12,}/g, "****")
+    .replace(/[A-Za-z0-9_\-+/=.]{20,}/g, (m) => (/\d/.test(m) && /[A-Za-z]/.test(m) ? "****" : m))
+    .trimEnd();
+}
+
+/** `  6 | <the line, trimmed to 120 chars>` for 1-based `line`, redacted (see redactLine). */
 function lineExcerpt(text: string, line: number): string | undefined {
   const raw = text.split("\n")[line - 1];
   if (raw === undefined) return undefined;
-  let t = raw
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")
-    .replace(/("[^"]*(?:key|token|secret|password|authorization|bearer|cookie)[^"]*"\s*:\s*)"(?:[^"\\]|\\.)*"?/gi, '$1"••••"')
-    .trim();
+  let t = redactLine(raw);
   if (t.length > 120) t = `${t.slice(0, 119)}…`;
   return `${String(line).padStart(3, " ")} | ${t}`;
 }
