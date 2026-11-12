@@ -43,8 +43,6 @@ async function pngDataUrl(raw: string): Promise<string> {
   return "data:image/png;base64," + bytesToBase64(await svgToPng(svg));
 }
 
-const TABLE_ROW_H = 0.45;
-
 /**
  * pptxgenjs sizes the table grid from the first row only, so a ragged table makes PowerPoint ask to
  * repair the file. Every row is padded to the widest; an empty table or row is refused.
@@ -65,7 +63,7 @@ function bulletRuns(items: string[]) {
 export async function renderPptx(deck: DeckSpec, loadImage: ImageLoader): Promise<Uint8Array> {
   const Pptx = (await import("pptxgenjs")).default;
   const pres = new Pptx();
-  pres.layout = "LAYOUT_16x9"; // 13.333 x 7.5 in
+  pres.layout = "LAYOUT_WIDE"; // 13.333 x 7.5 in (LAYOUT_16x9 is only 10 x 5.625 in)
   pres.title = deck.title;
 
   for (const [i, s] of deck.slides.entries()) {
@@ -98,14 +96,13 @@ export async function renderPptx(deck: DeckSpec, loadImage: ImageLoader): Promis
           })),
         );
         // No `h`: pptxgenjs would spread it over the rows (very tall rows, the last one cut off).
-        // Rows start at TABLE_ROW_H and grow with their text; a table taller than the slide
+        // Each row is as tall as its text (pptxgenjs estimates the lines); a table taller than the slide
         // continues on new slides with its header row repeated.
         const fontSize = cols > 6 ? 12 : cols > 4 ? 14 : 16;
         slide.addTable(rows, {
           x: body.x,
           y: body.y,
           w: body.w,
-          rowH: TABLE_ROW_H,
           fontFace: FONT,
           fontSize,
           border: { type: "solid", pt: 0.75, color: "CBD2D9" },
