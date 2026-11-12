@@ -32,6 +32,8 @@ export interface CommandCtx {
   openSessionPicker(): void;
   /** `/git`: the repository panel. */
   openGit?(): void;
+  /** `/mcp`: the MCP server screen. */
+  openMcp?(): void;
   /** `/copy`: puts the last reply's code block (`arg`: its number), or all of the reply (`all`), on the clipboard. */
   copy?(arg: string): void;
   /** `/export`: writes the session as Markdown into the folder (asks like an edit); shows the result as a notice. */
@@ -121,6 +123,9 @@ export function builtinCommands(): CommandDef[] {
     b("compact", "summarise the older part of the conversation to free up context", async (_a, ctx) => ctx.notice(await ctx.compact()), { idle: true }),
     b("git", "show this repository's state; commit, push, connect, sign in", (_a, ctx) =>
       ctx.openGit ? ctx.openGit() : ctx.notice("The git panel isn't available here.", "warn"),
+    ),
+    b("mcp", "manage MCP servers: restart, start, stop, remove", (_a, ctx) =>
+      ctx.openMcp ? ctx.openMcp() : ctx.notice("MCP servers aren't available here.", "warn"),
     ),
     b("copy", "copy the last code block (or click one); /copy 2 the second, /copy all the reply", (a, ctx) =>
       ctx.copy ? ctx.copy(a.trim()) : ctx.notice("Copying isn't available here.", "warn"),
