@@ -114,6 +114,9 @@ function lineCol(text: string, offset: number): { line: number; col: number } {
 type Located = { text: string; tree?: ReturnType<typeof parseTree> };
 
 const SECRET_WORDS = String.raw`(?:key|token|secret|pass(?:word|wd)?|authorization|bearer|cookie|credential|auth|dsn|conn|(?<![a-z])pat(?![a-z]))`;
+const SECRET_NAME = new RegExp(SECRET_WORDS, "i");
+/** Whether a name (an env variable, a key) sounds like it holds a secret: the same words the masking uses. */
+export const secretSoundingName = (name: string): boolean => SECRET_NAME.test(name);
 const SECRET_KEY = new RegExp(String.raw`("[^"]*${SECRET_WORDS}[^"]*"\s*:\s*)(?:"(?:[^"\\]|\\.)*"?|[^\s,}\]]+)`, "gi");
 const SECRET_FLAG_NEXT = new RegExp(String.raw`("--?[\w-]*${SECRET_WORDS}[\w-]*"\s*,\s*)"(?:[^"\\]|\\.)*"?`, "gi");
 const SECRET_FLAG = new RegExp(String.raw`(--?[\w-]*${SECRET_WORDS}[\w-]*[=\s:]+)[^\s",]+`, "gi");

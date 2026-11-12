@@ -1,6 +1,7 @@
 import { render } from "ink-testing-library";
 import { describe, expect, it, vi } from "vitest";
 import type { McpStatus } from "../mcp/control";
+import { installWarning } from "../mcp/install";
 import { MCP_CHANGE_NOTICE, McpView, type McpManager } from "./McpView";
 import { tick } from "./testkit";
 
@@ -226,10 +227,12 @@ describe("McpView follow-ups", () => {
 });
 
 describe("McpView: update and robustness", () => {
-  it("a settings server's details offer u: Update to <ver>, which applies it", async () => {
-    const updates = { check: vi.fn(async (n: string) => (n === "files" ? { version: "2.0.0" } : undefined)), apply: vi.fn(async () => {}) };
+  const offer = { version: "2.0.0", from: "1.4.0", source: "npm" as const, repository: "https://github.com/example/files-mcp" };
+
+  it("u shows the install warning, the repository and old → new version, and updates only on y", async () => {
+    const updates = { check: vi.fn(async (n: string) => (n === "files" ? offer : undefined)), apply: vi.fn(async () => {}) };
     const onNotice = vi.fn();
-    const { stdin, lastFrame } = render(<McpView control={manager()} updates={updates} onNotice={onNotice} width={120} />);
+    const { stdin, lastFrame } = render(<McpView control={manager()} updates={updates} onNotice={onNotice} width={240} />);
     await tick(10);
     expect(lastFrame()).not.toContain("Update to");
     stdin.write("\r");
@@ -238,9 +241,41 @@ describe("McpView: update and robustness", () => {
     expect(lastFrame()).toContain("Update to 2.0.0");
     stdin.write("u");
     await tick();
+    const f = lastFrame() ?? "";
+    expect(updates.apply).not.toHaveBeenCalled();
+    expect(f).toContain("Update files from 1.4.0 to 2.0.0?");
+    expect(f).toContain(installWarning("npm"));
+    expect(f).toContain("https://github.com/example/files-mcp");
+    expect(f).toContain("y update · n cancel (default)");
+    stdin.write("y");
+    await tick();
     expect(updates.apply).toHaveBeenCalledWith("files", "2.0.0");
     expect(onNotice).toHaveBeenCalledWith(MCP_CHANGE_NOTICE);
   });
+
+  for (const [label, key] of [
+    ["n", "n"],
+    ["Enter", "\r"],
+    ["Esc", "\x1b"],
+  ] as const) {
+    it(`u then ${label} cancels the update (No is the default)`, async () => {
+      const updates = { check: vi.fn(async () => offer), apply: vi.fn(async () => {}) };
+      const { stdin, lastFrame } = render(<McpView control={manager()} updates={updates} width={240} />);
+      await tick(10);
+      stdin.write("\r");
+      await tick();
+      stdin.write("u");
+      await tick();
+      expect(lastFrame()).toContain(installWarning("npm"));
+      stdin.write(key);
+      await tick(30);
+      expect(updates.apply).not.toHaveBeenCalled();
+      expect(lastFrame()).not.toContain(installWarning("npm"));
+      expect(lastFrame()).toContain("Update of files cancelled.");
+      // Still in the details: the offer stays.
+      expect(lastFrame()).toContain("Update to 2.0.0");
+    });
+  }
 
   it("no offer for desktop servers or when nothing is newer", async () => {
     const updates = { check: vi.fn(async () => undefined), apply: vi.fn() };
@@ -273,7 +308,7 @@ describe("McpView: update and robustness", () => {
 
 describe("McpView: an update that needs new settings", () => {
   it("says it needs a reinstall and u does nothing", async () => {
-    const updates = { check: vi.fn(async () => ({ version: "3.0.0", needsReinstall: true })), apply: vi.fn() };
+    const updates = { check: vi.fn(async () => ({ version: "3.0.0", from: "2.0.0", source: "npm" as const, needsReinstall: true })), apply: vi.fn() };
     const { stdin, lastFrame } = render(<McpView control={manager()} updates={updates} width={160} />);
     await tick(10);
     stdin.write("\r");

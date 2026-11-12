@@ -162,6 +162,8 @@ export interface McpControlOptions {
   changedBy: Record<string, string> | undefined;
   /** The user's own settings file (enable/disable/add/remove write there). */
   userFile?: string;
+  /** Deletes `zeechat-cli-mcp:<server>:<VAR>` (remove uses it for the removed server's secrets). */
+  deleteSecret?: (server: string, name: string) => Promise<void>;
   processEnv?: NodeJS.ProcessEnv;
   /** Gets a settings server's resolved secret values before it starts (add them to every mask set). */
   onSecrets?: (values: string[]) => void;
@@ -440,12 +442,13 @@ export class McpControl {
   }
 
   /** The name the user's own file uses for this settings server, or an error naming the other file. */
-  private async ownServer(e: Entry): Promise<void> {
+  private async ownServer(e: Entry): Promise<Record<string, unknown>> {
     const mine = await readUserSetting(this.file(), ["mcp", "servers", e.name]);
     if (mine === undefined || mine === null || typeof mine !== "object") {
       const by = this.opts.changedBy?.[e.name];
       throw new Error(`${e.name} isn't in your settings file${by ? ` (it comes from ${by})` : ""}; change it there.`);
     }
+    return mine as Record<string, unknown>;
   }
 
   /** Adds a settings server to the user's file (listed as off; start it with `start`). */
@@ -482,11 +485,17 @@ export class McpControl {
     this.emit();
   }
 
-  /** Removes a settings server from the user's file, then stops it. */
+  /**
+   * Removes a settings server from the user's file, then (best effort) deletes the Credential
+   * Manager entries its `{secret:}` env values named, then stops it.
+   */
   async remove(name: string): Promise<void> {
     const e = this.settingsOnly(name);
-    await this.ownServer(e);
+    const mine = await this.ownServer(e);
     await setUserSetting(this.file(), ["mcp", "servers", e.name], undefined);
+    const env = mine.env && typeof mine.env === "object" ? Object.fromEntries(Object.entries(mine.env).filter((x): x is [string, string] => typeof x[1] === "string")) : undefined;
+    const del = this.opts.deleteSecret;
+    if (del) for (const v of secretVars(env)) await Promise.resolve().then(() => del(e.name, v)).catch(() => {});
     await this.halt(e, "Removed");
     this.entries.splice(this.entries.indexOf(e), 1);
     this.emit();

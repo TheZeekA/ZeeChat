@@ -193,14 +193,31 @@ describe("SkillsView: Installed", () => {
   });
 
   it("a toggle that can't be saved shows why and sends no notice", async () => {
-    const { b } = backend({ user: ["alpha"], setEnabled: async () => Promise.reject(new Error("skills.disabled is set in G:\\p\\zeechat.jsonc, which wins in this folder; change it there.")) });
+    const { b } = backend({ user: ["alpha"], setEnabled: async () => Promise.reject(new Error("settings.jsonc:1: not valid JSON")) });
     const onNotice = vi.fn();
     const { lastFrame, stdin } = show(b, { onNotice });
     await tick(30);
     await keys(stdin, " ");
     await tick(20);
-    expect(lastFrame()).toContain("which wins in this folder");
+    expect(lastFrame()).toContain('Couldn\'t turn "alpha" off: settings.jsonc:1: not valid JSON');
     expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it("turning on a skill a project file still turns off says so", async () => {
+    let note: string | undefined;
+    const { b } = backend({ user: ["alpha"] });
+    const plain = b.setEnabled;
+    b.setEnabled = vi.fn(async (n: string, on: boolean) => note ?? plain(n, on));
+    const { lastFrame, stdin } = show(b);
+    await tick(30);
+    await keys(stdin, " "); // off (your file)
+    await tick(20);
+    note = "still turned off by G:\\p\\zeechat.jsonc"; // on in your file; the project still lists it
+    await keys(stdin, " ");
+    await tick(20);
+    expect(b.setEnabled).toHaveBeenLastCalledWith("alpha", true);
+    expect(lastFrame()).toMatch(/alpha\s+off/);
+    expect(lastFrame()).toContain('Turned on "alpha" in your settings, but it is still turned off by G:\\p\\zeechat.jsonc.');
   });
 
   it("u shows the update summary (local edits flagged), default n; y applies it with the notice", async () => {

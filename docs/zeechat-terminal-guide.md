@@ -955,7 +955,7 @@ Placeholders are filled in everywhere except under `lsp`, `formatter` and `plugi
 
 Every value that came from a placeholder (4 characters or longer) is treated as a secret and masked on screen.
 
-**`{secret:VAR}`** is a third placeholder, for a value kept in Windows Credential Manager (stored as `zeechat-cli-mcp:<server>:<VAR>`). It is valid **only** inside `mcp.servers.<name>.env` of your own settings file, and is replaced only when that server starts; the file holds the name, never the value. `/mcp` browse creates these when you type a secret into the install form. It must be the **whole** value (`"{secret:TOKEN}"`, not `"Bearer {secret:TOKEN}"`). In a project file, or anywhere else, it becomes empty with a warning (`… is only allowed in mcp.servers.<name>.env of your own settings file (left empty)`). If the stored value is missing when the server starts, the server fails with `Missing secret VAR`.
+**`{secret:VAR}`** is a third placeholder, for a value kept in Windows Credential Manager (stored as `zeechat-cli-mcp:<server>:<VAR>`). It is valid **only** inside `mcp.servers.<name>.env` of your own settings file, and is replaced only when that server starts; the file holds the name, never the value. `/mcp` browse creates these when you type a secret into the install form. It must be the **whole** value (`"{secret:TOKEN}"`, not `"Bearer {secret:TOKEN}"`). In a project file, or anywhere else, it becomes empty with a warning (`… is only allowed in mcp.servers.<name>.env of your own settings file (left empty)`). If the stored value is missing when the server starts, the server fails with `Missing secret VAR; …`.
 
 ### Settings reference
 
@@ -1940,7 +1940,7 @@ For every other source (and for any link outside `anthropics/skills`):
 
 > Community skill, not checked by ZeeChat or Anthropic. It changes how the AI works and can include scripts; the AI asks before running any of them.
 
-Only `anthropics/skills` is marked `official`; the mark is decided by ZeeChat from where the skill came from, not by what the skill says about itself.
+Only `anthropics/skills` is marked `official`; the mark is decided by ZeeChat from where the skill came from, not by what the skill says about itself. A link to an exact commit of `anthropics/skills` (`…/tree/<commit sha>/…`) is `official` only when GitHub says that commit is on the repository's default branch (or is its tip); GitHub also serves commits from forks under that address, so any other answer, or no answer, makes it `community`.
 
 **Updating.** `u` shows what changed: files added, removed and changed upstream, and any files **you** edited, deleted or added in the folder yourself (marked *changed locally, will be replaced*). The same warning as an install is shown, and `y` applies it; `n` or Enter cancels. An update replaces the whole folder, so keep your own changes elsewhere. A skill that wasn't installed from GitHub (hand-made or project) can't be updated here.
 
@@ -1975,7 +1975,7 @@ To search other repositories, add them in **your own** settings file:
 - `skills.github_token`: a GitHub token that raises the request limit. It must be written exactly as `{env:NAME}`, so the token stays in an environment variable and never in a file. A token written out, or with `{file:}`, is ignored with a warning (the warning never shows the value). It is sent only to `api.github.com`.
 - `skills.disabled`: skill names to turn off (what Space writes). Names are not case-sensitive.
 - **`sources` and `github_token` are read only from your own settings file.** They are ignored in a project's settings file (trusted or not) and in a file given with `--config`, each with a warning, because a repository must not be able to point your skill search at its own server or choose your token. They are read when `zeechat` starts: change them and restart `zeechat` (`/config reload` doesn't rebuild the index).
-- `skills.disabled` can be set in any settings file, but Space can only change it when your own file is the one that sets it; otherwise the screen tells you which file wins.
+- `skills.disabled` from every settings file is **joined**: a project's file (trusted or not) can turn more skills off, but never turn back on one you turned off (an empty list there changes nothing). Space always writes your own file; when you turn on a skill that a project's file also lists, the screen says *Turned on "…" in your settings, but it is still turned off by &lt;file&gt;.*
 
 **GitHub's limit.** Without a token GitHub allows few requests per hour. When it is reached, Browse shows *GitHub's limit for anonymous use was reached; try again in N minutes, or set skills.github_token* (with a token: *GitHub's rate limit for your token was reached; try again in N minutes*). What was already indexed stays usable, and ZeeChat makes no further requests until the time given (at most an hour is believed). If GitHub answers 401 to your token, you see *GitHub refused skills.github_token (401); check the token*.
 
@@ -1985,7 +1985,7 @@ To search other repositories, add them in **your own** settings file:
 - It refuses the whole skill if it has: more than **200 files**; more than **5 MB** in total; a `SKILL.md` over 256 KB or without a `name` in its front matter; symbolic links or submodules; or any file name Windows can't safely use (`..` or absolute paths, drive letters, names such as `CON` or `NUL`, characters like `*` or `?`, trailing dots or spaces, names that differ only in case). Nothing is left behind after a refusal.
 - It is written to a temporary folder first and then moved into place, so a failed install or update never leaves a half-skill.
 - **Nothing runs on install.** No script is executed, and the skill can't change settings.
-- It records where the skill came from in `<data dir>\cli\skills.json` (source, commit, and a hash of each file), which is how updates find local edits. If that file can't be read, `/skills` says so, changes nothing and leaves the file alone until you fix or move it.
+- It records where the skill came from in `<data dir>\cli\skills.json` (source, commit, and a hash of each file), which is how updates find local edits. If that file can't be read, `/skills` says so, changes nothing and leaves the file alone until you fix or move it. While it can't be read, backups left by an unfinished update (`.old-…` folders in the skills folder) are kept too.
 
 ### MCP servers: `/mcp`
 
@@ -2000,10 +2000,10 @@ To search other repositories, add them in **your own** settings file:
 | `d` | Remove it from your settings file (asks first). |
 | `/` | Filter by name. |
 | `b` | Browse and install from the registry (below). |
-| `u` | In a server's details, when one is offered: update to the newer version. |
+| `u` | In a server's details, when one is offered: update to the newer version (after a warning; `y` updates, anything else cancels). |
 | Esc | Back, then close. |
 
-Desktop servers can't be changed here: *Manage in the desktop app*. Servers defined by a project's settings file can't be changed here either; edit that file. Restart, start, stop and remove act on the server at once and write to your own settings file (comments are kept). Removing a server doesn't delete a secret stored for it; see [Secrets](#secrets-in-mcp-installs).
+Desktop servers can't be changed here: *Manage in the desktop app*. Servers defined by a project's settings file can't be changed here either; edit that file. Restart, start, stop and remove act on the server at once and write to your own settings file (comments are kept). Removing a server also deletes the secrets stored for it; see [Secrets](#secrets-in-mcp-installs).
 
 **MCP changes reach the agent from the next `/new`.** The server starts or stops immediately, but the tool list a session offers the model is fixed when the session starts.
 
@@ -2015,7 +2015,7 @@ ZeeChat installs only servers published as an **npm** package (run with `npx`) o
 
 An install goes through these steps:
 
-1. **The program check.** `npx` (Node.js) or `uvx` (uv) must be on your PATH. If it isn't, the screen offers `w` to install it with winget, running `winget install OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements` (for uv: `winget install astral-sh.uv ...` with the same flags). The command is shown in an ordinary approval prompt, so nothing runs until you allow it. Afterwards ZeeChat re-reads your PATH; if the program is still not found it asks you to open a new terminal.
+1. **The program check.** `npx` (Node.js) or `uvx` (uv) must be on your PATH. If it isn't, the screen offers `w` to install it with winget, running `winget install OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements` (for uv: `winget install astral-sh.uv ...` with the same flags). The command is shown in an ordinary approval prompt, so nothing runs until you allow it. Afterwards ZeeChat re-reads your PATH from Windows and puts any new folders in front of this session's PATH (the folders it already had are kept); if the program is still not found it asks you to open a new terminal.
 2. **The warning**, with *Cancel* selected by default, the command that will run (the values you will be asked for shown as `<label>`) and every environment variable it sets:
 
    > Runs as a program on your PC with your permissions, downloaded from npm by its publisher. Not checked by ZeeChat. Only install servers you trust.
@@ -2024,21 +2024,21 @@ An install goes through these steps:
 3. **The form**, for the arguments and variables the server asks for: required ones must be filled in, choices are picked with Left/Right, optional ones may stay empty and are then left out.
 4. **The result.** The server is added to `mcp.servers` in your settings file and started. If it fails to start, the entry is kept and the reason is shown in `/mcp`.
 
-**Pinning.** The package is written with its exact version (`npx -y pkg@1.2.3`, `uvx pkg==1.2.3`) and the program by its full path, so a later publish can't change what runs when you restart. When the registry has a newer version, the server's details show `u  Update to <version>`; applying it changes only the version in the command, and your values (including secrets) and comments stay as they were. If the newer version needs settings the entry doesn't have, the details say `<version> needs reinstall` instead: remove the server and install it again from the registry.
+**Pinning.** The package is written with its exact version (`npx -y pkg@1.2.3`, `uvx pkg==1.2.3`) and the program by its full path, so a later publish can't change what runs when you restart. When the registry has a newer version, the server's details show `u  Update to <version>`. `u` asks first, since the new version is new code that runs with your settings and secrets: it shows *Update &lt;server&gt; from &lt;old&gt; to &lt;new&gt;?*, the same warning as an install, and the repository link; `y` updates, and `n`, Enter or Esc cancels. Updating changes only the version in the command, and your values (including secrets) and comments stay as they were. If the newer version needs settings the entry doesn't have, the details say `<version> needs reinstall` instead: remove the server and install it again from the registry.
 
-ZeeChat refuses an entry that sets environment variables which would change where the package is fetched from (`npm_config_*`, `PIP_*`, `UV_*`, `PYTHON*`, `NODE_OPTIONS`, `NODE_PATH`, `PATH` and similar), and refuses values that contain characters that could change the command.
+ZeeChat refuses an entry that sets environment variables which would change where the package is fetched from or how the download is checked (`npm_config_*`, `PIP_*`, `UV_*`, `PYTHON*`, `NODE_OPTIONS`, `NODE_PATH`, `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, the `*_PROXY` variables, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and similar), and refuses values that contain characters that could change the command.
 
 ZeeChat remembers which registry entry each install came from in `<data dir>\cli\mcp-registry.json`; that is how it finds updates. Without it the check searches by package name.
 
 #### Secrets in MCP installs
 
-A variable the registry marks secret is typed in a masked box and stored in **Windows Credential Manager** (as `zeechat-cli-mcp:<server>:<VAR>`), never in a file. Your settings file gets only a placeholder:
+A variable the registry marks secret, or one you fill in whose name sounds like a secret (it contains *key*, *token*, *secret*, *pass*, *password*, *auth*, *credential* and similar, such as `FOO_API_KEY`), is typed in a masked box and stored in **Windows Credential Manager** (as `zeechat-cli-mcp:<server>:<VAR>`), never in a file. Your settings file gets only a placeholder:
 
 ```jsonc
 "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "{secret:GITHUB_PERSONAL_ACCESS_TOKEN}" }
 ```
 
-`{secret:VAR}` is looked up when the server starts. It works **only** as the whole value of a variable in `mcp.servers.<name>.env` in your own settings file; anywhere else (a project file, another setting) it becomes empty with a warning. A secret is limited to what Credential Manager can hold (1,280 characters). If storing it fails, nothing is installed. Removing a server from `/mcp` leaves its stored secret in Credential Manager; delete the `zeechat-cli-mcp:<server>:<VAR>` entries there if you want it gone.
+`{secret:VAR}` is looked up when the server starts. It works **only** as the whole value of a variable in `mcp.servers.<name>.env` in your own settings file; anywhere else (a project file, another setting) it becomes empty with a warning. A secret is limited to what Credential Manager can hold (1,280 characters). If storing it fails, nothing is installed. An install never stores a secret under the name of a server your settings file already has (that server's stored secrets are left alone and nothing is installed). Removing a server from `/mcp` also deletes its `zeechat-cli-mcp:<server>:<VAR>` entries from Credential Manager, after your settings file is written (if one can't be deleted, the server is still removed; delete the entry there yourself).
 
 ### The desktop app's servers
 
@@ -2092,7 +2092,7 @@ Changes made in `/mcp` start or stop the server at once and reach the agent from
 
 ### What stays where
 
-- **The desktop app's data is only read.** The terminal reads the desktop app's settings, providers and MCP servers, and reads keys from Windows Credential Manager. It never writes to the desktop app's database or to Credential Manager.
+- **The desktop app's data is only read.** The terminal reads the desktop app's settings, providers and MCP servers, and reads keys from Windows Credential Manager. It never writes to the desktop app's database or to the desktop app's Credential Manager entries; the only entries it writes or deletes are its own `zeechat-cli-mcp:…` secrets (see [Secrets](#secrets-in-mcp-installs)).
 - **The terminal's own files** are in `%APPDATA%\com.zeechat.app\cli\`:
 
   | File or folder | What it holds |
@@ -2194,7 +2194,7 @@ Store apps are started through small "app execution alias" files in `%LOCALAPPDA
 
 The notice says why. `"npx" was not found` means Node.js isn't on the PATH (or not on the server's own `PATH` if its `env` sets one); install Node.js or use a full path in `command`. Check `/config` to see what `command` and `env` (masked) are in effect. A project's servers start only in a trusted folder. Open `/mcp` to see every server's state and the full reason (`r` restarts it).
 
-- `Missing secret VAR; set it in /mcp`: the value stored in Credential Manager for `{secret:VAR}` isn't there (it was deleted, or the settings file was copied to another PC). `/mcp` has no key to type a secret again: remove the server and install it again with `b`, or add the credential `zeechat-cli-mcp:<server>:<VAR>` yourself.
+- `Missing secret VAR; remove and reinstall the server in /mcp, or add the Windows credential zeechat-cli-mcp:<server>:VAR`: the value stored in Credential Manager for `{secret:VAR}` isn't there (it was deleted, or the settings file was copied to another PC). `/mcp` has no key to type a secret again: remove the server and install it again with `b`, or add that credential yourself.
 - After installing Node.js or uv with winget from `/mcp`: if ZeeChat says it still can't find the program, **open a new terminal** and start `zeechat` again (Windows only gives a new PATH to new windows). A server may also fail until then if its own start-up scripts look for `node` on the PATH.
 - `Couldn't store … in Windows Credential Manager`: nothing was installed; the value may be too long (the limit is 1,280 characters) or Credential Manager is unavailable.
 

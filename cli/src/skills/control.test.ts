@@ -59,12 +59,16 @@ describe("skillToggler", () => {
     expect(fs.readFileSync(userFile, "utf8")).toContain('"b"');
   });
 
-  it("refuses (writing nothing) when a project file sets skills.disabled, since its list wins", async () => {
-    let called = false;
-    const toggle = skillToggler({ userFile, overriddenBy: () => "G:\\p\\zeechat.jsonc", onChange: () => (called = true) });
-    await expect(toggle("pdf", false)).rejects.toThrow("skills.disabled is set in G:\\p\\zeechat.jsonc, which wins in this folder; change it there.");
-    expect(called).toBe(false);
-    expect(fs.existsSync(userFile)).toBe(false);
+  it("writes your file even when a project file lists the skill; turning it on then says it is still off there", async () => {
+    let got: string[] | undefined;
+    const elsewhere = (n: string) => (n.toLowerCase() === "pdf" ? "G:\\p\\zeechat.jsonc" : undefined);
+    const toggle = skillToggler({ userFile, disabledElsewhere: elsewhere, onChange: (l) => (got = l) });
+    expect(await toggle("pdf", false)).toBeUndefined();
+    expect(got).toEqual(["pdf"]);
+    expect(await toggle("pdf", true)).toBe("still turned off by G:\\p\\zeechat.jsonc");
+    expect(got).toBeUndefined();
+    expect(fs.readFileSync(userFile, "utf8")).not.toContain("disabled");
+    expect(await toggle("other", true)).toBeUndefined();
   });
 
   it("a broken settings file is left alone and the error says where", async () => {

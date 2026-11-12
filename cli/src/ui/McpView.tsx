@@ -1,15 +1,17 @@
 // `/mcp`: the MCP servers of this session, one row each (name, where it comes from, state, tool
 // count). Up/Down choose, Enter shows the details, `r` restarts, `s` starts or stops, `d` removes a
 // server from your settings file (after a y/n), `/` filters by name, `b` browses the registry (when
-// offered), `u` in a pinned server's details updates it to the registry's newer version, Esc
+// offered), `u` in a pinned server's details updates it to the registry's newer version (after the
+// install warning, its repository link and old → new version, y/n with No the default), Esc
 // closes. Desktop servers are managed in the desktop app. A server starts and stops at once, but
 // its tools reach the agent only from the next /new.
 
 import { Box } from "ink";
 import { useEffect, useRef, useState } from "react";
 import type { McpState, McpStatus } from "../mcp/control";
+import { installWarning } from "../mcp/install";
 import { useKeys } from "./keys";
-import { StyledLine, clean, seg, statusMark, truncate, type Line } from "./lines";
+import { StyledLine, clean, seg, statusMark, truncate, wrapLine, type Line } from "./lines";
 import { useGlyphs, type Role } from "./theme";
 
 /** The part of McpControl the screen uses. */
@@ -24,9 +26,20 @@ export interface McpManager {
 
 /** "Update to <version>" for pinned settings servers (McpUpdates). */
 export interface McpUpdater {
-  /** The registry's newer version (and whether it needs a reinstall for new settings), or undefined. */
-  check(name: string): Promise<{ version: string; needsReinstall?: boolean } | undefined>;
+  /**
+   * The registry's newer version (the pinned one, where it is downloaded from, its repository link,
+   * and whether it needs a reinstall for new settings), or undefined.
+   */
+  check(name: string): Promise<UpdateInfo | undefined>;
   apply(name: string, version: string): Promise<unknown>;
+}
+
+export interface UpdateInfo {
+  version: string;
+  from: string;
+  source: "npm" | "PyPI";
+  repository?: string;
+  needsReinstall?: boolean;
 }
 
 export interface McpViewProps {
@@ -69,7 +82,9 @@ export function McpView({ control, browse, updates, onClose, onNotice, width = 8
   const at = found >= 0 ? found : 0;
   const cur = shown[at];
   /** The newer registry version for the server whose details are open. */
-  const [update, setUpdate] = useState<{ name: string; version: string; needsReinstall?: boolean } | undefined>(undefined);
+  const [update, setUpdate] = useState<({ name: string } & UpdateInfo) | undefined>(undefined);
+  /** The update waiting for y/n (new code runs with your settings and secrets: the install warning again). */
+  const [confirmUpdate, setConfirmUpdate] = useState<({ name: string } & UpdateInfo) | undefined>(undefined);
   const detailName = detail && cur?.origin === "settings" ? cur.name : undefined;
   useEffect(() => {
     setUpdate(undefined);
@@ -122,6 +137,16 @@ export function McpView({ control, browse, updates, onClose, onNotice, width = 8
   };
 
   useKeys((k) => {
+    if (confirmUpdate !== undefined) {
+      // Only `y` updates; anything else (n, Enter, Esc) cancels: the default is No.
+      const o = confirmUpdate;
+      setConfirmUpdate(undefined);
+      if (k.kind === "text" && !k.paste && k.text.toLowerCase() === "y" && updates) {
+        act("Updating", () => updates.apply(o.name, o.version), `Updated ${clean(o.name)} to ${clean(o.version)}.`, o.name);
+        setUpdate(undefined);
+      } else setMessage({ text: `Update of ${clean(o.name)} cancelled.`, tone: "info" });
+      return;
+    }
     if (confirm !== undefined) {
       if (k.kind === "text" && !k.paste && k.text.toLowerCase() === "y") {
         const n = confirm;
@@ -160,9 +185,8 @@ export function McpView({ control, browse, updates, onClose, onNotice, width = 8
       if (k.text === "/") setFiltering(true);
       else if (c === "b" && browse) browse();
       else if (c === "u" && offer && !offer.needsReinstall && updates) {
-        const o = offer;
-        act("Updating", () => updates.apply(o.name, o.version), `Updated ${clean(o.name)} to ${clean(o.version)}.`, o.name);
-        setUpdate(undefined);
+        setMessage(undefined);
+        setConfirmUpdate(offer);
       }
       else if (cur && (c === "r" || c === "s" || c === "d")) {
         if (cur.origin === "desktop") return setMessage({ text: `${DESKTOP_NOTICE}.`, tone: "warn" });
@@ -218,7 +242,13 @@ export function McpView({ control, browse, updates, onClose, onNotice, width = 8
     if (cur?.origin === "desktop") lines.push([seg(`  ${DESKTOP_NOTICE}.`, { dim: true })]);
   }
 
-  if (confirm !== undefined) lines.push([statusMark("warn", g), seg(truncate(`Remove "${clean(confirm)}" from your settings? y/n`, width - 2, g.ellipsis), { role: "warning" })]);
+  if (confirmUpdate !== undefined) {
+    const o = confirmUpdate;
+    lines.push([statusMark("warn", g), seg(truncate(`Update ${clean(o.name)} from ${clean(o.from)} to ${clean(o.version)}?`, width - 2, g.ellipsis), { role: "warning", bold: true })]);
+    for (const r of wrapLine([seg(installWarning(o.source), { role: "warning" })], room - 2)) lines.push([seg("  "), ...r]);
+    lines.push([seg(truncate(`  ${o.repository ? clean(o.repository) : "No repository link given."}`, room, g.ellipsis), { dim: !o.repository })]);
+    lines.push([seg("  y update · n cancel (default)", { dim: true })]);
+  } else if (confirm !== undefined) lines.push([statusMark("warn", g), seg(truncate(`Remove "${clean(confirm)}" from your settings? y/n`, width - 2, g.ellipsis), { role: "warning" })]);
   else if (message) {
     const t = truncate(clean(message.text).replace(/\n/g, " "), width - 2, g.ellipsis);
     lines.push(

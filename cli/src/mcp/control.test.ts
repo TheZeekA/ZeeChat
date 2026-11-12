@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -340,6 +340,24 @@ describe("McpControl", () => {
       expect(c.list().map((s) => s.name)).toEqual(["Desk", "b"]);
       expect(mcpToolsFor("settings:a")).toEqual([]);
       expect(status(c, "b")?.state).toBe("running");
+    });
+
+    it("remove deletes the removed entry's {secret:} credentials (best effort), only after the file is written", async () => {
+      await writeUser('{ "mcp": { "servers": { "a": { "command": ["a.exe"], "env": { "K": "{secret:K}", "J": "{secret:J}", "P": "plain" } }, "b": { "command": ["b.exe"], "env": { "Z": "{secret:Z}" } } } } }');
+      const deleted: string[] = [];
+      const deleteSecret = vi.fn(async (server: string, name: string) => {
+        deleted.push(`${server}:${name}`);
+        if (name === "K") throw new Error("Credential Manager said no");
+      });
+      const c = control({ servers: { a: { command: ["a.exe"] }, b: { command: ["b.exe"] } } }, { deleteSecret });
+      await c.remove("a");
+      expect(deleted).toEqual(["a:K", "a:J"]);
+      expect(await userJson()).toEqual({ mcp: { servers: { b: { command: ["b.exe"], env: { Z: "{secret:Z}" } } } } });
+      // A server that isn't in your file: refused before anything, no secret touched.
+      deleteSecret.mockClear();
+      await writeUser("{}");
+      await expect(c.remove("b")).rejects.toThrow(/isn't in your settings file/);
+      expect(deleteSecret).not.toHaveBeenCalled();
     });
 
     it("a desktop server is hidden and shown again through mcp.disabled", async () => {

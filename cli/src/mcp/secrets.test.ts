@@ -39,15 +39,17 @@ describe("resolveSecretEnv", () => {
         asked.push(k);
         return store[k] ?? null;
       }),
-    ).rejects.toThrow("Missing secret TOKEN; set it in /mcp");
+    ).rejects.toThrow("Missing secret TOKEN; remove and reinstall the server in /mcp, or add the Windows credential zeechat-cli-mcp:other:TOKEN");
     expect(asked).toEqual(["zeechat-cli-mcp:other:TOKEN"]);
   });
 
   it("a missing or empty secret is a MissingSecretError naming the variable", async () => {
     const e = await resolveSecretEnv("gh", { X: "{secret:NOPE}" }, get).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(MissingSecretError);
-    expect((e as Error).message).toBe("Missing secret NOPE; set it in /mcp");
-    await expect(resolveSecretEnv("gh", { X: "{secret:EMPTY}" }, async () => "")).rejects.toThrow("Missing secret EMPTY; set it in /mcp");
+    expect((e as Error).message).toBe("Missing secret NOPE; remove and reinstall the server in /mcp, or add the Windows credential zeechat-cli-mcp:gh:NOPE");
+    await expect(resolveSecretEnv("GH", { X: "{secret:EMPTY}" }, async () => "")).rejects.toThrow(
+      "Missing secret EMPTY; remove and reinstall the server in /mcp, or add the Windows credential zeechat-cli-mcp:gh:EMPTY",
+    );
   });
 
   it("an env without placeholders never reads the store", async () => {

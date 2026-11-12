@@ -713,6 +713,32 @@ describe("GitHub links", () => {
     expect(fs.readdirSync(skillsDir).sort()).toEqual(["my-skill", "pdf", "xlsx"]);
     await expect(inst.install("https://github.com/acme/tools/tree/main/skills/missing")).rejects.toThrow(/has no folder/);
   });
+
+  it("a sha link to anthropics/skills is official only when GitHub's compare says identical or behind the default branch", async () => {
+    const repo: FakeRepo = { owner: "anthropics", repo: "skills", defaultBranch: "main", refs: { main: C1 }, commits: { [C2]: { files: { "skills/xlsx/SKILL.md": skillMd("xlsx") } } } };
+    const gh = fakeGitHub([repo]);
+    const inst = installer(gh);
+    const compare = `https://api.github.com/repos/anthropics/skills/compare/main...${C2}?per_page=1`;
+    const link = `https://github.com/anthropics/skills/tree/${C2}/skills/xlsx`;
+    const cases: [GitHubResponse, "official" | "community"][] = [
+      [json({ status: "identical" }), "official"],
+      [json({ status: "behind" }), "official"],
+      [json({ status: "diverged" }), "community"],
+      [json({ status: "ahead" }), "community"],
+      [notFound(), "community"],
+    ];
+    for (const [answer, badge] of cases) {
+      gh.calls.length = 0;
+      gh.setOverride((url) => (url.startsWith("https://api.github.com/repos/anthropics/skills/compare/") ? answer : undefined));
+      const t = await inst.resolveLink(link);
+      expect(t.badge, JSON.stringify(answer.status)).toBe(badge);
+      expect(gh.calls.map((c) => c.url)).toEqual(["https://api.github.com/repos/anthropics/skills", compare]);
+    }
+    // The installed record keeps "community" (a target handed back is never upgraded).
+    gh.setOverride((url) => (url.startsWith("https://api.github.com/repos/anthropics/skills/compare/") ? json({ status: "diverged" }) : undefined));
+    expect((await inst.install(link)).record.badge).toBe("community");
+    expect((await inst.preview(await inst.resolveLink(link))).target.badge).toBe("community");
+  });
 });
 
 describe("preview", () => {
@@ -1040,6 +1066,27 @@ describe("backups after a double fault", () => {
     expect(installer(gh).installed()).toEqual({});
     await later(gh);
     expect(fs.readdirSync(skillsDir)).toEqual(["other"]);
+  });
+
+  it("remove whose record can't be saved keeps the backup (the record still lists the skill); removing again clears both", async () => {
+    const gh = await doubleFault();
+    const inst = installer(gh, { rename: async (a, b) => (b === recordFile ? busy() : fs.promises.rename(a, b)) });
+    await expect(inst.remove("pdf")).rejects.toThrow(/was removed, but skills.json couldn't be updated/);
+    expect(olds()).toHaveLength(1);
+    expect(Object.keys(inst.installed())).toEqual(["pdf"]);
+    clock += 2 * 60 * 1000;
+    await installer(gh).remove("pdf");
+    expect(fs.readdirSync(skillsDir)).toEqual([]);
+    expect(installer(gh).installed()).toEqual({});
+  });
+
+  it("while skills.json is corrupt (records unknown) a backup is never deleted", async () => {
+    const gh = await doubleFault();
+    fs.rmSync(final(), { recursive: true });
+    fs.writeFileSync(recordFile, "{ not json");
+    const r = await later(gh);
+    expect(r.warnings.join()).toMatch(/skills.json couldn't be read/);
+    expect(olds()).toHaveLength(1);
   });
 
   it("a backup with no record isn't restored (deleted instead)", async () => {

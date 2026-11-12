@@ -60,7 +60,7 @@ export interface SkillsBackend {
   /** Settings `skills.disabled` in effect now. */
   disabled(): readonly string[] | undefined;
   /** Writes `skills.disabled` in the user's settings file and takes it into the session's settings. */
-  setEnabled(name: string, on: boolean): Promise<void>;
+  setEnabled(name: string, on: boolean): Promise<string | undefined | void>;
 }
 
 export interface SkillsViewProps {
@@ -403,7 +403,10 @@ export function SkillsView({ backend, active = true, onClose, onNotice, width = 
     run(
       undefined,
       () => backend.setEnabled(row.name, on),
-      () => setMessage({ text: `${on ? "Turned on" : "Turned off"} "${n}". ${SKILL_CHANGE_NOTICE}`, tone: "info" }),
+      (note) =>
+        note
+          ? setMessage({ text: `Turned on "${n}" in your settings, but it is ${one(note, 300)}.`, tone: "warn" })
+          : setMessage({ text: `${on ? "Turned on" : "Turned off"} "${n}". ${SKILL_CHANGE_NOTICE}`, tone: "info" }),
       (e) => setMessage({ text: `Couldn't turn "${n}" ${on ? "on" : "off"}: ${errText(e)}`, tone: "error" }),
       { ok: () => `Turned ${on ? "on" : "off"} "${n}".`, fail: `Couldn't turn "${n}" ${on ? "on" : "off"}` },
     );
