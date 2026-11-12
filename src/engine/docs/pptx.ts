@@ -43,6 +43,21 @@ async function pngDataUrl(raw: string): Promise<string> {
   return "data:image/png;base64," + bytesToBase64(await svgToPng(svg));
 }
 
+const TABLE_ROW_H = 0.45;
+
+/**
+ * pptxgenjs sizes the table grid from the first row only, so a ragged table makes PowerPoint ask to
+ * repair the file. Every row is padded to the widest; an empty table or row is refused.
+ */
+function squareTable(table: string[][], slideNo: number): string[][] {
+  if (!table.length) throw new Error(`slide ${slideNo} (table) needs at least one row`);
+  table.forEach((r, i) => {
+    if (!r.length) throw new Error(`slide ${slideNo} (table): table row ${i + 1} is empty`);
+  });
+  const width = Math.max(...table.map((r) => r.length));
+  return table.map((r) => (r.length < width ? [...r, ...Array<string>(width - r.length).fill("")] : r));
+}
+
 function bulletRuns(items: string[]) {
   return items.map((t) => ({ text: t, options: { bullet: true, breakLine: true } }));
 }
@@ -53,7 +68,8 @@ export async function renderPptx(deck: DeckSpec, loadImage: ImageLoader): Promis
   pres.layout = "LAYOUT_16x9"; // 13.333 x 7.5 in
   pres.title = deck.title;
 
-  for (const s of deck.slides) {
+  for (const [i, s] of deck.slides.entries()) {
+    const n = i + 1;
     const slide = pres.addSlide();
     const text = { fontFace: FONT, color: INK };
     if (s.layout === "title") {
@@ -73,17 +89,32 @@ export async function renderPptx(deck: DeckSpec, loadImage: ImageLoader): Promis
         if (s.bullets?.length) slide.addText(bulletRuns(s.bullets), { ...col, x: MARGIN });
         if (s.right?.length) slide.addText(bulletRuns(s.right), { ...col, x: MARGIN + colW + 0.4 });
       } else if (s.layout === "table") {
-        if (s.table?.length) {
-          const rows = s.table.map((r, i) =>
-            r.map((c) => ({
-              text: c,
-              options: i === 0
-                ? { bold: true, color: "FFFFFF", fill: { color: ACCENT } }
-                : { color: INK },
-            })),
-          );
-          slide.addTable(rows, { ...body, fontFace: FONT, fontSize: 16, border: { type: "solid", pt: 0.75, color: "CBD2D9" }, valign: "middle" });
-        }
+        const table = squareTable(s.table ?? [], n);
+        const cols = table[0].length;
+        const rows = table.map((r, i) =>
+          r.map((c) => ({
+            text: c,
+            options: i === 0 ? { bold: true, color: "FFFFFF", fill: { color: ACCENT } } : { color: INK },
+          })),
+        );
+        // No `h`: pptxgenjs would spread it over the rows (very tall rows, the last one cut off).
+        // Rows start at TABLE_ROW_H and grow with their text; a table taller than the slide
+        // continues on new slides with its header row repeated.
+        const fontSize = cols > 6 ? 12 : cols > 4 ? 14 : 16;
+        slide.addTable(rows, {
+          x: body.x,
+          y: body.y,
+          w: body.w,
+          rowH: TABLE_ROW_H,
+          fontFace: FONT,
+          fontSize,
+          border: { type: "solid", pt: 0.75, color: "CBD2D9" },
+          valign: "middle",
+          autoPage: true,
+          autoPageRepeatHeader: true,
+          autoPageHeaderRows: 1,
+          autoPageSlideStartY: body.y,
+        });
       } else if (s.layout === "image") {
         if (!s.image) throw new Error(`slide "${s.title}": image layout needs an image path`);
         const { data } = await loadImage(s.image);
