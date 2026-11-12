@@ -8,6 +8,7 @@ import { useSettings } from "../../stores/settings";
 import { cn } from "../../lib/cn";
 import { BranchNav, DeleteBranchDialog } from "./BranchNav";
 import { ErrorBanner } from "./ErrorBanner";
+import { FileToolCard } from "./FileToolCard";
 import { Markdown } from "./Markdown";
 import { MessageActions, PinnedBadge } from "./MessageActions";
 import { MessageStats } from "./MessageStats";
@@ -117,6 +118,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               if (!showReasoning) return null;
               return <ReasoningBlock key={i} text={p.text} durationMs={p.durationMs} streaming={streaming && i === message.parts.length - 1} />;
             case "tool_call":
+              if ((p.name === "create_file" || p.name === "edit_file") && p.status === "done") return <FileToolCard key={p.id || i} part={p} />;
               return <ToolCallCard key={p.id || i} part={p} />;
             case "text":
               if (tokenView) {
