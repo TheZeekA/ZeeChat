@@ -108,8 +108,11 @@ test("Tools popover edits the new chat's tools (not the defaults) and reports mo
   await waitFor(() => expect(useChat.getState().draft.params).toBeUndefined());
 
   fireEvent.click(screen.getByRole("switch", { name: /calculator/i }));
+  fireEvent.click(screen.getByRole("switch", { name: /workspace files/i }));
+  await waitFor(() => expect(useChat.getState().draft.params?.tools).toEqual({ calculator: false, workspace: false }));
   fireEvent.click(await screen.findByRole("button", { name: /save as default/i }));
   await waitFor(() => expect(useSettings.getState().settings.tools.calculator.enabled).toBe(false));
+  expect(useSettings.getState().settings.tools.workspace.enabled).toBe(false);
   expect(useChat.getState().draft.params).toBeUndefined();
 
   await useSettings.getState().update({ defaultModelId: "m-plain" });
@@ -131,7 +134,7 @@ test("Tools popover edits an open chat's params and can reset them", async () =>
 });
 
 test("Tools popover warns when a local model gets more than 12 tools", async () => {
-  const extra = Array.from({ length: 9 }, (_, i) => ({
+  const extra = Array.from({ length: 5 }, (_, i) => ({
     mcpServerId: "big",
     definition: { name: `mcp__big__t${i}`, description: "tool", parameters: { type: "object" } },
     run: async () => "",
