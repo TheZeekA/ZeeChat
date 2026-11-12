@@ -1940,7 +1940,7 @@ For every other source (and for any link outside `anthropics/skills`):
 
 > Community skill, not checked by ZeeChat or Anthropic. It changes how the AI works and can include scripts; the AI asks before running any of them.
 
-Only `anthropics/skills` is marked `official`; the mark is decided by ZeeChat from where the skill came from, not by what the skill says about itself. A link to an exact commit of `anthropics/skills` (`…/tree/<commit sha>/…`) is `official` only when GitHub says that commit is on the repository's default branch (or is its tip); GitHub also serves commits from forks under that address, so any other answer, or no answer, makes it `community`.
+Only `anthropics/skills` is marked `official`; the mark is decided by ZeeChat from where the skill came from, not by what the skill says about itself. A link to `anthropics/skills` at anything other than its default branch (an exact or short commit, another branch, a tag, `pull/…/head`), and an update that follows such a link, is `official` only when GitHub says that commit is on the repository's default branch (or is its tip); GitHub also serves commits from forks under that address, so any other answer, or no answer, makes it `community`.
 
 **Updating.** `u` shows what changed: files added, removed and changed upstream, and any files **you** edited, deleted or added in the folder yourself (marked *changed locally, will be replaced*). The same warning as an install is shown, and `y` applies it; `n` or Enter cancels. An update replaces the whole folder, so keep your own changes elsewhere. A skill that wasn't installed from GitHub (hand-made or project) can't be updated here.
 

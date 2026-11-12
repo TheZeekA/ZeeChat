@@ -739,6 +739,46 @@ describe("GitHub links", () => {
     expect((await inst.install(link)).record.badge).toBe("community");
     expect((await inst.preview(await inst.resolveLink(link))).target.badge).toBe("community");
   });
+
+  it("any ref link to anthropics/skills (pull/N/head, a short sha) is official only on a compare of identical/behind; the default branch needs no compare", async () => {
+    const files = { "skills/xlsx/SKILL.md": skillMd("xlsx") };
+    const repo: FakeRepo = { owner: "anthropics", repo: "skills", defaultBranch: "main", refs: { main: C1, "pull/123/head": C2, abc1234: C2 }, commits: { [C1]: { files }, [C2]: { files } } };
+    const gh = fakeGitHub([repo]);
+    const inst = installer(gh);
+    const compares = () => gh.calls.filter((c) => c.url.includes("/compare/")).map((c) => c.url);
+    let answer: GitHubResponse = json({ status: "diverged" });
+    gh.setOverride((url) => (url.includes("/compare/") ? answer : undefined));
+    const cases: [string, GitHubResponse, "official" | "community"][] = [
+      ["pull/123/head", json({ status: "diverged" }), "community"],
+      ["pull/123/head", json({ status: "ahead" }), "community"],
+      ["abc1234", json({ status: "ahead" }), "community"],
+      ["abc1234", notFound(), "community"],
+      ["abc1234", json({ status: "identical" }), "official"],
+      ["abc1234", json({ status: "behind" }), "official"],
+    ];
+    for (const [ref, a, badge] of cases) {
+      gh.calls.length = 0;
+      answer = a;
+      const t = await inst.resolveLink(`https://github.com/anthropics/skills/tree/${ref}/skills/xlsx`);
+      expect(t.badge, `${ref} ${a.status}`).toBe(badge);
+      expect(compares()).toEqual([`https://api.github.com/repos/anthropics/skills/compare/main...${C2}?per_page=1`]);
+    }
+    gh.calls.length = 0;
+    const main = await inst.resolveLink("https://github.com/anthropics/skills/tree/main/skills/xlsx");
+    expect(main.badge).toBe("official");
+    expect(compares()).toEqual([]);
+
+    // An update that follows a recorded non-default ref is checked the same way.
+    answer = json({ status: "identical" });
+    await inst.install(`https://github.com/anthropics/skills/tree/abc1234/skills/xlsx`);
+    expect(inst.installed().xlsx.badge).toBe("official");
+    repo.refs.abc1234 = C1;
+    answer = json({ status: "diverged" });
+    gh.calls.length = 0;
+    const plan = await inst.planUpdate("xlsx");
+    expect(plan.target.badge).toBe("community");
+    expect(compares()).toEqual([`https://api.github.com/repos/anthropics/skills/compare/main...${C1}?per_page=1`]);
+  });
 });
 
 describe("preview", () => {
