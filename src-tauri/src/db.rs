@@ -237,7 +237,7 @@ fn import_project(c: &Connection, name: &str, created: &mut Vec<String>) -> AppR
     let Ok(base) = crate::workspace::sanitize_name(name) else { return Ok(None) };
     let mut folder = base.clone();
     let mut n = 2;
-    while c.query_row("SELECT 1 FROM projects WHERE folder = ?1", [&folder], |_| Ok(())).optional()?.is_some() {
+    while c.query_row("SELECT 1 FROM projects WHERE folder = ?1 COLLATE NOCASE", [&folder], |_| Ok(())).optional()?.is_some() {
         folder = format!("{base} ({n})");
         n += 1;
     }
@@ -904,12 +904,18 @@ pub async fn import_conversations(app: tauri::AppHandle, db: State<'_, Db>, path
         .await
         .map_err(|e| AppError::io(e.to_string()))??;
     let (count, folders) = db.import_bundle(&json)?;
-    // Imported projects need their folders; the rows exist already, so a failure here is reported
-    // but the chats stay (the project page offers "Recreate folder").
+    // The import is committed, so folder creation is best-effort: a failure is logged and the
+    // project page offers "Recreate folder".
     if !folders.is_empty() {
-        let root = crate::workspace::workspace_root(&app)?;
-        for f in folders {
-            std::fs::create_dir_all(root.join(f))?;
+        match crate::workspace::workspace_root(&app) {
+            Ok(root) => {
+                for f in folders {
+                    if let Err(e) = std::fs::create_dir_all(root.join(&f)) {
+                        eprintln!("import: could not create project folder {f}: {e}");
+                    }
+                }
+            }
+            Err(e) => eprintln!("import: could not open the Workspace root: {e}"),
         }
     }
     Ok(count)
@@ -1052,6 +1058,14 @@ mod tests {
             .with(|c| Ok(c.query_row("SELECT name, folder FROM projects WHERE id = ?1", [&pid], |r| Ok((r.get(0)?, r.get(1)?)))?))
             .unwrap();
         assert_eq!((name.as_str(), folder.as_str()), ("Acme: Q3", "Acme- Q3"));
+    }
+
+    #[test]
+    fn import_of_a_project_name_that_cannot_make_a_folder_has_no_project() {
+        let db = Db::open_in_memory().unwrap();
+        let (n, folders) = db.import_bundle(&bundle(2, Some("..."), None)).unwrap();
+        assert_eq!((n, folders.len()), (1, 0));
+        assert_eq!(db.get_conversation("c").unwrap().project_id, None);
     }
 
     #[test]

@@ -33,6 +33,16 @@ test("Import… imports the chosen export and reloads the chat list", async () =
   expect(useProjects.getState().load).toHaveBeenCalled();
 });
 
+test("a failed import still reloads chats and projects", async () => {
+  vi.mocked(open).mockResolvedValueOnce("C:/x.json");
+  vi.mocked(db.importConversations).mockRejectedValueOnce({ kind: "io", message: "late failure" });
+  render(<DataTab />);
+  fireEvent.click(screen.getByRole("button", { name: /import/i }));
+  expect(await screen.findByText("late failure")).toBeInTheDocument();
+  expect(useConversations.getState().load).toHaveBeenCalled();
+  expect(useProjects.getState().load).toHaveBeenCalled();
+});
+
 test("cancelling the file picker does nothing; a bad file shows the reason", async () => {
   vi.mocked(open).mockResolvedValueOnce(null);
   render(<DataTab />);
