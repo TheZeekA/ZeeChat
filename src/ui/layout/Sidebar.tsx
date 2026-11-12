@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, PanelLeft, Search, Settings, SquarePen } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderOpen, PanelLeft, Search, Settings, SquarePen } from "lucide-react";
 import { groupConversations } from "../../lib/dates";
 import { useChat } from "../../stores/chat";
 import { useConversations } from "../../stores/conversations";
@@ -50,6 +50,21 @@ export function Sidebar({ onExport }: SidebarProps) {
               </Button>
             </Tooltip>
           </div>
+        </div>
+
+        <div className="px-2 pt-1">
+          <button
+            type="button"
+            aria-current={ui.view === "workspace" ? "page" : undefined}
+            onClick={() => ui.openWorkspace()}
+            className={cn(
+              "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-primary transition-colors",
+              ui.view === "workspace" ? "bg-active" : "hover:bg-hover",
+            )}
+          >
+            <FolderOpen className="h-4 w-4" />
+            Workspace
+          </button>
         </div>
 
         <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label="Chat history">
