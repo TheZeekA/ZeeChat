@@ -27,6 +27,9 @@ pub struct Conversation {
     /// never writes it (a stale copy must not move the branch); use `set_active_leaf`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_leaf_id: Option<String>,
+    /// Project this chat belongs to (schema v6); project chats stay out of the sidebar history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -174,7 +177,7 @@ CREATE TABLE conversation_kbs (
 );
 "#;
 
-/// v5: notebooks (raw-completion documents; the Rust module was removed; Task 2 drops this table). `params` is GenParams JSON.
+/// v5: notebooks (raw-completion documents; the Rust module was removed; a later migration (v6) drops this table). `params` is GenParams JSON.
 const SCHEMA_V5: &str = r#"
 CREATE TABLE notebooks (
   id TEXT PRIMARY KEY,
@@ -187,6 +190,38 @@ CREATE TABLE notebooks (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX idx_notebooks_updated ON notebooks(updated_at);
+"#;
+
+/// v6: Workspace and Projects. Drops the unused notebooks table (v5). `workspace_files` is only an
+/// index of files on disk; `rel_path` is `/`-separated and relative to the Workspace root.
+const SCHEMA_V6: &str = r#"
+DROP INDEX IF EXISTS idx_notebooks_updated;
+DROP TABLE IF EXISTS notebooks;
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  folder TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE workspace_files (
+  id TEXT PRIMARY KEY,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL,
+  format TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL,
+  rendered_hash TEXT,
+  ext_modified INTEGER NOT NULL DEFAULT 0,
+  conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+  origin TEXT NOT NULL,
+  source TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+ALTER TABLE conversations ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+CREATE INDEX idx_conversations_project ON conversations(project_id);
 "#;
 
 impl Db {
@@ -292,9 +327,9 @@ impl Db {
     pub fn create_conversation(&self, conv: Conversation) -> AppResult<()> {
         self.tx(|c| {
             c.execute(
-                "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived, json_text(&conv.params)],
+                "INSERT INTO conversations (id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params, project_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived, json_text(&conv.params), conv.project_id],
             )?;
             c.execute(
                 "INSERT INTO conversations_fts (conversation_id, title) VALUES (?1, ?2)",
@@ -308,8 +343,8 @@ impl Db {
         self.tx(|c| {
             let n = c.execute(
                 "UPDATE conversations SET title = ?2, created_at = ?3, updated_at = ?4, provider_id = ?5, model_id = ?6, \
-                 system_prompt = ?7, pinned = ?8, archived = ?9, params = ?10 WHERE id = ?1",
-                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived, json_text(&conv.params)],
+                 system_prompt = ?7, pinned = ?8, archived = ?9, params = ?10, project_id = ?11 WHERE id = ?1",
+                params![conv.id, conv.title, conv.created_at, conv.updated_at, conv.provider_id, conv.model_id, conv.system_prompt, conv.pinned, conv.archived, json_text(&conv.params), conv.project_id],
             )?;
             if n == 0 {
                 return Err(AppError::Db { message: format!("conversation {} not found", conv.id) });
@@ -646,7 +681,7 @@ impl Db {
 
 /// Brings the schema up to date, one `PRAGMA user_version` step at a time. Each step runs in a
 /// transaction together with its version bump, so a failed step leaves the database untouched.
-const SCHEMA_STEPS: [&str; 5] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
+const SCHEMA_STEPS: [&str; 6] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6];
 
 /// Fails with a clear message when the file was written by a newer ZeeChat (after a downgrade);
 /// returns the current `user_version` otherwise.
@@ -680,7 +715,7 @@ fn migrate(conn: &Connection) -> AppResult<()> {
 }
 
 const CONVERSATION_COLS: &str =
-    "id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params, active_leaf_id";
+    "id, title, created_at, updated_at, provider_id, model_id, system_prompt, pinned, archived, params, active_leaf_id, project_id";
 
 /// JSON column value; `None` and JSON null both store SQL NULL.
 fn json_text(v: &Option<Value>) -> Option<String> {
@@ -700,6 +735,7 @@ fn row_to_conversation(r: &rusqlite::Row) -> rusqlite::Result<Conversation> {
         archived: r.get(8)?,
         params: r.get::<_, Option<String>>(9)?.and_then(|s| serde_json::from_str(&s).ok()),
         active_leaf_id: r.get(10)?,
+        project_id: r.get(11)?,
     })
 }
 
@@ -877,6 +913,7 @@ mod tests {
             archived: false,
             params: None,
             active_leaf_id: None,
+            project_id: None,
         }
     }
 
@@ -1022,7 +1059,7 @@ mod tests {
     #[test]
     fn fresh_database_is_at_latest_version() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
     }
 
     #[test]
@@ -1044,7 +1081,7 @@ mod tests {
         .unwrap();
 
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
         let old = db.get_conversation("old").unwrap();
         assert_eq!(old.title, "Old chat");
         assert_eq!(old.system_prompt.as_deref(), Some("be terse"));
@@ -1063,7 +1100,7 @@ mod tests {
         // re-opening an up-to-date database is a no-op
         let conn = db.0.into_inner().unwrap();
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
         assert_eq!(db.list_conversations(true).unwrap().len(), 1);
     }
 
@@ -1076,7 +1113,7 @@ mod tests {
         )
         .unwrap();
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
         assert_eq!(db.get_conversation("a").unwrap().title, "A");
         let kb = db.kb_create("Docs", "p", "e", false).unwrap();
         db.kb_conversation_set("a", &[kb.id.clone()]).unwrap();
@@ -1088,8 +1125,18 @@ mod tests {
         assert_eq!(db.kb_list(false).unwrap().len(), 1);
     }
 
+    fn table_exists(db: &Db, name: &str) -> bool {
+        let n: i64 = db
+            .0
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get(0))
+            .unwrap();
+        n == 1
+    }
+
     #[test]
-    fn migrates_v4_database_to_notebooks_keeping_data() {
+    fn migrates_v4_database_to_v6() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&format!("{SCHEMA_V1}{SCHEMA_V2}{SCHEMA_V3}{SCHEMA_V4}PRAGMA user_version = 4;")).unwrap();
         conn.execute_batch(
@@ -1097,10 +1144,39 @@ mod tests {
         )
         .unwrap();
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
         assert_eq!(db.get_conversation("a").unwrap().title, "A");
-        let notebooks: i64 = db.0.lock().unwrap().query_row("SELECT COUNT(*) FROM notebooks", [], |r| r.get(0)).unwrap();
-        assert_eq!(notebooks, 0);
+        assert!(table_exists(&db, "projects"));
+        assert!(!table_exists(&db, "notebooks"));
+    }
+
+    #[test]
+    fn migrates_v5_database_to_v6_dropping_notebooks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!("{SCHEMA_V1}{SCHEMA_V2}{SCHEMA_V3}{SCHEMA_V4}{SCHEMA_V5}PRAGMA user_version = 5;")).unwrap();
+        conn.execute_batch("INSERT INTO notebooks (id, title, created_at, updated_at) VALUES ('n', 'N', 1, 1);").unwrap();
+        let db = Db::init(conn).unwrap();
+        assert_eq!(user_version(&db), 6);
+        assert!(!table_exists(&db, "notebooks"));
+        assert!(table_exists(&db, "projects"));
+        assert!(table_exists(&db, "workspace_files"));
+    }
+
+    #[test]
+    fn conversation_project_id_round_trips() {
+        let db = Db::open_in_memory().unwrap();
+        db.0.lock()
+            .unwrap()
+            .execute("INSERT INTO projects (id, name, folder, created_at, updated_at) VALUES ('pr', 'P', 'P', 1, 1)", [])
+            .unwrap();
+        let mut c = conv("c1");
+        c.project_id = Some("pr".into());
+        db.create_conversation(c).unwrap();
+        let mut got = db.get_conversation("c1").unwrap();
+        assert_eq!(got.project_id.as_deref(), Some("pr"));
+        got.project_id = None;
+        db.update_conversation(got).unwrap();
+        assert_eq!(db.get_conversation("c1").unwrap().project_id, None);
     }
 
     fn child(id: &str, conv: &str, parent: Option<&str>, at: i64) -> Message {
@@ -1125,7 +1201,7 @@ mod tests {
         .unwrap();
 
         let db = Db::init(conn).unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
         let parents: Vec<(String, Option<String>)> =
             db.list_messages("a").unwrap().into_iter().map(|m| (m.id, m.parent_id)).collect();
         assert_eq!(
