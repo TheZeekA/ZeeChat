@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { unzipSync } from "fflate";
 import { formatOf, render } from "./index";
 import { setRasterizer } from "./image";
+import { stubDom } from "./test-dom";
 
 describe("formatOf", () => {
   it("lets format override the name", () => {
@@ -51,6 +52,7 @@ describe("render", () => {
   });
   it("svg and png carry the cleaned svg", async () => {
     const svg = "<svg><script>x</script><rect/></svg>";
+    stubDom();
     const s = await render("svg", { title: "t", content: svg });
     expect(s.source).not.toContain("script");
     expect(new TextDecoder().decode(s.bytes)).toBe(s.source);
