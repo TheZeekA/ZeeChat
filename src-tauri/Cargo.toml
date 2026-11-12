@@ -50,6 +50,7 @@ ignore = "0.4"
 globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
