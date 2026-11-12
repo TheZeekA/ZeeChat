@@ -33,7 +33,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { cleanText, DESCRIPTION_MAX, NAME_MAX, parseFrontMatter } from "./load";
-import { GitHubClient, GitHubRateLimitError, rateLimitMessage, type GitHubTransport } from "./github";
+import { clampResetAt, GitHubAuthError, GitHubClient, GitHubRateLimitError, rateLimitMessage, type GitHubTransport } from "./github";
 
 export const INDEX_VERSION = 1;
 export const INDEX_TTL_MS = 24 * 60 * 60 * 1000;
@@ -231,7 +231,7 @@ function entryFromCache(v: unknown, src: SourceSpec): IndexEntry | undefined {
   if (!isObj(v)) return undefined;
   const { name, description, path: dir, commit, sha, licence } = v;
   if (typeof name !== "string" || typeof dir !== "string" || typeof commit !== "string" || typeof sha !== "string") return undefined;
-  if (!SHA.test(commit) || !/^[0-9a-f]{40,64}$/.test(sha) || dir.length > PATH_MAX || !safeRepoPath(dir === "" ? "SKILL.md" : `${dir}/SKILL.md`)) return undefined;
+  if (!SHA.test(commit) || !/^[0-9a-f]{40,64}$/.test(sha) || dir.length > PATH_MAX || !safeRepoPath(dir === "" ? "SKILL.md" : `${dir}/SKILL.md`) || (dir === "" && !safeSegment(src.repo))) return undefined;
   const n = cleanText(name, NAME_MAX);
   if (!n) return undefined;
   const tags = Array.isArray(v.tags) ? v.tags.filter((t): t is string => typeof t === "string").slice(0, TAGS_MAX).map((t) => cleanText(t, TAG_MAX)).filter(Boolean) : [];
@@ -252,10 +252,24 @@ function entryFromCache(v: unknown, src: SourceSpec): IndexEntry | undefined {
   };
 }
 
-/** A repository path to a SKILL.md that is safe to name: relative, no `.`/`..`, no backslashes or control characters. */
+const RESERVED_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i;
+
+/** A path segment usable as a Windows folder name: no `.`/`..`, invalid or invisible characters, trailing dot/space, reserved names. */
+export function safeSegment(seg: string): boolean {
+  return (
+    seg !== "" &&
+    seg !== "." &&
+    seg !== ".." &&
+    !/[\\:*?<>|"\p{Cc}\p{Cf}]/u.test(seg) &&
+    !/[. ]$/.test(seg) &&
+    !RESERVED_NAME.test(seg)
+  );
+}
+
+/** A repository path to a SKILL.md that is safe to name: relative, every segment a safe Windows name. */
 function safeRepoPath(p: string): boolean {
-  if (p.length > PATH_MAX || p.startsWith("/") || /[\\\p{Cc}]/u.test(p)) return false;
-  return p.split("/").every((seg) => seg !== "" && seg !== "." && seg !== ".." && !/^[A-Za-z]:$/.test(seg));
+  if (p.length > PATH_MAX || p.startsWith("/")) return false;
+  return p.split("/").every(safeSegment);
 }
 
 /** Reads the cache file; undefined (rebuild) when missing, corrupt, too big or of another version. */
@@ -301,8 +315,8 @@ type Rename = (from: string, to: string) => Promise<void>;
 export async function writeIndexFile(file: string, data: IndexFile, rename: Rename = (a, b) => fsp.rename(a, b)): Promise<void> {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  await fsp.writeFile(tmp, JSON.stringify(data), { flag: "wx" });
   try {
+    await fsp.writeFile(tmp, JSON.stringify(data), { flag: "wx" });
     await rename(tmp, file);
   } catch (e) {
     await fsp.rm(tmp, { force: true }).catch(() => {});
@@ -330,6 +344,15 @@ export interface SkillIndexOptions {
 }
 
 class SourceFailed extends Error {}
+
+interface RefreshState {
+  /** Entries read so far (shown when the source fails with nothing cached). */
+  found: IndexEntry[];
+  /** SKILL.md files to read (for progress). */
+  total: number;
+  /** Warnings for a source that otherwise succeeded. */
+  notes: string[];
+}
 
 export class SkillIndex {
   readonly sources: readonly SourceSpec[];
@@ -431,36 +454,46 @@ export class SkillIndex {
       return r === undefined || r.error !== undefined || this.now() - r.fetchedAt >= this.ttl;
     });
     if (stale.length === 0) return { warnings, rateLimited: false };
-    if (d.rateLimitedUntil !== undefined && d.rateLimitedUntil > this.now()) {
-      warnings.push(rateLimitMessage(d.rateLimitedUntil, this.now(), this.gh.hasToken));
-      return { warnings, rateLimited: true };
+    if (d.rateLimitedUntil !== undefined) {
+      // A saved reset time is believed for at most an hour after it was saved (builtAt, set with it).
+      d.rateLimitedUntil = clampResetAt(d.rateLimitedUntil, Math.min(d.builtAt, this.now()));
+      if (d.rateLimitedUntil > this.now()) {
+        warnings.push(rateLimitMessage(d.rateLimitedUntil, this.now(), this.gh.hasToken));
+        return { warnings, rateLimited: true };
+      }
     }
     let rateLimited = false;
     let changed = false;
     for (const src of stale) {
       const key = keyOf(src);
       const prev = d.sources[key];
-      const found: IndexEntry[] = [];
+      const state: RefreshState = { found: [], total: 0, notes: [] };
       try {
-        d.sources[key] = await this.refresh(src, prev, found, progress);
+        d.sources[key] = await this.refresh(src, prev, state, progress);
         this.partial.delete(key);
         changed = true;
+        for (const n of state.notes) warnings.push(`Skills from ${src.spec}: ${n}`);
         progress({ source: src.spec, phase: "done", done: d.sources[key].entries.length, total: d.sources[key].entries.length });
       } catch (e) {
         const message = this.gh.mask(e instanceof Error ? e.message : String(e));
-        progress({ source: src.spec, phase: "failed", done: found.length, total: found.length });
+        progress({ source: src.spec, phase: "failed", done: state.found.length, total: state.total });
         if (prev) {
           // Keep what was there; note the failure (fetchedAt unchanged, so it's retried next time).
           d.sources[key] = { ...prev, error: cleanText(message, 300), errorAt: this.now() };
           changed = true;
-        } else if (found.length > 0) {
-          this.partial.set(key, found.sort(byBadgeThenName));
+        } else if (state.found.length > 0) {
+          this.partial.set(key, state.found.sort(byBadgeThenName));
         }
         if (e instanceof GitHubRateLimitError) {
-          d.rateLimitedUntil = e.resetAt;
+          d.rateLimitedUntil = clampResetAt(e.resetAt, this.now());
           changed = true;
           warnings.push(message);
           rateLimited = true;
+          break;
+        }
+        if (e instanceof GitHubAuthError) {
+          // Every other source would be refused the same way.
+          warnings.push(message);
           break;
         }
         warnings.push(`Skills from ${src.spec}: ${cleanText(message, 300)}`);
@@ -493,7 +526,8 @@ export class SkillIndex {
     }
   }
 
-  private async refresh(src: SourceSpec, prev: SourceRecord | undefined, found: IndexEntry[], progress: (p: IndexProgress) => void): Promise<SourceRecord> {
+  private async refresh(src: SourceSpec, prev: SourceRecord | undefined, state: RefreshState, progress: (p: IndexProgress) => void): Promise<SourceRecord> {
+    const { found, notes } = state;
     const api = `https://api.github.com/repos/${encodeURIComponent(src.owner)}/${encodeURIComponent(src.repo)}`;
     progress({ source: src.spec, phase: "listing", done: 0, total: 0 });
 
@@ -512,16 +546,25 @@ export class SkillIndex {
 
     const tree = await this.getJson(`${api}/git/trees/${commit}?recursive=1`, TREE_MAX_BYTES, "the repository's file list");
     if (!isObj(tree) || !Array.isArray(tree.tree)) throw new SourceFailed("GitHub sent a file list ZeeChat can't read");
+    if (tree.truncated === true) notes.push("the repository is too large; some skills may be missing");
     const prefix = src.path ? `${src.path}/` : "";
     const files: { dir: string; sha: string; path: string }[] = [];
+    let unsafe = 0;
     for (const t of tree.tree) {
       if (!isObj(t) || t.type !== "blob" || typeof t.path !== "string" || typeof t.sha !== "string") continue;
       const p = t.path;
-      if (!(p === "SKILL.md" || p.endsWith("/SKILL.md")) || !p.startsWith(prefix) || !safeRepoPath(p) || !/^[0-9a-f]{40,64}$/.test(t.sha)) continue;
+      if (!(p === "SKILL.md" || p.endsWith("/SKILL.md")) || !p.startsWith(prefix) || !/^[0-9a-f]{40,64}$/.test(t.sha)) continue;
       if (p.split("/").includes("node_modules")) continue;
+      // A folder Windows can't hold (or a root skill whose repo name can't be a folder) can't be installed.
+      if (!safeRepoPath(p) || (p === "SKILL.md" && !safeSegment(src.repo))) {
+        unsafe++;
+        continue;
+      }
       files.push({ dir: p === "SKILL.md" ? "" : p.slice(0, -"/SKILL.md".length), sha: t.sha, path: p });
       if (files.length >= MAX_SKILLS_PER_SOURCE) break;
     }
+    if (unsafe > 0) notes.push(`skipped ${unsafe} skill${unsafe === 1 ? "" : "s"} whose folder names Windows can't use`);
+    state.total = files.length;
 
     const before = new Map((prev?.entries ?? []).map((e) => [e.path, e]));
     const entries: (IndexEntry | undefined)[] = new Array(files.length);
