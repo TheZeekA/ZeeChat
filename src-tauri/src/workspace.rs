@@ -538,6 +538,21 @@ pub fn write_file(
 
 // ---- reads ----------------------------------------------------------------
 
+/// A chat outside a project reads only top-level files: every Workspace folder is (or becomes, at the
+/// next rescan) a project, and a project's files stay inside that project's chats. Only the chat-tool
+/// reads use this; the Workspace screen's rename/delete resolve project files with General scope.
+fn general_read_guard(scope: &Scope, path: &str) -> AppResult<()> {
+    if !matches!(scope, Scope::General) {
+        return Ok(());
+    }
+    let mut segs = path.split(['/', '\\']).filter(|s| !s.is_empty());
+    let first = segs.next().unwrap_or_default();
+    if segs.next().is_some() {
+        return Err(AppError::io(format!("that file is in the project \"{first}\"; open it from that project's chats")));
+    }
+    Ok(())
+}
+
 fn existing_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<(PathBuf, String)> {
     let (full, rel) = resolve(root, db, scope, path, Access::Read)?;
     if !full.is_file() {
@@ -551,6 +566,7 @@ fn existing_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<(
 /// callers use, so the file is not extracted: `text` is the source too. This also keeps a generated
 /// file readable when its rendered bytes cannot be extracted.
 pub fn read_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<WsRead> {
+    general_read_guard(scope, path)?;
     let (full, rel) = existing_file(root, db, scope, path)?;
     let file = sync_row(db, ensure_row(db, scope, &rel, &full)?, &full)?;
     // A hand-edited file's stored source is stale: the disk is the truth.
@@ -574,6 +590,7 @@ pub fn read_file(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<W
 /// A file's raw bytes, base64-encoded.
 pub fn read_bytes(root: &Path, db: &Db, scope: &Scope, path: &str) -> AppResult<String> {
     use base64::Engine;
+    general_read_guard(scope, path)?;
     let (full, _) = existing_file(root, db, scope, path)?;
     files::ensure_attachment_size(std::fs::metadata(&full)?.len())?;
     Ok(base64::engine::general_purpose::STANDARD.encode(std::fs::read(&full)?))
@@ -1249,9 +1266,9 @@ mod tests {
         assert_eq!(r.source.as_deref(), Some("src"));
         assert_eq!(r.file.name, "Māori notes.md");
 
-        // a file dropped in the project folder by hand is readable from General scope and gets indexed
+        // a file dropped in the project folder by hand is readable from its project and gets indexed
         std::fs::write(root.join("Proj").join("hand.txt"), b"by hand").unwrap();
-        let r = read_file(&root, &db, &Scope::General, "Proj/hand.txt").unwrap();
+        let r = read_file(&root, &db, &Scope::Project { id: "p1".into() }, "hand.txt").unwrap();
         assert_eq!(r.text, "by hand");
         assert_eq!(r.file.origin, "user");
         assert_eq!(r.file.project_id.as_deref(), Some("p1"));
@@ -1266,6 +1283,29 @@ mod tests {
 
         assert!(read_file(&root, &db, &Scope::General, "nope.md").is_err());
         assert!(read_bytes(&root, &db, &Scope::Project { id: "p1".into() }, "../Māori notes.md").is_err());
+    }
+
+    #[test]
+    fn general_reads_are_top_level_only() {
+        let (_d, root, db) = setup();
+        add_project(&db, &root, "p1", "Proj");
+        std::fs::write(root.join("top.txt"), b"top").unwrap();
+        std::fs::write(root.join("Proj").join("in.txt"), b"in").unwrap();
+        // a folder the next rescan has not registered as a project yet
+        std::fs::create_dir_all(root.join("Loose")).unwrap();
+        std::fs::write(root.join("Loose").join("x.txt"), b"x").unwrap();
+
+        assert_eq!(read_file(&root, &db, &Scope::General, "top.txt").unwrap().text, "top");
+        for (path, folder) in [("Proj/in.txt", "Proj"), (r"Proj\in.txt", "Proj"), ("Loose/x.txt", "Loose")] {
+            let e = read_file(&root, &db, &Scope::General, path).unwrap_err().to_string();
+            assert_eq!(e, format!("that file is in the project \"{folder}\"; open it from that project's chats"), "{path}");
+            assert!(read_bytes(&root, &db, &Scope::General, path).is_err(), "{path}");
+        }
+        // project scope is unchanged
+        assert_eq!(read_file(&root, &db, &Scope::Project { id: "p1".into() }, "in.txt").unwrap().text, "in");
+        // the Workspace screen still renames project files (it resolves with General scope)
+        let p = write_file(&root, &db, &Scope::Project { id: "p1".into() }, "r.md", b"x", WriteMode::Create, None, None).unwrap();
+        assert_eq!(rename_file(&root, &db, &p.id, "s").unwrap().rel_path, "Proj/s.md");
     }
 
     #[test]
@@ -1549,13 +1589,13 @@ mod tests {
         let (_d, root, db) = setup();
         std::fs::create_dir_all(root.join("Folder")).unwrap();
         std::fs::write(root.join("Folder").join("x.md"), b"x").unwrap();
-        // read before Folder is a project: the row is General
-        let r = read_file(&root, &db, &Scope::General, "Folder/x.md").unwrap();
-        assert_eq!(r.file.project_id, None);
+        // indexed before Folder is a project: the row is General
+        let r = ensure_row(&db, &Scope::General, "Folder/x.md", &root.join("Folder").join("x.md")).unwrap();
+        assert_eq!(r.project_id, None);
         add_project(&db, &root, "p1", "Folder");
         rescan(&root, &db, None).unwrap();
         let f = list_files(&db, Some(&Scope::Project { id: "p1".into() })).unwrap();
-        assert_eq!((f.len(), f[0].id.as_str()), (1, r.file.id.as_str()));
+        assert_eq!((f.len(), f[0].id.as_str()), (1, r.id.as_str()));
         // a project-scoped rescan fixes a stale row too
         db.with(|c| {
             c.execute("UPDATE workspace_files SET project_id = NULL", [])?;
