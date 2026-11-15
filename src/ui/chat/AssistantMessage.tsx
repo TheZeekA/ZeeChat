@@ -17,6 +17,7 @@ import { ReasoningBlock } from "./ReasoningBlock";
 import { SourcesList } from "./SourcesList";
 import { TokenView } from "./TokenView";
 import { ToolCallCard } from "./ToolCallCard";
+import { FileAccessCard } from "./FileAccessCard";
 
 export interface AssistantMessageProps {
   message: Message;
@@ -142,6 +143,9 @@ export const AssistantMessage = memo(function AssistantMessage({
               return null;
           }
         })}
+        {streaming && live?.fileAccess && (
+          <FileAccessCard request={live.fileAccess} onAnswer={(d) => useChat.getState().answerFileAccess(message.id, d)} />
+        )}
         {canAnswerNow && (
           <button
             type="button"
