@@ -232,3 +232,16 @@ describe("Phase 4", () => {
     useChat.setState({ live: undefined } as never);
   });
 });
+
+test("a waiting file call shows the access question, and its buttons answer for this reply", () => {
+  const answerFileAccess = vi.fn();
+  useChat.setState({
+    answerFileAccess,
+    live: { startedAt: Date.now(), local: false, maybeLoading: false, reasoningControl: false, fileAccess: { callId: "t1", tools: ["read_file"], paths: ["a.pdf"] } },
+  } as never);
+  render(<AssistantMessage message={msg([{ type: "tool_call", id: "t1", name: "read_file", args: { path: "a.pdf" }, status: "waiting" }])} streaming />);
+  expect(screen.getByText(/waiting for your ok/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+  expect(answerFileAccess).toHaveBeenCalledWith("a1", "deny");
+  useChat.setState({ live: undefined } as never);
+});

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Calculator, ChevronDown, ChevronRight, Clock, FilePen, FilePlus, FileText, FolderOpen, Globe, Loader2, Search, Wrench, AlertCircle, Check } from "lucide-react";
+import { Calculator, ChevronDown, ChevronRight, Clock, FilePen, FilePlus, FileText, FolderOpen, Globe, Loader2, Lock, Search, Wrench, AlertCircle, Check } from "lucide-react";
 import type { Part } from "../../engine/types";
 import { cn } from "../../lib/cn";
 import { mcpToolLabel } from "../../engine/tools/mcp";
@@ -17,6 +17,7 @@ function hostOf(url: unknown): string {
 
 function describe(p: ToolCallPart, mcpLabel: string | null): { icon: React.ReactNode; label: string } {
   const running = p.status === "running" || p.status === "pending";
+  if (p.status === "waiting") return { icon: <Lock />, label: "Waiting for your OK to look at your files" };
   // Not run: it repeated a lookup the model had already made in this turn.
   if (p.status === "skipped") {
     if (p.name === "web_search") return { icon: <Search />, label: `Skipped a repeated search for “${String(p.args.query ?? "")}”` };
