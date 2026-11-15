@@ -997,3 +997,48 @@ describe("Phase 9: compare mode", () => {
     await sending;
   });
 });
+
+describe("file access", () => {
+  /** A reply whose runner asks for file access, then reports the answer. */
+  function askingRunTurn(onDecision: (d: string) => void) {
+    vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
+      const m: Message = { id: "fa1", conversationId: deps.conv.id, role: "assistant", parentId: deps.messages.at(-1)?.id, parts: [], createdAt: 5 };
+      deps.onAssistant(m);
+      const d = await deps.requestFileAccess!({ callId: "c1", tool: "read_file", paths: ["a.pdf"] }, deps.signal);
+      if (d === "chat") deps.onFileAccessGranted?.();
+      onDecision(d);
+      return m;
+    });
+  }
+
+  test("the request shows in the reply's live state and answerFileAccess resolves it", async () => {
+    let decided: string | undefined;
+    askingRunTurn((d) => (decided = d));
+    const sending = useChat.getState().send("what's in a.pdf?", []);
+    await vi.waitFor(() => expect(useChat.getState().liveById.fa1?.fileAccess).toEqual({ callId: "c1", tool: "read_file", paths: ["a.pdf"] }));
+    useChat.getState().answerFileAccess("fa1", "once");
+    await sending;
+    expect(decided).toBe("once");
+  });
+
+  test("'Allow for this chat' saves fileAccess on the conversation", async () => {
+    askingRunTurn(() => {});
+    const sending = useChat.getState().send("read it", []);
+    await vi.waitFor(() => expect(useChat.getState().liveById.fa1?.fileAccess).toBeDefined());
+    useChat.getState().answerFileAccess("fa1", "chat");
+    await sending;
+    const id = useChat.getState().activeId!;
+    await vi.waitFor(() => expect(useConversations.getState().find(id)?.params?.fileAccess).toBe("allow"));
+  });
+
+  test("stop while the question is open denies it and ends the reply", async () => {
+    let decided: string | undefined;
+    askingRunTurn((d) => (decided = d));
+    const sending = useChat.getState().send("read it", []);
+    await vi.waitFor(() => expect(useChat.getState().liveById.fa1?.fileAccess).toBeDefined());
+    useChat.getState().stop();
+    await sending;
+    expect(decided).toBe("deny");
+    expect(useChat.getState().streaming).toBe(false);
+  });
+});

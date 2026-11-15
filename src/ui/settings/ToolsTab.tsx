@@ -118,6 +118,18 @@ export function ToolsTab() {
         >
           <Switch id="tool-workspace" label="Workspace files" checked={tools.workspace.enabled} onChange={(v) => void update({ tools: { workspace: { enabled: v } } })} />
         </Row>
+        <Row
+          label="Ask before reading existing files"
+          hint="In a chat outside a project, ZeeChat asks before the model lists or reads files that are already in your Workspace. Project chats never ask."
+          htmlFor="tool-workspace-ask"
+        >
+          <Switch
+            id="tool-workspace-ask"
+            label="Ask before reading existing files"
+            checked={tools.workspace.askBeforeReading}
+            onChange={(v) => void update({ tools: { workspace: { askBeforeReading: v } } })}
+          />
+        </Row>
       </Section>
       <p className="text-xs text-tertiary">These are the defaults for new chats. Tools are only sent to models that support function calling. The Tools button in the composer switches them for one chat (and can save that choice as the default).</p>
     </div>
