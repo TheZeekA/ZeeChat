@@ -168,3 +168,17 @@ test("contextLimitFor: explicit numCtx, requested window for Ollama/LM Studio, s
   expect(contextLimitFor(prov("anthropic", undefined, [{ id: "m" }]), "m", s)).toBeUndefined();
   expect(contextLimitFor(prov("openai", undefined, []), "m", s)).toBeUndefined();
 });
+
+test("Ollama Cloud is hosted: the model's reported window, not the local default, and no num_ctx sent", () => {
+  const s = DEFAULT_SETTINGS;
+  const cloud = { kind: "ollama" as const, baseUrl: "https://ollama.com", models: [{ id: "glm", contextLength: 1048576 }] };
+  expect(contextLimitFor(cloud, "glm", s)).toBe(1048576);
+  expect(contextLimitFor({ ...cloud, models: [{ id: "glm" }] }, "glm", s)).toBeUndefined();
+  expect(contextLimitFor(cloud, "glm", s, { params: { numCtx: 32768 } })).toBe(32768);
+  // A local Ollama keeps the requested window.
+  expect(contextLimitFor({ ...cloud, baseUrl: "http://localhost:11434" }, "glm", s)).toBe(8192);
+
+  const cfg: ProviderConfig = { id: "c", name: "Ollama Cloud", hasApiKey: true, enabled: true, ...cloud };
+  expect(requestParams(cfg, "glm", s).numCtx).toBeUndefined();
+  expect(requestParams(cfg, "glm", s, { params: { numCtx: 32768 } }).numCtx).toBe(32768);
+});

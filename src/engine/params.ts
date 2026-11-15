@@ -3,6 +3,7 @@
 
 import { findPreset, presetParams } from "./presets";
 import { isLlamaServer, isLlamaServerProvider } from "./flavor";
+import { isOllamaCloud } from "./providers";
 import type { ChatRequest, Conversation, GenParams, ModelInfo, ProviderConfig, ProviderFlavor, ProviderKind, Settings, ThinkSetting } from "./types";
 
 export type ParamKey = keyof GenParams;
@@ -106,12 +107,12 @@ export function contextWindowFor(params: GenParams, model: ModelInfo | undefined
 
 /**
  * The window the context meter and overflow policy work against. Explicit numCtx wins. Ollama and
- * LM Studio get the window we request/assume (contextWindowFor); llama.cpp's is fixed by the server
+ * LM Studio get the window we request/assume (contextWindowFor); Ollama Cloud is hosted (below); llama.cpp's is fixed by the server
  * (`/props` n_ctx → contextLength; llama-swap: the listing's n_ctx / the running `--ctx-size`, last known value). Hosted APIs only have one when the provider reports it — without
  * one, nothing is trimmed (never cut a 128k-token cloud chat down to the local default).
  */
 export function contextLimitFor(
-  cfg: Pick<ProviderConfig, "kind" | "flavor" | "models">,
+  cfg: Pick<ProviderConfig, "kind" | "flavor" | "models"> & { baseUrl?: string },
   modelId: string,
   settings: Settings,
   conv?: Pick<Conversation, "params">,
@@ -119,7 +120,7 @@ export function contextLimitFor(
   const model = cfg.models.find((m) => m.id === modelId);
   const resolved = resolveParams({ modelId, model, settings, chat: conv?.params });
   if (resolved.numCtx && resolved.numCtx > 0) return Math.round(resolved.numCtx);
-  if (cfg.kind === "ollama" || (cfg.kind === "openai" && cfg.flavor === "lmstudio")) return contextWindowFor(resolved, model, settings);
+  if ((cfg.kind === "ollama" && !isOllamaCloud(cfg)) || (cfg.kind === "openai" && cfg.flavor === "lmstudio")) return contextWindowFor(resolved, model, settings);
   if (isLlamaServerProvider(cfg)) return model?.contextLength || contextWindowFor(resolved, model, settings);
   return model?.contextLength && model.contextLength > 0 ? model.contextLength : undefined;
 }
@@ -226,7 +227,9 @@ export function requestParams(
 ): Omit<ChatRequest, "model" | "messages" | "stream"> {
   const model = cfg.models.find((m) => m.id === modelId);
   const { think, ...params } = resolveParams({ modelId, model, settings, chat: conv?.params });
-  const out: Omit<ChatRequest, "model" | "messages" | "stream"> = { ...params, numCtx: contextWindowFor(params, model, settings) };
+  const out: Omit<ChatRequest, "model" | "messages" | "stream"> = { ...params };
+  // Ollama Cloud sizes the window itself: only an explicit numCtx is sent, never the local default.
+  if (!isOllamaCloud(cfg)) out.numCtx = contextWindowFor(params, model, settings);
   const reasoning = normalizeThink(think, cfg.kind, model);
   if (reasoning !== undefined) out.reasoning = reasoning;
   return out;
