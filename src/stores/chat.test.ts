@@ -1004,7 +1004,7 @@ describe("file access", () => {
     vi.mocked(runTurn).mockImplementation(async (deps: RunnerDeps) => {
       const m: Message = { id: "fa1", conversationId: deps.conv.id, role: "assistant", parentId: deps.messages.at(-1)?.id, parts: [], createdAt: 5 };
       deps.onAssistant(m);
-      const d = await deps.requestFileAccess!({ callId: "c1", tool: "read_file", paths: ["a.pdf"] }, deps.signal);
+      const d = await deps.requestFileAccess!({ callId: "c1", tools: ["read_file"], paths: ["a.pdf"] }, deps.signal);
       if (d === "chat") deps.onFileAccessGranted?.();
       onDecision(d);
       return m;
@@ -1015,7 +1015,7 @@ describe("file access", () => {
     let decided: string | undefined;
     askingRunTurn((d) => (decided = d));
     const sending = useChat.getState().send("what's in a.pdf?", []);
-    await vi.waitFor(() => expect(useChat.getState().liveById.fa1?.fileAccess).toEqual({ callId: "c1", tool: "read_file", paths: ["a.pdf"] }));
+    await vi.waitFor(() => expect(useChat.getState().liveById.fa1?.fileAccess).toEqual({ callId: "c1", tools: ["read_file"], paths: ["a.pdf"] }));
     useChat.getState().answerFileAccess("fa1", "once");
     await sending;
     expect(decided).toBe("once");
