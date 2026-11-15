@@ -113,6 +113,8 @@ export interface ConversationParams extends GenParams {
   logprobs?: boolean;
   /** Per-chat tool selection (Tools popover); absent keys follow the global defaults. */
   tools?: ToolSelection;
+  /** "Allow for this chat": the model may read existing Workspace files here without asking. */
+  fileAccess?: "allow";
   /** Compare mode: extra models that also answer every message (Phase 9). */
   compare?: { providerId: string; modelId: string }[];
 }
@@ -194,7 +196,8 @@ export interface WsRead {
 export type Role = "system" | "user" | "assistant" | "tool";
 
 /** `skipped`: not run because it repeated a lookup already made in the turn (the model got a notice instead). */
-export type ToolCallStatus = "pending" | "running" | "done" | "error" | "skipped";
+/** `waiting`: a file call held until the user answers "may the model look at your files?". */
+export type ToolCallStatus = "pending" | "waiting" | "running" | "done" | "error" | "skipped";
 
 /** One generated token and its log-probability, with the top alternatives the server reported. */
 export interface TokenProb {
@@ -327,7 +330,8 @@ export interface Settings {
     datetime: { enabled: boolean };
     calculator: { enabled: boolean };
     /** create_file, edit_file, read_file and list_files (files in the Workspace). */
-    workspace: { enabled: boolean };
+    /** `askBeforeReading`: a chat outside a project asks before it reads existing files. */
+    workspace: { enabled: boolean; askBeforeReading: boolean };
     /** Default on/off per MCP server id for new chats (absent = on while the server runs). */
     mcp?: Record<string, boolean>;
   };
