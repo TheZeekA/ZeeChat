@@ -21,6 +21,8 @@ export interface Tool {
   mcpServerId?: string;
   /** For MCP tools: the server's own name and description, for listing in the UI. */
   mcpTool?: McpToolInfo;
+  /** A Workspace file tool: in a chat outside a project, reading existing files needs the user's OK. */
+  workspaceFiles?: true;
   /** Returns the text sent back to the model. Throw, or return a string starting with "Error:", to signal failure. */
   run(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
 }
