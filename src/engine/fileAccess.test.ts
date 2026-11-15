@@ -34,6 +34,14 @@ describe("fileAccessNeed", () => {
     expect(fileAccessNeed("edit_file", { path: "d.pptx", deck }, new Set(["d.pptx"]))).toEqual(["photo.png"]);
   });
 
+  test("find/replace that adds an image to this chat's own deck is gated on that image", () => {
+    const own = new Set(["d.pptx"]);
+    const replace = '"layout":"image","image":"secret.png"';
+    expect(fileAccessNeed("edit_file", { path: "d.pptx", find: '"layout":"title"', replace }, own)).toEqual(["secret.png"]);
+    expect(fileAccessNeed("edit_file", { path: "d.pptx", find: "Old", replace: "New title" }, own)).toBeUndefined();
+    expect(fileAccessNeed("edit_file", { path: "d.pptx", find: "x", replace: '"image": "mine.png"' }, new Set(["d.pptx", "mine.png"]))).toBeUndefined();
+  });
+
   test("other tools are never gated", () => {
     expect(fileAccessNeed("web_search", { query: "x" }, none)).toBeUndefined();
     expect(fileAccessNeed("mcp__fs__read_file", { path: "x" }, none)).toBeUndefined();

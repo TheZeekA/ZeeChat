@@ -546,10 +546,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   const ownFiles = ownFilePaths(deps.messages);
   /** The user's answer for this reply (asked by the first gated call; later ones reuse it). */
   let fileDecision: Promise<FileAccessDecision> | undefined;
-  const askFileAccess = async (c: CompletedToolCall, paths: string[], part: ToolCallPart): Promise<FileAccessDecision | "aborted"> => {
+  const askFileAccess = async (req: FileAccessRequest, part: ToolCallPart): Promise<FileAccessDecision | "aborted"> => {
     part.status = "waiting";
     deps.onAssistant(assistant);
-    fileDecision ??= (deps.requestFileAccess ? deps.requestFileAccess({ callId: c.id, tool: c.name, paths }, deps.signal) : Promise.resolve<FileAccessDecision>("deny")).then(
+    fileDecision ??= (deps.requestFileAccess ? deps.requestFileAccess(req, deps.signal) : Promise.resolve<FileAccessDecision>("deny")).then(
       (d) => {
         if (d === "chat") {
           fileGate = false;
@@ -822,6 +822,12 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   /** Runs one round's calls (repeated lookups are answered from earlier results, never run again). */
   const runCalls = async (round: number, calls: CompletedToolCall[], callParts: ToolCallPart[]) => {
     const firstInBatch = new Map<string, number>();
+    // Which calls need the user's OK, decided for the whole batch first so one question names all of them.
+    const needs = calls.map((c) => (fileGate && tools.find((t) => t.definition.name === c.name)?.workspaceFiles ? fileAccessNeed(c.name, c.args, ownFiles) : undefined));
+    const gated = calls.flatMap((c, i) => (needs[i] ? [c] : []));
+    const fileRequest: FileAccessRequest | undefined = gated.length
+      ? { callId: gated[0].id, tools: [...new Set(gated.map((c) => c.name))], paths: [...new Set(needs.flatMap((n) => n ?? []))] }
+      : undefined;
     const pending: Array<Promise<CallOutcome>> = [];
     /** serialToolCalls: the previous call's run; each run starts after it (the checks below are unchanged). */
     let chain: Promise<unknown> | undefined = deps.serialToolCalls ? Promise.resolve() : undefined;
@@ -842,9 +848,9 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         if (d.kind === "similar") return { content: similarNotice(d.earlier), isError: false, skipped: true, decision: "similar" };
         if (d.kind === "unavailable") return { content: unavailableNotice(c.name, d.content), isError: true, skipped: true, decision: "unavailable" };
         const tool = tools.find((t) => t.definition.name === c.name);
-        const need = fileGate && tool?.workspaceFiles ? fileAccessNeed(c.name, c.args, ownFiles) : undefined;
-        if (need) {
-          const answer = await askFileAccess(c, need, callParts[i]);
+        const need = fileGate ? needs[i] : undefined;
+        if (need && fileRequest) {
+          const answer = await askFileAccess(fileRequest, callParts[i]);
           if (answer === "aborted") return { content: "Error: cancelled", isError: true, decision: "aborted" };
           if (answer === "deny") return { content: FILE_ACCESS_DENIED, isError: true, decision: "denied_by_user" };
         }

@@ -278,6 +278,10 @@ describe("list_files", () => {
     expect(readFileTool.definition.description).toContain(wording);
   });
 
+  test("list_files says project files are only listed in that project's chats", () => {
+    expect(listFilesTool.definition.description).toMatch(/outside a project.*top level.*project's own chats/i);
+  });
+
   test("a project chat lists its project with project-relative paths", async () => {
     route({ workspace_list: () => [wsFile({ relPath: "The Report/sub/a.md", name: "a.md", format: "md", size: 3 * 1024 * 1024, projectId: "p1" })] });
     const out = await listFilesTool.run({}, inProject);

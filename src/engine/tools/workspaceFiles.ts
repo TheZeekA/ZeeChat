@@ -458,7 +458,8 @@ export const listFilesTool: Tool = {
   definition: {
     name: "list_files",
     description:
-      "List the files in the Workspace (in a project chat: the project's files), one per line as path · format · size · last modified. Use the path with read_file and edit_file. " +
+      "List the files in the Workspace, one per line as path · format · size · last modified. Use the path with read_file and edit_file. " +
+        "In a project chat it lists the project's files; outside a project only the files at the top level of the Workspace (each folder is a project, and its files are listed only in that project's own chats). " +
       ASK_DONT_SEARCH,
     parameters: { type: "object", properties: {} },
   },

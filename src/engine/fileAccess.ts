@@ -11,8 +11,9 @@ export type FileAccessDecision = "once" | "chat" | "deny";
 export interface FileAccessRequest {
   /** The first gated call of the reply (the card is shown for the whole reply). */
   callId: string;
-  tool: string;
-  /** Existing files it wants; empty for list_files. */
+  /** Every gated tool in the batch that asked, in order (list_files = "list your files"). */
+  tools: string[];
+  /** Every existing file those calls name (the answer also covers later calls in the reply). */
   paths: string[];
 }
 
@@ -55,6 +56,18 @@ function deckImages(deck: unknown): string[] {
   return slides.flatMap((s) => (s && typeof s === "object" && typeof (s as { image?: unknown }).image === "string" ? [((s as { image: string }).image).trim()] : []));
 }
 
+/** Images a find/replace edit adds to a deck's JSON source ("image":"x.png"), which re-rendering loads. */
+function replacedImages(args: Record<string, unknown>): string[] {
+  if (args.find === undefined || typeof args.replace !== "string") return [];
+  return [...args.replace.matchAll(/"image"\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => {
+    try {
+      return JSON.parse(`"${m[1]}"`) as string;
+    } catch {
+      return m[1];
+    }
+  });
+}
+
 /**
  * The existing files a call would look at: undefined = not gated, [] = gated without paths (list_files,
  * or a call whose path is missing). Files in `own` (made by this chat) don't count.
@@ -67,7 +80,7 @@ export function fileAccessNeed(name: string, args: Record<string, unknown>, own:
     case "read_file":
     case "edit_file": {
       const path = typeof args.path === "string" ? args.path.trim() : "";
-      const paths = foreign([...(path ? [path] : []), ...(name === "edit_file" ? deckImages(args.deck) : [])]);
+      const paths = foreign([...(path ? [path] : []), ...(name === "edit_file" ? [...deckImages(args.deck), ...replacedImages(args)] : [])]);
       if (paths.length) return paths;
       return path ? undefined : [];
     }

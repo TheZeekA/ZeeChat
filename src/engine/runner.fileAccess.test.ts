@@ -79,7 +79,8 @@ test("asks once for a batch of file calls, then runs them", async () => {
     }),
   );
   expect(a.requests).toHaveLength(1);
-  expect(a.requests[0]).toMatchObject({ callId: "c1", tool: "list_files" });
+  // The question names every file call in the batch, not just the first.
+  expect(a.requests[0]).toEqual({ callId: "c1", tools: ["list_files", "read_file"], paths: ["a.pdf", "b.pdf"] });
   expect(read.runs.map((r) => r.path)).toEqual(["a.pdf", "b.pdf"]);
   expect(list.runs).toHaveLength(1);
 });

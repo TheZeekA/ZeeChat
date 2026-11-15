@@ -237,7 +237,7 @@ test("a waiting file call shows the access question, and its buttons answer for 
   const answerFileAccess = vi.fn();
   useChat.setState({
     answerFileAccess,
-    live: { startedAt: Date.now(), local: false, maybeLoading: false, reasoningControl: false, fileAccess: { callId: "t1", tool: "read_file", paths: ["a.pdf"] } },
+    live: { startedAt: Date.now(), local: false, maybeLoading: false, reasoningControl: false, fileAccess: { callId: "t1", tools: ["read_file"], paths: ["a.pdf"] } },
   } as never);
   render(<AssistantMessage message={msg([{ type: "tool_call", id: "t1", name: "read_file", args: { path: "a.pdf" }, status: "waiting" }])} streaming />);
   expect(screen.getByText(/waiting for your ok/i)).toBeInTheDocument();
