@@ -264,16 +264,18 @@ describe("read_file", () => {
 });
 
 describe("list_files", () => {
-  test("a general chat lists the whole Workspace as relPath · format · size · modified", async () => {
-    route({
-      workspace_list: () => [
-        wsFile(),
-        wsFile({ id: "f2", relPath: "The Report/data.xlsx", name: "data.xlsx", format: "xlsx", size: 512, projectId: "p1" }),
-      ],
-    });
+  test("a general chat lists only the top-level Workspace files (projects stay private)", async () => {
+    route({ workspace_list: () => [wsFile()] });
     const out = await listFilesTool.run({}, general);
-    expect(calls("workspace_list")[0]).toEqual({ scope: null });
-    expect(out.split("\n")).toEqual(["report.pdf · pdf · 2.0 KB · 2026-11-13 14:05", "The Report/data.xlsx · xlsx · 512 B · 2026-11-13 14:05"]);
+    expect(calls("workspace_list")[0]).toEqual({ scope: { kind: "general" } });
+    expect(out.split("\n")).toEqual(["report.pdf · pdf · 2.0 KB · 2026-11-13 14:05"]);
+  });
+
+  test("list_files and read_file tell the model to ask instead of searching", () => {
+    const wording =
+      "Only use this when the user asks about their files or refers to a file. Never search the user's files to work out what an unclear request means: ask the user instead.";
+    expect(listFilesTool.definition.description).toContain(wording);
+    expect(readFileTool.definition.description).toContain(wording);
   });
 
   test("a project chat lists its project with project-relative paths", async () => {
