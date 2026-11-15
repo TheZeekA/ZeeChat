@@ -418,11 +418,16 @@ export const editFileTool: Tool = {
 
 export const READ_LIMIT = 60_000;
 
+/** Appended to read_file / list_files: never go looking through the user's files to guess what they meant. */
+export const ASK_DONT_SEARCH =
+  "Only use this when the user asks about their files or refers to a file. Never search the user's files to work out what an unclear request means: ask the user instead.";
+
 export const readFileTool: Tool = {
   definition: {
     name: "read_file",
     description:
-      "Read a file from the Workspace. For documents ZeeChat generated it returns their Markdown (pdf/docx), JSON (xlsx sheets, pptx deck) or SVG source; for other files, their text.",
+      "Read a file from the Workspace. For documents ZeeChat generated it returns their Markdown (pdf/docx), JSON (xlsx sheets, pptx deck) or SVG source; for other files, their text. " +
+      ASK_DONT_SEARCH,
     parameters: {
       type: "object",
       properties: { path: { type: "string", description: "The file's path as list_files shows it." } },
@@ -453,14 +458,15 @@ export const listFilesTool: Tool = {
   definition: {
     name: "list_files",
     description:
-      "List the files in the Workspace (in a project chat: the project's files), one per line as path · format · size · last modified. Use the path with read_file and edit_file.",
+      "List the files in the Workspace (in a project chat: the project's files), one per line as path · format · size · last modified. Use the path with read_file and edit_file. " +
+      ASK_DONT_SEARCH,
     parameters: { type: "object", properties: {} },
   },
   run: (_args, ctx) =>
     guarded(async () => {
       const scope = scopeFor(ctx);
-      // A general chat may read anywhere in the Workspace, so it sees every file (projects included).
-      const files = await workspace.list(scope.kind === "project" ? scope : null);
+      // A general chat sees only top-level files: project files stay inside their project's chats.
+      const files = await workspace.list(scope);
       if (!files.length) return scope.kind === "project" ? "This project has no files yet." : "The Workspace has no files yet.";
       const shown = scope.kind === "project" ? files : files.slice(0, MAX_LIST_FILES);
       const lines = shown.map((f) => `${chatPath(f, scope)} · ${f.format || "file"} · ${formatSize(f.size)} · ${localDateTime(f.mtime)}`);
