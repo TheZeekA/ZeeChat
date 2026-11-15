@@ -49,6 +49,8 @@ import {
   type ToolLoopDiagnostic,
 } from "./toolLoop";
 import { executeTool, type Tool } from "./tools/registry";
+import { FILE_ACCESS_DENIED, fileAccessGateOn, fileAccessNeed, ownFilePaths, type FileAccessDecision, type FileAccessRequest } from "./fileAccess";
+import { parseFileToolResult } from "./tools/workspaceFiles";
 import { validateArgs } from "./tools/validate";
 import type {
   ChatRequest,
@@ -147,6 +149,14 @@ export interface RunnerDeps {
    * request; never for Gemini, which enforces the budget itself.
    */
   onReasoningBudget?(budget: number): void;
+  /**
+   * Asks the user whether the model may look at their existing files (Workspace file tools, chats outside a
+   * project, see fileAccess.ts). Asked at most once per reply; the answer covers every gated call in it.
+   * Without it those calls are denied.
+   */
+  requestFileAccess?(req: FileAccessRequest, signal: AbortSignal): Promise<FileAccessDecision>;
+  /** The user chose "Allow for this chat": persist Conversation.params.fileAccess = "allow". */
+  onFileAccessGranted?(): void;
   /** Tool-loop diagnostics (rounds, call decisions and timings, finalization); never tool results or keys. */
   onDiagnostic?(d: ToolLoopDiagnostic): void;
   /** Extra meta for the new assistant message (compare mode: its compare group). */
@@ -531,6 +541,31 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   let warnedRepeat = false;
   /** Rounds in a row in which every call came back empty, failed or was skipped. */
   let stalled = 0;
+  /** Whether Workspace file reads still need the user's OK in this reply, and the files this chat made. */
+  let fileGate = fileAccessGateOn(deps.conv, deps.settings);
+  const ownFiles = ownFilePaths(deps.messages);
+  /** The user's answer for this reply (asked by the first gated call; later ones reuse it). */
+  let fileDecision: Promise<FileAccessDecision> | undefined;
+  const askFileAccess = async (c: CompletedToolCall, paths: string[], part: ToolCallPart): Promise<FileAccessDecision | "aborted"> => {
+    part.status = "waiting";
+    deps.onAssistant(assistant);
+    fileDecision ??= (deps.requestFileAccess ? deps.requestFileAccess({ callId: c.id, tool: c.name, paths }, deps.signal) : Promise.resolve<FileAccessDecision>("deny")).then(
+      (d) => {
+        if (d === "chat") {
+          fileGate = false;
+          deps.onFileAccessGranted?.();
+        }
+        return d;
+      },
+      (): FileAccessDecision => "deny",
+    );
+    const d = await untilAborted(fileDecision, deps.signal);
+    if (d !== "aborted") {
+      part.status = "running";
+      deps.onAssistant(assistant);
+    }
+    return d;
+  };
   const diag = (d: Omit<ToolLoopDiagnostic, "turnId" | "model">) => deps.onDiagnostic?.({ turnId: assistant.id, model: deps.conv.modelId, ...d });
 
   type Streamed =
@@ -807,6 +842,12 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
         if (d.kind === "similar") return { content: similarNotice(d.earlier), isError: false, skipped: true, decision: "similar" };
         if (d.kind === "unavailable") return { content: unavailableNotice(c.name, d.content), isError: true, skipped: true, decision: "unavailable" };
         const tool = tools.find((t) => t.definition.name === c.name);
+        const need = fileGate && tool?.workspaceFiles ? fileAccessNeed(c.name, c.args, ownFiles) : undefined;
+        if (need) {
+          const answer = await askFileAccess(c, need, callParts[i]);
+          if (answer === "aborted") return { content: "Error: cancelled", isError: true, decision: "aborted" };
+          if (answer === "deny") return { content: FILE_ACCESS_DENIED, isError: true, decision: "denied_by_user" };
+        }
         const execute = async (): Promise<CallOutcome> => {
           const t0 = now();
           const r = await executeTool(tool, c.name, c.args, {
@@ -816,7 +857,10 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
             conversation: { id: deps.conv.id, projectId: deps.conv.projectId },
           });
           guard.record(c.name, c.args, r);
-          return { ...r, decision: d.retry ? "retry" : "run", ms: now() - t0 };
+          // A file this reply created or edited is the chat's own: reading it back needs no OK.
+          const made = tool?.workspaceFiles && !r.isError ? parseFileToolResult(r.content) : undefined;
+          if (made) ownFiles.add(made.relPath);
+          return { ...r, decision: need ? "allowed_by_user" : d.retry ? "retry" : "run", ms: now() - t0 };
         };
         if (!chain) return execute();
         // Stopped while queued: the tool never starts (a failed call, as executeTool reports a cancelled one).
@@ -959,12 +1003,25 @@ export async function runTurn(deps: RunnerDeps): Promise<Message> {
   return finalize("budget", maxToolRounds + 1);
 }
 
+/** `p`, or "aborted" as soon as `signal` fires (a question the user never answers can't hang the turn). */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | "aborted"> {
+  if (signal.aborted) return Promise.resolve("aborted");
+  return new Promise((resolve) => {
+    const onAbort = () => resolve("aborted");
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then((v) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(v);
+    });
+  });
+}
+
 interface CallOutcome {
   content: string;
   isError: boolean;
   /** Not run: answered from an earlier lookup (or a notice that it repeats one). */
   skipped?: true;
   /** `aborted`: queued behind a serial call and not started because the turn was stopped. */
-  decision: "run" | "retry" | "repeat" | "similar" | "unavailable" | "duplicate_in_batch" | "invalid" | "aborted";
+  decision: "run" | "retry" | "repeat" | "similar" | "unavailable" | "duplicate_in_batch" | "invalid" | "aborted" | "allowed_by_user" | "denied_by_user";
   ms?: number;
 }

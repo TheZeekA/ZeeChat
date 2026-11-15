@@ -475,4 +475,4 @@ export const listFilesTool: Tool = {
     }),
 };
 
-export const WORKSPACE_TOOLS: Tool[] = [createFileTool, editFileTool, readFileTool, listFilesTool];
+export const WORKSPACE_TOOLS: Tool[] = [createFileTool, editFileTool, readFileTool, listFilesTool].map((t) => Object.assign(t, { workspaceFiles: true as const }));
