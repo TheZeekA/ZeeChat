@@ -11,6 +11,7 @@ import { canContinue, getAdapter, isLocalProvider } from "../engine/providers";
 import { endReasoning, reasoningControlSupported } from "../engine/providers/openai";
 import { requestParams } from "../engine/params";
 import { reasoningBudgetNotice, runTurn, type LiveState, type RunnerDeps } from "../engine/runner";
+import type { FileAccessDecision, FileAccessRequest } from "../engine/fileAccess";
 import { summarizeMessages, type SummaryTarget } from "../engine/summarize";
 import { utilityTarget } from "../engine/utility";
 import { generateTitle } from "../engine/title";
@@ -54,6 +55,8 @@ export interface ChatLive extends LiveState {
   answerNowSent?: boolean;
   /** The provider can continue a partial reply (Answer-now fallback: stop, then continue without thinking). */
   canContinue?: boolean;
+  /** "May the model look at your existing files?" is waiting for the user (FileAccessCard). */
+  fileAccess?: FileAccessRequest;
 }
 
 /** Options for a reply run (Phases 5/9 reuse these through `regenerate`). */
@@ -103,6 +106,8 @@ interface ChatState {
   send(text: string, attachments: Part[], opts?: Pick<ReplyOptions, "prefill">): Promise<boolean>;
   /** Stops every streaming reply (and drops queued compare runs). */
   stop(): void;
+  /** Answers the file-access question of the reply `messageId` (FileAccessCard). */
+  answerFileAccess(messageId: string, decision: FileAccessDecision): void;
   /**
    * Ends the model's reasoning so it starts answering: llama.cpp's reasoning control when available,
    * else (providers that can continue) stop, then continue the same reply without thinking.
@@ -145,6 +150,8 @@ interface Run {
   answerNowAfter?: boolean;
   /** Answer now was pressed by the model's reasoning budget: the continued reply keeps saying so. */
   budgetNotice?: string;
+  /** Answers the open file-access question (set while one is waiting). */
+  answerFileAccess?: (d: FileAccessDecision) => void;
 }
 
 const runs = new Set<Run>();
@@ -457,6 +464,26 @@ export const useChat = create<ChatState>((set, get) => {
           run.budgetNotice = reasoningBudgetNotice(budget);
           void pressAnswerNow(run);
         },
+        // "May the model look at your existing files?": shown in the reply until answered; Stop denies it.
+        requestFileAccess: (req, sig) =>
+          new Promise<FileAccessDecision>((resolve) => {
+            const answer = (d: FileAccessDecision) => {
+              if (run.answerFileAccess !== answer) return;
+              run.answerFileAccess = undefined;
+              sig.removeEventListener("abort", onAbort);
+              if (runs.has(run)) setRunLive(run, { ...run.live, fileAccess: undefined });
+              resolve(d);
+            };
+            const onAbort = () => answer("deny");
+            run.answerFileAccess = answer;
+            sig.addEventListener("abort", onAbort, { once: true });
+            setRunLive(run, { ...run.live, fileAccess: req });
+            if (sig.aborted) onAbort();
+          }),
+        onFileAccessGranted: () => {
+          const current = useConversations.getState().find(conv.id)?.params ?? conv.params;
+          void useConversations.getState().setParams(conv.id, { ...current, fileAccess: "allow" }).catch(() => {});
+        },
         onLive: (l) => {
           if (!runs.has(run)) return;
           // A new completion id (next tool round) re-enables "Answer now".
@@ -702,6 +729,10 @@ export const useChat = create<ChatState>((set, get) => {
         pendingSend = false;
         set({ streaming: busy() });
       }
+    },
+
+    answerFileAccess(messageId, decision) {
+      for (const run of runs) if (run.messageId === messageId) run.answerFileAccess?.(decision);
     },
 
     stop() {

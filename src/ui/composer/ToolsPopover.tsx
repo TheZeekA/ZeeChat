@@ -135,6 +135,18 @@ export function ToolsPopover({ open, onClose, anchor }: ToolsPopoverProps) {
         </p>
       )}
       {rows.map((r) => row(r.key, r.label, r.hint, r.icon, isToolOn(settings, selection, r.key), (v) => setBuiltin(r.key, v)))}
+      {conv?.params?.fileAccess === "allow" && (
+        <div className="mx-2 mb-1 flex items-center justify-between gap-2 text-xs text-tertiary">
+          <span>Files: allowed for this chat</span>
+          <button
+            type="button"
+            onClick={() => void useConversations.getState().setParams(conv.id, { ...conv.params, fileAccess: undefined })}
+            className="rounded px-1.5 py-0.5 text-secondary hover:bg-hover hover:text-primary"
+          >
+            Reset
+          </button>
+        </div>
+      )}
       {servers.length > 0 && <div className="px-2 pb-1 pt-2 text-xs font-semibold text-tertiary">MCP servers</div>}
       {servers.map((s) => {
         const st = mcpStatus[s.id];
