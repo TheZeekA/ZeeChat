@@ -14,8 +14,8 @@ test("shows the brand, version, copyright, support contact and licence agreement
   expect(screen.queryByText(/tauri/i)).not.toBeInTheDocument();
   expect(screen.queryAllByRole("button")).toHaveLength(0);
   expect(screen.queryByText(/built with/i)).not.toBeInTheDocument();
-  expect(screen.getByText(/© 2026 Zeeka Limited\. All Rights Reserved\./)).toBeInTheDocument();
+  expect(screen.getByText(/© 2026 Zeeka Limited. Released under the MIT License./)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("link", { name: "hello@zeeka.nz" }));
   expect(openUrl).toHaveBeenCalledWith("mailto:hello@zeeka.nz");
-  expect(screen.getByLabelText(/licence agreement/i)).toHaveTextContent(/ZEECHAT END USER LICENCE AGREEMENT/);
+  expect(screen.getByLabelText(/licence agreement/i)).toHaveTextContent(/MIT License/);
 });
