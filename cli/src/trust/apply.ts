@@ -48,7 +48,7 @@ export async function checkTrust(loaded: LoadedSettings, folder: string, store: 
   return {
     folder: root,
     project,
-    file: project && !onlyCommandFiles && !onlyAgentFiles ? project.path : path.join(root, onlyAgentFiles ? PROJECT_AGENTS_DIR : PROJECT_COMMANDS_DIR),
+    file: !project && parts.length === 0 ? root : project && !onlyCommandFiles && !onlyAgentFiles ? project.path : path.join(root, onlyAgentFiles ? PROJECT_AGENTS_DIR : PROJECT_COMMANDS_DIR),
     parts,
     status,
     changed: status === "changed" ? store.changedSince(root, parts) : [],
