@@ -114,6 +114,13 @@ describe("loadSettings", () => {
     expect(r.sources.map((s) => s.scope)).toEqual(["global"]);
   });
 
+  it("lists the settings files that were skipped because they could not be read", async () => {
+    await write(projectFile, '{ "model": "P/m" "theme": "ember" }');
+    expect((await load()).unreadable).toEqual([projectFile]);
+    await write(projectFile, '{ "model": "P/m" }');
+    expect((await load()).unreadable).toEqual([]);
+  });
+
   it("global then project: project wins key by key", async () => {
     await write(globalFile, '{ "model": "G/m", "tui": { "mouse": true } }');
     await write(projectFile, '{ "model": "P/m", "tui": { "scroll_speed": 5 } }');

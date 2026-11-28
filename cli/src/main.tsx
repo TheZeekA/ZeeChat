@@ -860,6 +860,7 @@ async function main(argv: string[]): Promise<number> {
         contextLimit={contextLimit}
         onModelChange={(m) => void state.setLastModel(m).catch(() => {})}
         onExit={() => exitWith(0)}
+        fallbackModel={loadedSettings.unreadable.length > 0 && args.model === undefined && initialModel === initial}
         notices={notices}
         laterNotices={laterNotices}
         mask={masked}

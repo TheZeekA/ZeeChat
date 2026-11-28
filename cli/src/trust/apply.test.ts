@@ -411,6 +411,13 @@ describe("resolveSettings, first visit", () => {
     expect(fresh.knows(folder)).toBe(true);
   });
 
+  it("the first-visit screen names the folder itself, not a commands folder inside it", async () => {
+    const { seen, ask } = asker(["trust"]);
+    await resolveSettings(opts(), store, ask);
+    expect(seen[0].firstVisit).toBe(true);
+    expect(path.resolve(seen[0].file)).toBe(path.resolve(folder));
+  });
+
   it("No exits without loading anything", async () => {
     const { ask } = asker(["cancel"]);
     expect(await resolveSettings(opts(), store, ask)).toBeUndefined();

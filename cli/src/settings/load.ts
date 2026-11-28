@@ -63,6 +63,8 @@ export interface LoadedSettings {
    * every `{env:}`/`{file:}` value (≥ 4 characters) substituted into any field (R20).
    */
   secretValues: Set<string>;
+  /** Settings files that exist but were skipped whole (syntax error, unreadable, not an object). */
+  unreadable: string[];
 }
 
 /** Top-level keys whose strings are not substituted yet: nothing reads them until a later phase. */
@@ -501,6 +503,7 @@ async function readSource(
   warnings: string[],
   secrets: Set<string>,
   project?: { folder: string; trusted: boolean; own?: boolean },
+  unreadable?: string[],
 ): Promise<SettingsSource | undefined> {
   const trusted = project?.trusted ?? true;
   let text: string;
@@ -512,6 +515,7 @@ async function readSource(
       if (required) warnings.push(`${file}: --config file not found.`);
     } else {
       warnings.push(`${file}: could not be read (${code ?? "error"}).`);
+      unreadable?.push(file);
     }
     return undefined;
   }
@@ -524,11 +528,13 @@ async function readSource(
     const { line, col } = lineCol(text, e.offset);
     const excerpt = lineExcerpt(text, line);
     warnings.push(`${file}:${line}:${col}: ${PARSE_ERRORS[printParseErrorCode(e.error)] ?? "syntax error"}${excerpt ? `\n${excerpt}` : ""}`);
+    unreadable?.push(file);
     return undefined;
   }
   if (raw === undefined && text.trim() === "") return { scope, path: file, raw: {}, settings: {}, trusted, fileDigests: {} };
   if (!isPlainObject(raw)) {
     warnings.push(`${file}: the settings file must be a JSON object.`);
+    unreadable?.push(file);
     return undefined;
   }
 
@@ -569,8 +575,9 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
   const warnings: string[] = [];
   const secretValues = new Set<string>();
   const sources: SettingsSource[] = [];
+  const unreadable: string[] = [];
 
-  const global = await readSource(globalSettingsPath(opts.dataDir), "global", env, false, warnings, secretValues);
+  const global = await readSource(globalSettingsPath(opts.dataDir), "global", env, false, warnings, secretValues, undefined, unreadable);
   if (global) sources.push(global);
 
   const projectFile = opts.configPath ? path.resolve(opts.folder, opts.configPath) : await findProjectSettings(opts.folder);
@@ -579,7 +586,7 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
       folder: projectFolder(projectFile),
       trusted: opts.trustProject === true,
       own: path.resolve(projectFile).toLowerCase() === path.resolve(globalSettingsPath(opts.dataDir)).toLowerCase(),
-    });
+    }, unreadable);
     if (project) sources.push(project);
   }
 
@@ -604,5 +611,6 @@ export async function loadSettings(opts: LoadOptions): Promise<LoadedSettings> {
     sources,
     warnings: masked,
     secretValues,
+    unreadable,
   };
 }
