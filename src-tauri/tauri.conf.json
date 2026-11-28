@@ -87,10 +87,10 @@
         "startMenuFolder": "ZeeChat"
       }
     },
-    "copyright": "\u00a9 2026 Zeeka Limited. All Rights Reserved.",
+    "copyright": "\u00a9 2026 Zeeka Limited. Released under the MIT License.",
     "homepage": "https://github.com/TheZeekA/ZeeChat",
     "category": "Productivity",
     "licenseFile": "../LICENSE.txt",
-    "license": "SEE LICENSE IN LICENSE.txt"
+    "license": "MIT"
   }
 }

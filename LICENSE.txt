@@ -1,94 +1,21 @@
-ZEECHAT END USER LICENCE AGREEMENT
+MIT License
 
-Copyright (c) 2026 Zeeka Limited. All rights reserved.
+Copyright (c) 2026 Zeeka Limited
 
-This software and its source code are proprietary and confidential.
-Unauthorised copying, modification, distribution or sale is strictly prohibited.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-IMPORTANT - READ CAREFULLY. This End User Licence Agreement ("Agreement") is a
-legal agreement between you (either an individual or a single entity, "you")
-and Zeeka Limited ("Zeeka") for the ZeeChat software, including any associated
-media, printed materials, electronic documentation and updates ("Software").
-By installing, copying or otherwise using the Software you agree to be bound
-by the terms of this Agreement. If you do not agree, do not install or use the
-Software.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-1. GRANT OF LICENCE
-   Subject to your compliance with this Agreement, Zeeka grants you a personal,
-   limited, non-exclusive, non-transferable, revocable licence to install and
-   use the Software on devices that you own or control, solely for your own
-   use.
-
-2. RESTRICTIONS
-   You must not, and must not permit any third party to:
-   (a) copy the Software except as expressly permitted by this Agreement;
-   (b) modify, translate, adapt or create derivative works of the Software;
-   (c) reverse engineer, decompile, disassemble or otherwise attempt to derive
-       the source code of the Software, except to the extent that applicable
-       law expressly permits such activity notwithstanding this limitation;
-   (d) sell, rent, lease, lend, sublicense, distribute, publish or otherwise
-       make the Software available to any third party;
-   (e) remove, alter or obscure any proprietary notice on the Software; or
-   (f) use the Software in any way that violates applicable law.
-
-3. OWNERSHIP
-   The Software is licensed, not sold. Zeeka and its licensors retain all
-   right, title and interest in and to the Software, including all copyright,
-   trade marks, trade secrets and other intellectual property rights. The
-   ZeeChat name, the Signal Bloom mark and associated branding are trade marks
-   of Zeeka Limited. No rights are granted to you other than as expressly set
-   out in this Agreement.
-
-4. THIRD-PARTY SERVICES AND CONTENT
-   The Software can connect to model providers and services that you choose
-   and configure (for example local model servers or third-party APIs). Your
-   use of those services is governed by their own terms, and you are
-   responsible for any credentials, fees and content associated with them.
-   Zeeka does not control and is not responsible for the output of any model.
-   The Software stores your chat history on your device and stores API keys in
-   the Windows Credential Manager on your device.
-
-5. THIRD-PARTY COMPONENTS
-   The Software includes open source components that are licensed under their
-   own terms. Those terms apply to those components only and do not extend to
-   the Software as a whole.
-
-6. UPDATES
-   Zeeka may provide updates to the Software from time to time. Updates are
-   governed by this Agreement unless accompanied by a separate licence.
-
-7. TERM AND TERMINATION
-   This Agreement is effective until terminated. It terminates automatically
-   if you breach any of its terms. On termination you must stop using the
-   Software and destroy all copies in your possession.
-
-8. DISCLAIMER OF WARRANTIES
-   THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE" WITHOUT WARRANTY OF ANY
-   KIND. TO THE MAXIMUM EXTENT PERMITTED BY LAW, ZEEKA DISCLAIMS ALL WARRANTIES,
-   EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-   PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. ZEEKA DOES NOT WARRANT THAT
-   THE SOFTWARE WILL BE ERROR-FREE OR UNINTERRUPTED, OR THAT MODEL OUTPUT WILL
-   BE ACCURATE OR RELIABLE.
-
-9. LIMITATION OF LIABILITY
-   TO THE MAXIMUM EXTENT PERMITTED BY LAW, IN NO EVENT WILL ZEEKA BE LIABLE FOR
-   ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL OR PUNITIVE DAMAGES, OR ANY
-   LOSS OF DATA, PROFITS OR BUSINESS, ARISING OUT OF OR IN CONNECTION WITH THE
-   SOFTWARE OR THIS AGREEMENT, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
-   DAMAGES. ZEEKA'S TOTAL LIABILITY UNDER THIS AGREEMENT WILL NOT EXCEED THE
-   AMOUNT YOU PAID FOR THE SOFTWARE, IF ANY. Nothing in this Agreement limits
-   any rights you may have under the Consumer Guarantees Act 1993 (New
-   Zealand) where the Software is acquired for personal, domestic or household
-   use, or any other rights that cannot be excluded by law.
-
-10. GOVERNING LAW
-   This Agreement is governed by the laws of New Zealand, and you submit to the
-   non-exclusive jurisdiction of the courts of New Zealand.
-
-11. GENERAL
-   This Agreement is the entire agreement between you and Zeeka regarding the
-   Software. If any provision is held unenforceable, the remainder continues in
-   effect. Zeeka's failure to enforce any right is not a waiver of that right.
-
-Zeeka Limited
-https://www.zeeka.nz
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
