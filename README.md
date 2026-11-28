@@ -16,6 +16,7 @@
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
   <img alt="Version 2.5.0" src="https://img.shields.io/badge/version-2.5.0-FF1744">
   <img alt="No telemetry, no account" src="https://img.shields.io/badge/privacy-no%20telemetry%20%C2%B7%20no%20account-2EA043">
+  <img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-blue">
   <img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB">
 </p>
 
@@ -339,7 +340,7 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust tests
 npm run tauri build      # unsigned NSIS installer in src-tauri/target/release/bundle/nsis/
 ```
 
-**Architecture.** A Rust core (Tauri 2) owns networking (one streaming HTTP command with cancellation), SQLite with full-text search, Credential Manager secrets, file text extraction, GPU detection, web search and MCP server processes. The React/TypeScript front end owns the provider adapters (OpenAI-compatible, Ollama, Anthropic, Gemini), the tool-calling loop, context management, retrieval and the UI. Design notes live in [`docs/superpowers/`](docs/superpowers/), and [`scripts/dev/README.md`](scripts/dev/README.md) describes the mock model servers used to smoke-test the app without a model or API key.
+**Architecture.** A Rust core (Tauri 2) owns networking (one streaming HTTP command with cancellation), SQLite with full-text search, Credential Manager secrets, file text extraction, GPU detection, web search and MCP server processes. The React/TypeScript front end owns the provider adapters (OpenAI-compatible, Ollama, Anthropic, Gemini), the tool-calling loop, context management, retrieval and the UI. [`scripts/dev/README.md`](scripts/dev/README.md) describes the mock model servers used to smoke-test the app without a model or API key.
 
 <sub>Screenshots show the app in light mode with demonstration data and scripted replies from the development mock servers, so token counts and speeds are illustrative. The GPU in the Models tab is real detected hardware.</sub>
 
@@ -351,4 +352,4 @@ Found a vulnerability? Please report it privately; see [SECURITY.md](SECURITY.md
 
 ## Licence
 
-Copyright (c) 2026 Zeeka Limited. All rights reserved. The source is published so you can read and audit what the app does with your data, but it is **not open source**: no licence is granted to copy, modify, redistribute or sell it, and use of the software is governed by the End User Licence Agreement in [LICENSE.txt](LICENSE.txt).
+ZeeChat is open source under the [MIT License](LICENSE.txt). You are free to use, modify and distribute it, including commercially, as long as you keep the copyright notice and licence text (**credit to Zeeka Limited**) in every copy or substantial portion. It is provided as is, without warranty.
