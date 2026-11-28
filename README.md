@@ -14,7 +14,7 @@
 
 <p align="center">
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
-  <img alt="Version 2.5.0" src="https://img.shields.io/badge/version-2.5.0-FF1744">
+  <img alt="Version 2.5.1" src="https://img.shields.io/badge/version-2.5.1-FF1744">
   <img alt="No telemetry, no account" src="https://img.shields.io/badge/privacy-no%20telemetry%20%C2%B7%20no%20account-2EA043">
   <img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-blue">
   <img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB">
