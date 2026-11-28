@@ -35,7 +35,7 @@ export function AboutTab() {
         database; API keys stay in Windows Credential Manager.
       </p>
 
-      <p className="text-sm text-secondary">© 2026 Zeeka Limited. All Rights Reserved.</p>
+      <p className="text-sm text-secondary">© 2026 Zeeka Limited. Released under the MIT License.</p>
 
       <section className="flex flex-col gap-2">
         <h3 className="text-sm font-medium text-primary">Contact Support</h3>

@@ -84,6 +84,6 @@
     "url": "https://github.com/TheZeekA/ZeeChat.git"
   },
   "homepage": "https://github.com/TheZeekA/ZeeChat",
-  "license": "SEE LICENSE IN LICENSE.txt",
+  "license": "MIT",
   "author": "Zeeka Limited"
 }
