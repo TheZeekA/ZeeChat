@@ -24,8 +24,8 @@
   <a href="https://github.com/TheZeekA/ZeeChat/releases"><b>Download for Windows</b></a> ·
   <a href="#privacy-is-the-point">Privacy</a> ·
   <a href="#features">Features</a> ·
+  <a href="#zeechat-terminal-a-coding-agent-in-your-shell">Terminal agent</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="#zeechat-in-the-terminal">Terminal agent</a> ·
   <a href="#build-from-source">Build from source</a>
 </p>
 
@@ -41,11 +41,13 @@ ZeeChat is a native Windows chat app that feels like ChatGPT but is built for **
 
 When a local model isn't enough, add an API key for **OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI or Together**. Hosted and local models share one picker, so you can switch mid-conversation.
 
+> **Two apps, one install.** ZeeChat also ships **ZeeChat Terminal** (`zeechat`), a permission-first **coding agent for your shell**, an alternative to OpenCode, Claude Code and Codex that works with any local or hosted model and reuses your desktop providers. [Jump to the terminal agent.](#zeechat-terminal-a-coding-agent-in-your-shell)
+
 **Who it's for**
 
 - **Anyone who cares where their data goes.** Chat with contracts, notes, client files or source code without uploading them.
 - **Local LLM users** who want a polished desktop app instead of a browser tab, with the controls (samplers, context, quants, VRAM) that local models need.
-- **Developers** comparing models, tuning settings and reading tokens per second, plus a **coding agent for the terminal**.
+- **Developers** who want a coding agent in the terminal that runs on local models (or any hosted one), plus tools for comparing models, tuning settings and reading tokens per second.
 - **Writers and office workers** who want the model to hand back real Word, Excel, PowerPoint and PDF files.
 
 ---
@@ -235,6 +237,103 @@ Every feature below says what it does and why it matters.
 
 ---
 
+## ZeeChat Terminal: a coding agent in your shell
+
+**ZeeChat comes with a second app.** Install ZeeChat and you also get `zeechat`, a full **terminal coding agent** in the same family as OpenCode, Claude Code and Codex. Run it in any project folder and it reads your code, edits files, runs your tests and commits, while you approve each step. It shares the desktop app's providers and keys, so there is nothing to set up twice.
+
+<p align="center"><img src="docs/screenshots/terminal-agent.png" alt="ZeeChat Terminal: the agent reads and searches files, edits one, runs the tests, and summarises what it changed" width="900"></p>
+
+```powershell
+cd C:\Projects\my-app
+zeechat                                   # start in this folder
+zeechat --model "My Ollama/qwen3:8b"      # or pick a model: <provider>/<model>
+zeechat -c                                # carry on the last session in this folder
+```
+
+### Why use it
+
+- **Bring any model, local or hosted.** Point it at Ollama, llama.cpp, LM Studio, OpenAI, Claude, Gemini, OpenRouter or any OpenAI-compatible server. Run a coding agent entirely on your own GPU, with your code never leaving the machine.
+- **No second setup.** It reads the providers, API keys (from Windows Credential Manager) and models you already configured in the desktop app. No account, no login, no telemetry.
+- **You stay in control.** Every edit is shown as a diff and every command is shown *before* it runs. Nothing outside the project folder is touched without asking.
+- **Native on Windows.** PowerShell is the default shell, paths and line endings are handled properly, and the installer puts `zeechat` on your PATH.
+
+### See it work
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/terminal-diff.png" alt="An edit permission prompt showing a coloured diff with Allow once, Allow all edits this session and Deny choices"></td>
+<td width="50%"><img src="docs/screenshots/terminal-command.png" alt="A shell command permission prompt showing the full PowerShell command before it runs"></td>
+</tr>
+<tr>
+<td valign="top"><b>Review every change.</b> Edits arrive as a diff. Allow once, allow all edits for the session, deny with a reason, or choose <i>Always allow</i> for a project you trust. Long diffs scroll, and approval is only offered once you have read to the end.</td>
+<td valign="top"><b>See every command first.</b> The full command is shown before it runs, with rules to always allow safe ones (<code>npm test*</code>), always ask for risky ones (<code>git push*</code>) or deny them outright (<code>Remove-Item*</code>). A <code>deny</code> always wins.</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/terminal-git.png" alt="The /git panel showing branch, remote, changed files and the last commit"></td>
+<td><img src="docs/screenshots/terminal-commands.png" alt="Typing a slash in the input box shows a filterable list of slash commands"></td>
+</tr>
+<tr>
+<td valign="top"><b>Git built in.</b> <code>/git</code> shows the branch, remotes, changes and last commit, and can commit (the agent writes the message), push, pull and check your connection. Every change asks first, and tokens in remote URLs are hidden.</td>
+<td valign="top"><b>Everything a slash away.</b> <code>/model</code>, <code>/new</code>, <code>/undo</code>, <code>/compact</code>, <code>/sessions</code>, <code>/theme</code>, <code>/skills</code>, <code>/mcp</code>, your own custom commands, and more, in a filterable palette.</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/terminal-plan.png" alt="The read-only plan agent exploring the project and writing a plan before any changes are made"></td>
+<td><img src="docs/screenshots/terminal-skills.png" alt="The /skills view listing installed skills with on/off toggles and update, remove and browse keys"></td>
+</tr>
+<tr>
+<td valign="top"><b>Plan before you build.</b> Press Shift+Tab to switch to the <code>plan</code> agent, which only has read-only tools. It explores the code and writes a plan first, then you switch back to <code>build</code> to carry it out.</td>
+<td valign="top"><b>Skills and MCP.</b> <code>/skills</code> manages installed skills and browses public GitHub repositories, and <code>/mcp</code> manages MCP servers, with a safety warning before anything is installed.</td>
+</tr>
+</table>
+
+### What it can do
+
+| | |
+|---|---|
+| **Read and search** | `read`, `list`, `glob` and `grep` across the project, respecting `.gitignore`. Type `@` to attach a file to your message. |
+| **Edit with diffs** | Precise edits and new files, preserving line endings and encoding. `/undo` and `/redo` put back everything the agent changed in its last turn. |
+| **Run commands** | PowerShell by default, one fresh process per command, with timeouts. Stopping a reply stops every program it started. |
+| **Two agents** | `build` does the work; `plan` is read-only and writes a plan first. Shift+Tab switches. Define your own agents with their own tools, model and permissions. |
+| **Sessions** | Every conversation is saved per folder. Resume with `zeechat -c` or `/sessions`, and export to Markdown. |
+| **Long tasks** | Older messages are summarised automatically as the context fills (`/compact` does it on demand), so long sessions keep going. |
+| **Project memory** | `AGENTS.md` (or `ZEECHAT.md`/`CLAUDE.md`) instructions are read from the repository down to the folder, and `/init` has the agent write one for you. |
+| **Skills** | Browse and install skills from public GitHub repositories, with a safety warning before every install. Nothing runs on install. |
+| **MCP servers** | Use the desktop app's MCP servers or add your own. Browse the official MCP Registry, install pinned npm or PyPI servers, with secrets stored in Credential Manager. |
+| **Web and desktop tools** | Web search, page reading, calculator and date/time, if you switched them on in the desktop app. |
+| **Custom commands and keys** | Slash commands from Markdown files or settings, a settings file with editor completion, themes (including light ones), and rebindable keys. |
+
+<p align="center"><img src="docs/screenshots/terminal-start.png" alt="The ZeeChat Terminal start screen showing the logo, the project folder, the model, the instruction files found and a few tips" width="820"></p>
+
+### Safe by default
+
+- **Folder trust.** The first time you start `zeechat` in a folder it asks whether you trust its files. A project settings file that can run programs (allow rules, MCP servers, shell settings) is listed and needs your explicit OK, and "Use safe settings only" is the default.
+- **Permissions you can read.** Rules are `allow`, `ask` or `deny` per pattern. A `deny` in any file always wins, and a rule never allows a whole program that runs code (`"node*"`), so you name the exact command.
+- **Keys never live in project files.** Settings may only reference keys as `{env:NAME}` or `{file:path}`, because project files get committed.
+- **Hardened git and paths.** The header's git status uses a locked-down git, and crafted repositories or UNC and device paths are refused.
+- **Auto-approve is opt-in**, per project, only in trusted folders, and `deny` and `ask` rules still win.
+
+### Get started
+
+The `.exe` installer adds `zeechat` to your PATH; open a **new** terminal window after installing. Add a provider in the desktop app first, then run `zeechat --version` to check. Inside the terminal, `/guide` opens the offline, searchable user guide (also in the Start menu), and the full text is in [docs/zeechat-terminal-guide.md](docs/zeechat-terminal-guide.md).
+
+A tiny settings file (JSON with comments) sets the model, permission rules, commands and theme per user or per project. `zeechat config init` writes a commented starter:
+
+```jsonc
+{
+  "model": "My Ollama/qwen3:8b",            // <provider>/<model>
+  "theme": "auto",                           // default: scarlet on dark consoles, paper on light; also ember, ocean, forest, graphite, high-contrast
+  "permissions": {
+    "shell": { "npm test*": "allow", "git push*": "ask", "Remove-Item*": "deny" },
+    "edit": { "*.lock": "deny" }
+  },
+  "commands": {
+    "review": { "description": "Review my changes", "template": "Review the output of `git diff` for bugs. $ARGUMENTS" }
+  }
+}
+```
+
+---
+
 ## Quick start
 
 ### 1. Install ZeeChat
@@ -302,18 +401,6 @@ Keys go straight into **Windows Credential Manager**. Local-only extras (sampler
 
 ---
 
-## ZeeChat in the terminal
-
-ZeeChat also ships a coding agent for the terminal. Open PowerShell or Windows Terminal in any project folder and run `zeechat`. It uses the providers and keys you set up in the desktop app, works in that folder, and shows every step as it goes.
-
-- **Permission-first.** Every edit shows a diff and every command is shown before it runs. Allow once, for the session, or always for that project; deny and ask rules in your settings always win. New folders ask for trust first.
-- **Real tools:** read and search files, edit with diffs, run PowerShell, `@file` attachments, `/undo` and `/redo`, saved sessions per folder, automatic compaction, `build` and `plan` agents, and a `/git` panel.
-- **Extensible:** skills (browse and install from GitHub with a safety warning), MCP servers (browse the official registry; secrets go to Credential Manager), custom slash commands, `AGENTS.md` project instructions and a commented JSON settings file.
-
-The installer adds `zeechat` to your PATH and an offline, searchable guide to the Start menu (`/guide` inside the terminal). The full guide is [docs/zeechat-terminal-guide.md](docs/zeechat-terminal-guide.md).
-
----
-
 ## Keyboard shortcuts
 
 | Shortcut | Action |
@@ -342,7 +429,7 @@ npm run tauri build      # unsigned NSIS installer in src-tauri/target/release/b
 
 **Architecture.** A Rust core (Tauri 2) owns networking (one streaming HTTP command with cancellation), SQLite with full-text search, Credential Manager secrets, file text extraction, GPU detection, web search and MCP server processes. The React/TypeScript front end owns the provider adapters (OpenAI-compatible, Ollama, Anthropic, Gemini), the tool-calling loop, context management, retrieval and the UI. [`scripts/dev/README.md`](scripts/dev/README.md) describes the mock model servers used to smoke-test the app without a model or API key.
 
-<sub>Screenshots show the app in light mode with demonstration data and scripted replies from the development mock servers, so token counts and speeds are illustrative. The GPU in the Models tab is real detected hardware.</sub>
+<sub>Desktop screenshots show the app in light mode, and the terminal screenshots use its standard dark theme, all with demonstration data and scripted replies from the development mock servers, so token counts and speeds are illustrative. The GPU in the Models tab is real detected hardware.</sub>
 
 ---
 
