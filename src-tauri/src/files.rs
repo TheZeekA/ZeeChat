@@ -163,7 +163,8 @@ impl<'a> OfficeParts<'a> {
     }
 
     fn names(&self) -> Vec<String> {
-        self.archive.file_names().map(str::to_string).collect()
+        // zip 9 yields Result<Cow<str>, _>; skip entries whose names fail to decode.
+        self.archive.file_names().filter_map(Result::ok).map(|n| n.into_owned()).collect()
     }
 
     fn read(&mut self, name: &str) -> AppResult<Option<String>> {
