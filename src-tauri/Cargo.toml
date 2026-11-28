@@ -40,7 +40,7 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 keyring = { version = "4", features = ["windows-native-keyring-store"] }
 pdf-extract = "0.12"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 scraper = "0.27"
 ego-tree = "0.11"
 infer = "0.19"
