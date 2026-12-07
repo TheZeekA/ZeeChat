@@ -16,7 +16,11 @@ export interface HeaderProps {
   git?: GitInfo;
   /** Auto-approve is on: `auto` before the agent, in the warning colour. */
   auto?: boolean;
+  /** The settings file could not be read, so this model is a default, not the one the user configured. */
+  fallback?: boolean;
 }
+
+export const FALLBACK_NOTE = " (fallback: settings error)";
 
 const AUTO_MARK = "auto";
 
@@ -58,7 +62,8 @@ export function agentRole(agent: string): Role {
   return agent === "build" ? "agent_build" : agent === "plan" ? "agent_plan" : "accent";
 }
 
-export function headerLine({ width, folder, model, agent, git, auto }: HeaderProps, g: Glyphs): Line {
+export function headerLine({ width, folder, model: configured, agent, git, auto, fallback }: HeaderProps, g: Glyphs): Line {
+  const model = fallback ? `${configured}${FALLBACK_NOTE}` : configured;
   const brand = `${g.brand} ZeeChat`;
   let right = `${clean(agent)} · ${clean(model)}`;
   // The auto-approve mark is never cut: it is reserved like the brand.

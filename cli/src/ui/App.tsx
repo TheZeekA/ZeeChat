@@ -101,6 +101,8 @@ export interface AppProps {
   onModelChange?(m: ModelRef): void;
   /** /exit or Ctrl+C twice. */
   onExit(): void;
+  /** A settings file could not be read, so the starting model is a default: the header says so until another is picked. */
+  fallbackModel?: boolean;
   /** Shown once at the start (config warnings). */
   notices?: string[];
   /** Shown when they arrive (MCP servers that failed to start). */
@@ -1143,7 +1145,15 @@ export function App(props: AppProps) {
   return (
     <Box flexDirection="column" width={columns}>
       <Box paddingX={1} width={columns}>
-        <Header width={width} folder={folder} model={modelLabel} agent={agentName} auto={autoOn} {...(git ? { git } : {})} />
+        <Header
+          width={width}
+          folder={folder}
+          model={modelLabel}
+          agent={agentName}
+          auto={autoOn}
+          fallback={props.fallbackModel === true && same(model, props.initialModel)}
+          {...(git ? { git } : {})}
+        />
       </Box>
       {rule}
       <Box paddingX={1}>

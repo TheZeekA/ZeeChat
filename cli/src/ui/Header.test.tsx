@@ -9,6 +9,14 @@ import { GLYPHS } from "./theme";
 const FOLDER = "G:\\projects\\customers\\acme\\services\\shop-api";
 
 describe("Header", () => {
+  it("says the model is a fallback when the settings file could not be read", () => {
+    const base = { width: 120, folder: FOLDER, model: "mock-gpt-vision", agent: "build" };
+    expect(plain(headerLine(base, GLYPHS.fancy))).toMatch(/build · mock-gpt-vision$/);
+    const row = plain(headerLine({ ...base, fallback: true }, GLYPHS.fancy));
+    expect(row.endsWith("build · mock-gpt-vision (fallback: settings error)")).toBe(true);
+    expect(textWidth(row)).toBeLessThanOrEqual(120);
+  });
+
   it("header fits 60, 80, 200 columns without wrapping", () => {
     for (const width of [60, 80, 200]) {
       const props = { width, folder: FOLDER, model: "claude-opus-5-5", agent: "build", git: { branch: "main", dirty: false } };
