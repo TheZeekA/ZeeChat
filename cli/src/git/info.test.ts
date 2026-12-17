@@ -76,7 +76,7 @@ describe.skipIf(!hasGit)("gitInfo (real repositories)", () => {
     const dir = await newRepo("fresh");
     await writeFile(path.join(dir, "a.txt"), "a");
     const i = repo(await gitInfo(dir, { trusted: true, env }));
-    expect(path.resolve(i.top).toLowerCase()).toBe(path.resolve(dir).toLowerCase());
+    expect((await fsp.realpath(i.top)).toLowerCase()).toBe((await fsp.realpath(dir)).toLowerCase());
     expect(i.branch).toBe("main");
     expect(i.upstream).toBeUndefined();
     expect(i.lastCommit).toBeNull();
