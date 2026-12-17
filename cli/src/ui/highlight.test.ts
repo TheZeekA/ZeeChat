@@ -10,6 +10,8 @@ afterEach(() => _setHighlighterFactory(undefined));
 
 describe("highlight", () => {
   it("typescript keywords and strings get their roles", async () => {
+    // Warm common grammar rules before asserting colors; production timing budgets stay intact.
+    await highlight('const warm = "up"; // warm\nfunction f(a: number) { return a + 1; }', "ts");
     const lines = await highlight('const greeting = "hello"; // say hi\nfunction add(a: number) { return a + 42; }', "ts");
     expect(lines.map(plain)).toEqual(['const greeting = "hello"; // say hi', "function add(a: number) { return a + 42; }"]);
     expect(roleOf(lines, "const")).toBe("code_keyword");

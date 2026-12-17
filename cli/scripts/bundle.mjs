@@ -79,7 +79,24 @@ export async function bundle({ outfile, minify = true }) {
       __ZEECHAT_VERSION__: JSON.stringify(pkg.version),
     },
     external: ["react-devtools-core"],
-    plugins: [patchTopLevelAwait],
+    plugins: [
+      {
+        name: "unzipper-local-only",
+        setup(b) {
+          // ExcelJS only uses local XLSX archives. The optional S3 adapter is not
+          // supported by the self-contained SEA; fail explicitly if ever invoked.
+          b.onResolve({ filter: /^@aws-sdk\/client-s3$/ }, (a) => {
+            if (!/[\\\\/]unzipper[\\\\/]lib[\\\\/]Open[\\\\/]index\.js$/.test(a.importer)) return;
+            return { path: a.path, namespace: "unsupported-s3" };
+          });
+          b.onLoad({ filter: /.*/, namespace: "unsupported-s3" }, () => ({
+            loader: "js",
+            contents: 'throw new Error("S3 archive access is not supported in ZeeChat");',
+          }));
+        },
+      },
+      patchTopLevelAwait,
+    ],
     logLevel: "warning",
   });
 }

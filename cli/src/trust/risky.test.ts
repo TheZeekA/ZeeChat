@@ -125,6 +125,7 @@ describe("riskyParts", () => {
   });
 
   it("a project agent's {env:} and outside {file:} are parts to trust; a {file:} inside is not", async () => {
+    await write("prompts/rev.md", "review prompt");
     const raw = {
       agents: {
         rev: { prompt: "{file:prompts/rev.md}", description: "{env:REV_DESC}" },
