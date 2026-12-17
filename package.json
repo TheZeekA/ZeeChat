@@ -83,6 +83,9 @@
     },
     "pptxgenjs": {
       "image-size": "2.3.0"
+    },
+    "archiver-utils": {
+      "glob": "14.0.8"
     }
   },
   "description": "ZeeChat — a ChatGPT-style native Windows desktop client for your own models. Your models. One conversation.",
