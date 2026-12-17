@@ -76,7 +76,14 @@
     "vitest": "^5.0.2"
   },
   "overrides": {
-    "katex": "^0.18.9"
+    "katex": "^0.18.9",
+    "exceljs": {
+      "unzipper": "0.12.5",
+      "uuid": "11.1.1"
+    },
+    "pptxgenjs": {
+      "image-size": "2.3.0"
+    }
   },
   "description": "ZeeChat — a ChatGPT-style native Windows desktop client for your own models. Your models. One conversation.",
   "repository": {
