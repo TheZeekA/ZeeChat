@@ -1,0 +1,56 @@
+# Temporary migration validation; remove once the generated lockfile is committed.
+name: Dependency remediation candidate
+on:
+  pull_request:
+    branches: [feat/app]
+permissions:
+  contents: read
+concurrency:
+  group: dependency-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  candidate:
+    if: github.event.pull_request.number == 17
+    name: Test candidate dependency overrides
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Resolve candidate lockfile
+        shell: pwsh
+        run: |
+          Copy-Item package-lock.json "$env:RUNNER_TEMP/original-lock.json"
+          npm pkg set 'overrides.exceljs.unzipper=0.12.5' 'overrides.exceljs.uuid=11.1.1' 'overrides.pptxgenjs.image-size=2.3.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          const fs = require('node:fs');
+          const before = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/original-lock.json', 'utf8'));
+          const after = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
+          const changes = {};
+          for (const k of new Set([...Object.keys(before.packages), ...Object.keys(after.packages)])) {
+            if (JSON.stringify(before.packages[k]) !== JSON.stringify(after.packages[k])) changes[k] = after.packages[k] ?? null;
+          }
+          const delta = Buffer.from(JSON.stringify(changes)).toString('base64');
+          for (let i = 0; i < delta.length; i += 2000) console.log('LOCK_DELTA ' + delta.slice(i, i + 2000));
+          console.log('LOCK_DELTA_END');
+          '@ | node
+      - name: Install candidate dependencies
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Test desktop and CLI
+        run: npm test
+      - name: Build frontend
+        run: npm run build
+      - name: Build Windows CLI
+        run: npm run build:cli
+      - name: Audit candidate
+        if: always()
+        run: npm audit --audit-level=high
