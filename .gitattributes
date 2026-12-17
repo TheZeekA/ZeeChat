@@ -1,0 +1,10 @@
+# Binary formats must never undergo Git line-ending conversion.
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.pptx binary
+*.png binary
+*.ico binary
+*.icns binary
+*.bmp binary
+*.bin binary
