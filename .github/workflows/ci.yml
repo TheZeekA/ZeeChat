@@ -69,4 +69,4 @@ jobs:
         with:
           node-version: '24'
       - name: Audit locked dependencies (including development dependencies)
-        run: npm audit --audit-level=high
+        run: npm audit --audit-level=moderate
