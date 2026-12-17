@@ -296,6 +296,8 @@ describe("undo / redo", () => {
     const s = make([{ write: { "a.txt": "a1" } }]);
     await s.send("go", ui);
     const dir = path.join(dataDir, "cli", "sessions", (await fs.readdir(path.join(dataDir, "cli", "sessions")))[0]);
+    // Drain the background title request and its queued write before replacing the session file.
+    await s.dispose();
     // A folder where the session file goes: every save fails.
     await fs.rm(path.join(dir, `${s.id}.json`));
     await fs.mkdir(path.join(dir, `${s.id}.json`));
