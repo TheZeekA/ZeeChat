@@ -109,6 +109,8 @@ describe("markdownLines", () => {
 
   it("ANSI escapes in code blocks are stripped", async () => {
     const md = "```ts\nconst a = '\x1b[31mred\x1b[0m';\x07\n\x1b]8;;http://evil\x1b\\x\n```";
+    // Warm the grammar before queuing the block, so CI load does not race a cold tokenizer.
+    await highlight("const warmup = 1;", "ts");
     const before = markdownLines(md, GLYPHS.fancy, { width: 60 });
     await highlight("const a = '[31mred[0m';\n]8;;http://evil\\x", "ts");
     const after = markdownLines(md, GLYPHS.fancy, { width: 60 });
